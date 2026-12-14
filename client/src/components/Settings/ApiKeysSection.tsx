@@ -1,9 +1,33 @@
-import React, { useEffect, useState } from 'react'
-import { KeyRound, Plus, Trash2, Copy, Check } from 'lucide-react'
+import React, { useId } from 'react'
+import { KeyRound, Plus, Trash2, Copy, Check, AlertTriangle, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { PUBLIC_API_SCOPES } from '@trek/shared'
 import Section from './Section'
+import ConfirmDialog from '../shared/ConfirmDialog'
+import { Tooltip } from '../shared/Tooltip'
+import { DialogButton, DialogFooter, DialogHeader, DialogShell, DialogTile, FooterSpacer, NEUTRAL_TINT, fs } from '../shared/DialogShell'
+import { CardHead, EditorField, GRID_2, INPUT, LABEL, PANEL } from '../shared/dialogParts'
+import { SETTINGS_BUTTON_PRIMARY, SETTINGS_ICON_BUTTON, SettingsHint, StatusPill } from './settingsKit'
 import { useTranslation } from '../../i18n'
-import { useToast } from '../shared/Toast'
-import { authApi } from '../../api/client'
+import { useDateFormat } from '../../hooks/useDateFormat'
+import { API_SCOPE_ICONS, MAX_API_KEYS, formatApiKeyStamp, useApiKeys, type ApiKey } from './useApiKeys'
+
+/**
+ * The usage hint with its header names and path set as code.
+ *
+ * Every locale quotes the two headers the same way, so they can be picked out
+ * of the sentence instead of cutting it into fragments a translator would have
+ * to reassemble. A translation that drops the quotes simply stays plain text.
+ */
+function withCode(text: string): React.ReactNode[] {
+  return text.split(/("[^"]+"|\/api\/v1)/).map((part, i) => {
+    if (i % 2 === 0) return part
+    return (
+      <code key={i} className="rounded-[5px] bg-surface-tertiary px-1 py-px font-geist text-content-secondary">
+        {part.replace(/^"|"$/g, '')}
+      </code>
+    )
+  })
+}
 
 /**
  * Keys for the public API — the credential a user hands to other software that
@@ -15,194 +39,265 @@ import { authApi } from '../../api/client'
  * alike deliberately (name, prefix, shown once) because they are the same
  * gesture; what differs is which door they open.
  *
- * State lives here rather than in the tab's shared hook so the section works on
- * an instance with MCP switched off.
+ * The list and every action live in useApiKeys, shared with the phone's
+ * MApiKeysSection; this file is the desktop markup.
  */
-interface ApiKey {
-  id: number
-  name: string
-  token_prefix: string
-  created_at: string
-  last_used_at: string | null
-}
-
 export default function ApiKeysSection(): React.ReactElement {
   const { t, locale } = useTranslation()
-  const toast = useToast()
-  const [keys, setKeys] = useState<ApiKey[]>([])
-  const [modalOpen, setModalOpen] = useState(false)
-  const [newName, setNewName] = useState('')
-  const [creating, setCreating] = useState(false)
-  /** The raw key, held only until the modal closes — the server keeps a hash. */
-  const [created, setCreated] = useState<string | null>(null)
-  const [deleteId, setDeleteId] = useState<number | null>(null)
-  const [copied, setCopied] = useState(false)
+  const dialogLabelId = useId()
+  const {
+    keys, loadState, modalOpen, newName, setNewName, creating, created, deleteId, setDeleteId, copied,
+    newScopes, setNewScopes, endpoint, atLimit, allSelected, canCreate,
+    handleCreate, handleDelete, handleCopy, openModal, closeModal, toggleScope,
+  } = useApiKeys()
 
-  useEffect(() => {
-    authApi.apiKeys.list().then(d => setKeys(d.tokens || [])).catch(() => {})
-  }, [])
+  const header = (
+    <DialogHeader
+      tile={<DialogTile><KeyRound size={20} strokeWidth={1.9} className="text-content-muted" /></DialogTile>}
+      tint={NEUTRAL_TINT}
+      labelId={dialogLabelId}
+      // Once the key is on screen the cross does what Done does: it is a deliberate
+      // click, unlike the Escape and backdrop the shell ignores below.
+      onClose={closeModal}
+      title={created ? t('settings.apiKeys.modal.createdTitle') : t('settings.apiKeys.modal.createTitle')}
+    />
+  )
 
-  const handleCreate = async () => {
-    if (!newName.trim() || creating) return
-    setCreating(true)
-    try {
-      const d = await authApi.apiKeys.create(newName.trim())
-      setCreated(d.token.raw_token)
-      setKeys(prev => [
-        { id: d.token.id, name: d.token.name, token_prefix: d.token.token_prefix, created_at: d.token.created_at, last_used_at: null },
-        ...prev,
-      ])
-      setNewName('')
-    } catch {
-      toast.error(t('settings.apiKeys.createFailed'))
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  const handleDelete = async (id: number) => {
-    try {
-      await authApi.apiKeys.delete(id)
-      setKeys(prev => prev.filter(k => k.id !== id))
-      toast.success(t('settings.apiKeys.deleted'))
-    } catch {
-      toast.error(t('settings.apiKeys.deleteFailed'))
-    } finally {
-      setDeleteId(null)
-    }
-  }
-
-  const handleCopy = () => {
-    if (!created) return
-    navigator.clipboard.writeText(created)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  const closeModal = () => {
-    setModalOpen(false)
-    setCreated(null)
-    setNewName('')
-  }
+  const footer = created ? (
+    <DialogFooter>
+      <FooterSpacer />
+      <DialogButton variant="primary" onClick={closeModal}>{t('settings.apiKeys.modal.done')}</DialogButton>
+    </DialogFooter>
+  ) : (
+    <DialogFooter>
+      <FooterSpacer />
+      <DialogButton onClick={closeModal}>{t('common.cancel')}</DialogButton>
+      <DialogButton variant="primary" onClick={handleCreate} disabled={!canCreate}
+        icon={creating ? <span aria-hidden className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" /> : undefined}>
+        {creating ? t('settings.apiKeys.modal.creating') : t('settings.apiKeys.modal.create')}
+      </DialogButton>
+    </DialogFooter>
+  )
 
   return (
     <>
-      <Section title={t('settings.apiKeys.title')} icon={KeyRound}>
-        <p className="text-sm text-content-secondary">{t('settings.apiKeys.description')}</p>
-
-        <div className="flex justify-end">
-          <button type="button" onClick={() => { setModalOpen(true); setCreated(null); setNewName('') }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors text-white bg-slate-900 hover:bg-slate-700">
-            <Plus className="w-3.5 h-3.5" /> {t('settings.apiKeys.create')}
+      <Section
+        id="api-keys"
+        title={t('settings.apiKeys.title')}
+        icon={KeyRound}
+        badge={keys.length > 0 ? <StatusPill>{keys.length}/{MAX_API_KEYS}</StatusPill> : undefined}
+        action={(
+          <button type="button" onClick={openModal} disabled={atLimit} className={SETTINGS_BUTTON_PRIMARY}>
+            <Plus size={14} /> {t('settings.apiKeys.create')}
           </button>
-        </div>
+        )}
+      >
+        <SettingsHint>{t('settings.apiKeys.description')}</SettingsHint>
 
-        {keys.length === 0 ? (
-          <p className="text-sm py-2 text-center" style={{ color: 'var(--text-tertiary)' }}>
-            {t('settings.apiKeys.empty')}
-          </p>
-        ) : (
-          <div className="rounded-lg border overflow-hidden border-edge">
-            {keys.map((key, i) => (
-              <div key={key.id} className={`flex items-center gap-3 px-4 py-3 ${i < keys.length - 1 ? 'border-b border-edge' : ''}`}>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate text-content">{key.name}</p>
-                  <p className="text-xs font-mono mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
-                    {key.token_prefix}...
-                    <span className="ml-3 font-sans">{t('settings.apiKeys.createdAt')} {new Date(key.created_at).toLocaleDateString(locale)}</span>
-                    {key.last_used_at && (
-                      <span className="ml-2">· {t('settings.apiKeys.usedAt')} {new Date(key.last_used_at).toLocaleDateString(locale)}</span>
-                    )}
-                  </p>
-                </div>
-                <button type="button" onClick={() => setDeleteId(key.id)}
-                  className="p-1.5 rounded-lg transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20"
-                  style={{ color: 'var(--text-tertiary)' }} title={t('settings.apiKeys.deleteTitle')}>
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
+        {atLimit && (
+          <div className="flex gap-2.5 rounded-[12px] bg-warning-soft px-3.5 py-2.5 text-content" style={fs(12.5, 'body')}>
+            <AlertTriangle size={15} className="mt-px flex-none text-warning" />
+            <p className="m-0 leading-snug">{t('settings.apiKeys.limitReached', { count: MAX_API_KEYS })}</p>
           </div>
         )}
 
-        <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>{t('settings.apiKeys.docsHint')}</p>
+        {loadState === 'loading' && (
+          <div aria-hidden className="flex flex-col gap-2">
+            <div className="h-[62px] animate-pulse rounded-[12px] bg-surface-tertiary" />
+          </div>
+        )}
+
+        {loadState === 'failed' && (
+          <p role="alert" className="m-0 rounded-[12px] bg-danger-soft px-3.5 py-2.5 text-danger" style={fs(12.5, 'body')}>
+            {t('settings.apiKeys.loadFailed')}
+          </p>
+        )}
+
+        {loadState === 'ready' && keys.length === 0 && (
+          <div className="flex flex-col items-center gap-2.5 rounded-[12px] border border-dashed border-edge bg-surface-card px-4 py-6 text-center">
+            <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-surface-tertiary text-content-muted">
+              <KeyRound size={18} strokeWidth={1.9} />
+            </span>
+            <p className="m-0 text-content-muted" style={fs(12.5, 'body')}>{t('settings.apiKeys.empty')}</p>
+          </div>
+        )}
+
+        {keys.length > 0 && (
+          <ul className="m-0 list-none divide-y divide-edge-faint overflow-hidden rounded-[12px] border border-edge-faint bg-surface-card p-0">
+            {keys.map(key => (
+              <ApiKeyRow key={key.id} apiKey={key} locale={locale} onDelete={() => setDeleteId(key.id)} />
+            ))}
+          </ul>
+        )}
+
+        <div className="flex flex-col gap-2 border-t border-edge-faint pt-4">
+          <span className={LABEL + ' !mb-0'}>{t('settings.apiKeys.endpoint')}</span>
+          <div className="flex items-center gap-2">
+            <code className="block min-w-0 flex-1 truncate rounded-[10px] border border-edge-faint bg-surface-card px-3 py-2 font-geist text-content" style={fs(12.5, 'body')}>
+              {endpoint}
+            </code>
+            <Tooltip label={t('common.copy')}>
+              <button type="button" onClick={() => handleCopy(endpoint, 'endpoint')}
+                className={`${SETTINGS_ICON_BUTTON} !h-9 !w-9`}
+                aria-label={t('common.copy')}>
+                {copied === 'endpoint' ? <Check size={15} className="text-success" /> : <Copy size={15} />}
+              </button>
+            </Tooltip>
+          </div>
+          <SettingsHint>{withCode(t('settings.apiKeys.docsHint'))}</SettingsHint>
+        </div>
       </Section>
 
-      {modalOpen && (
-        <div role="presentation" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(0,0,0,0.5)]"
-          onClick={e => { if (e.target === e.currentTarget && !created) closeModal() }}>
-          <div className="rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 bg-surface-card">
-            {!created ? (
-              <>
-                <h3 className="text-lg font-semibold text-content">{t('settings.apiKeys.modal.createTitle')}</h3>
-                <div>
-                  <label className="block text-sm font-medium mb-1.5 text-content-secondary">{t('settings.apiKeys.modal.name')}</label>
-                  <input type="text" value={newName} onChange={e => setNewName(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && handleCreate()}
-                    placeholder={t('settings.apiKeys.modal.namePlaceholder')}
-                    className="w-full px-3 py-2.5 border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-slate-400 border-edge bg-surface-secondary text-content"
-                    autoFocus />
-                  <p className="mt-1.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>{t('settings.apiKeys.modal.nameHint')}</p>
-                </div>
-                <div className="flex gap-2 justify-end pt-1">
-                  <button type="button" onClick={closeModal}
-                    className="px-4 py-2 rounded-lg text-sm border border-edge text-content-secondary">
-                    {t('common.cancel')}
-                  </button>
-                  <button type="button" onClick={handleCreate} disabled={!newName.trim() || creating}
-                    className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-slate-900 hover:bg-slate-700 disabled:opacity-50">
-                    {creating ? t('settings.apiKeys.modal.creating') : t('settings.apiKeys.modal.create')}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h3 className="text-lg font-semibold text-content">{t('settings.apiKeys.modal.createdTitle')}</h3>
-                <div className="flex items-start gap-2 p-3 rounded-lg border border-amber-200 bg-[rgba(251,191,36,0.1)]">
-                  <span className="text-amber-500 mt-0.5">⚠</span>
-                  <p className="text-sm text-content-secondary">{t('settings.apiKeys.modal.createdWarning')}</p>
-                </div>
-                <div className="relative">
-                  <pre className="p-3 pr-10 rounded-lg text-xs font-mono break-all border whitespace-pre-wrap bg-surface-secondary border-edge text-content">
-                    {created}
-                  </pre>
-                  <button type="button" onClick={handleCopy}
-                    className="absolute top-2 right-2 p-1.5 rounded transition-colors hover:bg-slate-200 dark:hover:bg-slate-600 text-content-secondary"
-                    title={t('settings.apiKeys.copy')}>
-                    {copied ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                </div>
-                <div className="flex justify-end">
-                  <button type="button" onClick={closeModal}
-                    className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-slate-900 hover:bg-slate-700">
-                    {t('settings.apiKeys.modal.done')}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {deleteId !== null && (
-        <div role="presentation" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(0,0,0,0.5)]"
-          onClick={e => { if (e.target === e.currentTarget) setDeleteId(null) }}>
-          <div className="rounded-xl shadow-xl w-full max-w-sm p-6 space-y-4 bg-surface-card">
-            <h3 className="text-base font-semibold text-content">{t('settings.apiKeys.deleteTitle')}</h3>
-            <p className="text-sm text-content-secondary">{t('settings.apiKeys.deleteMessage')}</p>
-            <div className="flex gap-2 justify-end">
-              <button type="button" onClick={() => setDeleteId(null)}
-                className="px-4 py-2 rounded-lg text-sm border border-edge text-content-secondary">
-                {t('common.cancel')}
-              </button>
-              <button type="button" onClick={() => handleDelete(deleteId)}
-                className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-red-600 hover:bg-red-700">
-                {t('settings.apiKeys.deleteTitle')}
+      <DialogShell
+        open={modalOpen}
+        // Once the key is on screen, Done is the only way out: a stray Escape or
+        // backdrop click would throw away the one copy there will ever be.
+        onClose={created ? () => {} : closeModal}
+        blocked={!!created}
+        labelledBy={dialogLabelId}
+        width="detail"
+        header={header}
+        footer={footer}
+      >
+        {created ? (
+          <>
+            <div className="flex items-start gap-2.5 rounded-[12px] bg-warning-soft px-3.5 py-3">
+              <AlertTriangle size={15} className="mt-px flex-none text-warning" />
+              <p className="m-0 text-content" style={fs(12.5, 'body')}>{t('settings.apiKeys.modal.createdWarning')}</p>
+            </div>
+            <div className="flex items-stretch overflow-hidden rounded-[12px] border border-edge-faint bg-surface-secondary">
+              <code className="min-w-0 flex-1 select-all break-all px-3.5 py-3 font-geist text-content" style={fs(12.5, 'body')}>{created}</code>
+              <button type="button" onClick={() => handleCopy(created, 'key')} title={t('settings.apiKeys.copy')}
+                className="flex flex-none items-center gap-1.5 border-s border-edge-faint bg-surface-card px-3.5 font-medium text-content-secondary transition-colors hover:text-content"
+                style={fs(12.5, 'body')}>
+                {copied === 'key' ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+                {copied === 'key' ? t('common.copied') : t('settings.apiKeys.copy')}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        ) : (
+          <>
+            <div className={PANEL}>
+            <EditorField label={t('settings.apiKeys.modal.name')} htmlFor="api-key-name" hint={t('settings.apiKeys.modal.nameHint')}>
+              <input id="api-key-name" type="text" value={newName} onChange={e => setNewName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') void handleCreate() }}
+                placeholder={t('settings.apiKeys.modal.namePlaceholder')}
+                maxLength={100}
+                className={INPUT}
+                data-initial-focus />
+            </EditorField>
+            </div>
+
+            <section role="group" aria-label={t('settings.apiScopes.title')} className={PANEL}>
+              <div className="flex items-center gap-2">
+                <CardHead icon={<ShieldCheck size={16} aria-hidden />} title={t('settings.apiScopes.title')} />
+                <button type="button"
+                  onClick={() => setNewScopes(allSelected ? new Set() : new Set(PUBLIC_API_SCOPES))}
+                  className="ms-auto flex-none rounded-full px-2 py-0.5 font-semibold text-content-muted transition-colors hover:bg-surface-tertiary hover:text-content"
+                  style={fs(11.5, 'body')}>
+                  {allSelected ? t('common.deselectAll') : t('common.selectAll')}
+                </button>
+              </div>
+              <div className={GRID_2}>
+                {PUBLIC_API_SCOPES.map(scope => (
+                  <ScopeOption key={scope} icon={API_SCOPE_ICONS[scope]} label={t(`settings.apiScopes.${scope}`)}
+                    checked={newScopes.has(scope)} onToggle={() => toggleScope(scope)} />
+                ))}
+              </div>
+              <SettingsHint>{t('settings.apiScopes.hint')}</SettingsHint>
+              {newScopes.size === 0 && (
+                <p className="m-0 mt-2 text-danger" style={fs(11.5)}>{t('settings.apiScopes.noneSelected')}</p>
+              )}
+            </section>
+          </>
+        )}
+      </DialogShell>
+
+      <ConfirmDialog
+        isOpen={deleteId !== null}
+        onClose={() => setDeleteId(null)}
+        onConfirm={() => { if (deleteId !== null) void handleDelete(deleteId) }}
+        title={t('settings.apiKeys.deleteTitle')}
+        message={t('settings.apiKeys.deleteMessage')}
+        confirmLabel={t('settings.apiKeys.deleteTitle')}
+      />
     </>
+  )
+}
+
+function ApiKeyRow({ apiKey, locale, onDelete }: { apiKey: ApiKey; locale: string; onDelete: () => void }): React.ReactElement {
+  const { t } = useTranslation()
+  const dateFormat = useDateFormat()
+  const scopes = apiKey.scope_mode === 'limited' ? apiKey.scopes : undefined
+  return (
+    <li className="flex items-start gap-3 px-3.5 py-3">
+      <span className="grid h-9 w-9 flex-none place-items-center rounded-[10px] bg-surface-tertiary text-content-secondary">
+        <KeyRound size={16} strokeWidth={1.9} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 max-w-full truncate font-semibold text-content" style={fs(13, 'body')}>{apiKey.name}</span>
+          <code className="rounded-full border border-edge-faint bg-surface-secondary px-2 py-[1px] font-geist text-content-muted" style={fs(11)}>
+            {apiKey.token_prefix}…
+          </code>
+        </div>
+        <p className="m-0 mt-0.5 tabular-nums text-content-faint first-letter:uppercase" style={fs(11.5)}>
+          {t('settings.apiKeys.createdAt')} {formatApiKeyStamp(apiKey.created_at, locale, dateFormat)}
+          {', '}
+          {apiKey.last_used_at
+            ? `${t('settings.apiKeys.usedAt')} ${formatApiKeyStamp(apiKey.last_used_at, locale, dateFormat)}`
+            : t('settings.apiKeys.neverUsed')}
+        </p>
+        {/* What the key may read. Shown on the row rather than behind a detail
+            view: the whole reason to narrow a key is to be able to see later
+            that you did. */}
+        <div className="mt-2 flex flex-wrap gap-1">
+          {scopes ? scopes.map(scope => {
+            const Icon = API_SCOPE_ICONS[scope]
+            return (
+              <StatusPill key={scope} icon={Icon ? <Icon size={11} strokeWidth={2.2} /> : undefined}>
+                {t(`settings.apiScopes.${scope}`)}
+              </StatusPill>
+            )
+          }) : (
+            <StatusPill tone="success">{t('settings.apiScopes.all')}</StatusPill>
+          )}
+        </div>
+      </div>
+      <Tooltip label={t('settings.apiKeys.deleteTitle')}>
+        <button type="button" onClick={onDelete}
+          className={`${SETTINGS_ICON_BUTTON} hover:!bg-danger-soft hover:!text-danger`}
+          aria-label={t('settings.apiKeys.deleteTitle')}>
+          <Trash2 size={14} />
+        </button>
+      </Tooltip>
+    </li>
+  )
+}
+
+/**
+ * One area the key may read. The whole tile is the control: a bare browser
+ * checkbox is a small target and ignores the user's accent.
+ */
+function ScopeOption({ icon: Icon, label, checked, onToggle }: {
+  icon: LucideIcon
+  label: string
+  checked: boolean
+  onToggle: () => void
+}): React.ReactElement {
+  return (
+    <button type="button" role="checkbox" aria-checked={checked} onClick={onToggle}
+      className={`flex w-full min-w-0 items-center gap-2.5 rounded-[10px] border px-3 py-2.5 text-start transition-colors ${
+        checked ? 'border-[color:var(--text-primary)] bg-surface-card shadow-sm' : 'border-edge-faint bg-surface-secondary hover:bg-surface-card'
+      }`}>
+      <span aria-hidden
+        className={`grid h-4 w-4 flex-none place-items-center rounded-[5px] transition-colors ${
+          checked ? 'bg-accent' : 'border-[1.5px] border-edge'
+        }`}>
+        {checked && <Check size={10} strokeWidth={3} className="text-accent-text" />}
+      </span>
+      <Icon aria-hidden size={15} className={`flex-none ${checked ? 'text-content-secondary' : 'text-content-faint'}`} />
+      <span className={`min-w-0 truncate font-medium ${checked ? 'text-content' : 'text-content-muted'}`} style={fs(12.5, 'body')}>{label}</span>
+    </button>
   )
 }

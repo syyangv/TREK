@@ -11,6 +11,7 @@ import ConfirmDialog from '../shared/ConfirmDialog'
 import { pluginsApi } from '../../api/client'
 import { addListener, removeListener } from '../../api/websocket'
 import { useIsPhone } from '../../mobile/useIsPhone'
+import { browserTimeZone } from '../../utils/localDate'
 
 // The design-token contract handed to plugins (#4 richer context): non-secret CSS
 // values, resolved for the CURRENT theme, so a plugin can match TREK exactly (and
@@ -222,7 +223,7 @@ function geoErrorCode(e: GeolocationPositionError): 'denied' | 'unavailable' | '
 }
 
 interface ConfirmRequest {
-  requestId: string
+  respond: (confirmed: boolean) => void
   title?: string
   message?: string
   confirmLabel?: string
@@ -301,6 +302,17 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
   // ids the plugin already had; never the httpOnly cookie); fully closing it
   // would require not running plugin client JS at all.
   const loadsRef = useRef(0)
+  const geoWatchRef = useRef<number | null>(null)
+  const stopGeoWatch = useCallback(() => {
+    if (geoWatchRef.current == null) return
+    navigator.geolocation.clearWatch(geoWatchRef.current)
+    geoWatchRef.current = null
+  }, [])
+  const attachFrame = useCallback((frame: HTMLIFrameElement | null) => {
+    stopGeoWatch()
+    frameRef.current = frame
+    loadsRef.current = 0
+  }, [stopGeoWatch])
   const { locale, t } = useTranslation()
   const navigate = useNavigate()
   const toast = useToast()
@@ -319,6 +331,16 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
   const tripCurrency = useTripStore((s) => s.trip?.currency)
   const displayCurrency = (settings.default_currency || tripCurrency || 'EUR').toUpperCase()
   const [height, setHeight] = useState<number | null>(null)
+  // Lifecycle: tell a plugin when it is off the screen or the app is backgrounded,
+  // so a heavy one can pause its timers, polling and animation instead of burning
+  // the shared main thread (worst on a phone, where the whole app janks). And on a
+  // phone a dashboard-widget plugin scrolled well out of view is suspended outright
+  // — its iframe is unmounted and a placeholder keeps its height — so an offscreen
+  // widget costs nothing and comes back on its own when it scrolls into view.
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const visibleRef = useRef(true)
+  const [suspended, setSuspended] = useState(false)
+  const suspendable = isPhone && surface === 'dashboard-widget'
   // A host-rendered ConfirmDialog on the plugin's behalf: sandboxed frames have no
   // allow-modals and can't overlay the host, so destructive plugin actions get the
   // same native confirm every TREK feature uses. One at a time; extras are refused.
@@ -331,19 +353,14 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
   // height, which reads as a hung app rather than as a plugin that is gone.
   const [loadFailed, setLoadFailed] = useState(false)
   const confirmReqRef = useRef<ConfirmRequest | null>(null)
-  // geolocation:read gate — the feed only flags plugins whose grant is recorded.
-  // Read via ref (like toastRef) so the bridge effect doesn't re-run on store churn.
-  const geoAllowed = usePluginStore((s) => s.getById(pluginId)?.geolocation === true)
-  const geoAllowedRef = useRef(geoAllowed)
-  geoAllowedRef.current = geoAllowed
-  // The single live watchPosition of this frame (id from navigator.geolocation).
-  const geoWatchRef = useRef<number | null>(null)
 
   // opaque frame -> targetOrigin must be '*'. Hoisted so the iframe's onLoad can
   // deliver the context too: the trek:ready handshake alone is racy — if the frame
   // boots before the effect's listener attaches, the plugin never learns the theme
   // and falls back to the OS scheme (dark mode looking "off" until a toggle).
-  const postFrame = useCallback((msg: unknown) => frameRef.current?.contentWindow?.postMessage(msg, '*'), [])
+  const postFrame = useCallback((msg: unknown, recipient = frameRef.current?.contentWindow) => {
+    recipient?.postMessage(msg, '*')
+  }, [])
   const buildContext = useCallback(() => ({
     type: 'trek:context',
     tripId,
@@ -379,7 +396,7 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
       timeFormat: settings.time_format,
       distanceUnit: settings.distance_unit,
       temperatureUnit: settings.temperature_unit,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone: browserTimeZone() ?? 'UTC',
       blurBookingCodes: Boolean(settings.blur_booking_codes),
     },
     tokens: readThemeTokens(),
@@ -388,16 +405,27 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
   useEffect(() => {
     const frame = frameRef.current
     if (!frame) return
+    // A lazy frame may get its window only once it starts loading; the first one it has is the one we answer.
+    let recipient = frame.contentWindow
+    const bound = () => {
+      if (!recipient) recipient = frame.contentWindow
+      return recipient
+    }
 
-    const post = postFrame
+    // Keep responses tied to the document that owns this bridge, including
+    // responses that arrive after a different iframe is already mounted.
+    const isCurrentFrame = () => {
+      const win = bound()
+      return win != null && frameRef.current === frame && frame.contentWindow === win && loadsRef.current <= 1
+    }
+    const post = (message: unknown) => {
+      if (isCurrentFrame() && recipient) postFrame(message, recipient)
+    }
+    const hasGeoGrant = () => usePluginStore.getState().getById(pluginId)?.geolocation === true
     const context = buildContext
 
     const onMessage = async (ev: MessageEvent) => {
-      // The ONLY trusted identity: the message came from OUR iframe's window.
-      if (ev.source !== frame.contentWindow) return
-      // …AND that window still holds the original plugin document (loaded once).
-      // A 2nd load means the frame navigated elsewhere — stop bridging to it.
-      if (loadsRef.current > 1) return
+      if (ev.source == null || ev.source !== bound() || !isCurrentFrame()) return
       const msg = ev.data as Inbound
       if (!msg || typeof msg !== 'object') return
 
@@ -431,8 +459,9 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
             post({ type: 'trek:confirm:result', requestId: msg.requestId, confirmed: false })
             break
           }
+          const requestId = msg.requestId
           const req: ConfirmRequest = {
-            requestId: msg.requestId,
+            respond: confirmed => post({ type: 'trek:confirm:result', requestId, confirmed }),
             title: typeof msg.title === 'string' ? msg.title.slice(0, 120) : undefined,
             message: typeof msg.message === 'string' ? msg.message.slice(0, 500) : undefined,
             confirmLabel: typeof msg.confirmLabel === 'string' ? msg.confirmLabel.slice(0, 40) : undefined,
@@ -477,11 +506,11 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
           if (typeof msg.requestId !== 'string' || !msg.requestId) break
           const requestId = msg.requestId
           const fail = (error: string) => post({ type: 'trek:geolocation:result', requestId, error })
-          if (!geoAllowedRef.current) { fail('forbidden'); break }
+          if (!hasGeoGrant()) { fail('forbidden'); break }
           if (!('geolocation' in navigator)) { fail('unsupported'); break }
           const action = msg.action ?? 'get'
           if (action === 'clear') {
-            if (geoWatchRef.current != null) { navigator.geolocation.clearWatch(geoWatchRef.current); geoWatchRef.current = null }
+            stopGeoWatch()
             post({ type: 'trek:geolocation:result', requestId, cleared: true })
             break
           }
@@ -489,25 +518,28 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
           if (action === 'watch') {
             // One watch per frame — a new request replaces the old one. Confirmed
             // immediately; positions stream as trek:geolocation:update messages.
-            if (geoWatchRef.current != null) navigator.geolocation.clearWatch(geoWatchRef.current)
+            stopGeoWatch()
             post({ type: 'trek:geolocation:result', requestId, watching: true })
             // Re-check the grant on every fix, not just at start: if an admin revokes
             // geolocation:read while the frame stays open, the stream stops at once.
             const stillAllowed = () => {
-              if (geoAllowedRef.current) return true
-              if (geoWatchRef.current != null) { navigator.geolocation.clearWatch(geoWatchRef.current); geoWatchRef.current = null }
+              if (hasGeoGrant()) return true
+              stopGeoWatch()
               return false
             }
             geoWatchRef.current = navigator.geolocation.watchPosition(
-              (p) => { if (loadsRef.current <= 1 && stillAllowed()) post({ type: 'trek:geolocation:update', position: geoPosition(p) }) },
-              (e) => { if (loadsRef.current <= 1 && stillAllowed()) post({ type: 'trek:geolocation:update', error: geoErrorCode(e) }) },
+              (p) => { if (isCurrentFrame() && stillAllowed()) post({ type: 'trek:geolocation:update', position: geoPosition(p) }) },
+              (e) => { if (isCurrentFrame() && stillAllowed()) post({ type: 'trek:geolocation:update', error: geoErrorCode(e) }) },
               geoOpts,
             )
             break
           }
           navigator.geolocation.getCurrentPosition(
-            (p) => { if (loadsRef.current <= 1) post({ type: 'trek:geolocation:result', requestId, position: geoPosition(p) }) },
-            (e) => { if (loadsRef.current <= 1) fail(geoErrorCode(e)) },
+            (p) => {
+              if (!hasGeoGrant()) { fail('forbidden'); return }
+              post({ type: 'trek:geolocation:result', requestId, position: geoPosition(p) })
+            },
+            (e) => fail(hasGeoGrant() ? geoErrorCode(e) : 'forbidden'),
             geoOpts,
           )
           break
@@ -651,27 +683,57 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
       themeObserver.disconnect()
       if (wsForward) removeListener(wsForward)
     }
-  }, [pluginId, tripId, fill, navigate, postFrame, buildContext, userId])
+  }, [pluginId, path, suspended, tripId, fill, navigate, postFrame, buildContext, userId, stopGeoWatch])
 
-  // Hosts swap pluginId in place (tab bar, /plugins/:id route) — the iframe below
-  // is keyed so the document is a fresh first load, and the per-plugin bridge
-  // state must start over with it or the new plugin would be refused as a
-  // "navigated" frame (loads > 1) and an open confirm would leak across plugins.
+  // The host can replace this document in place. Drop the previous document's
+  // UI while leaving ordinary context updates alone.
   useEffect(() => {
-    loadsRef.current = 0
     setHeight(null)
     confirmReqRef.current = null
     setConfirmReq(null)
-    // Only a real teardown may kill the watch: the bridge above re-runs on any
-    // settings, locale or breakpoint change, and nothing would re-arm it.
-    return () => {
-      if (geoWatchRef.current != null) { navigator.geolocation.clearWatch(geoWatchRef.current); geoWatchRef.current = null }
+  }, [pluginId, path])
+
+  // Watch whether the frame is on screen (and the tab/app in the foreground) and
+  // forward it to the plugin as `trek:visibility`; on a phone, a dashboard widget
+  // that leaves the screen (with a margin so a partial scroll never tears it down)
+  // is suspended, which unmounts the heavy iframe entirely.
+  useEffect(() => {
+    // A phone widget keeps the wrapper mounted across a suspend and is observed
+    // there; everything else is observed on the iframe itself, which never unmounts.
+    const el = suspendable ? wrapRef.current : frameRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let onscreen = true
+    const emit = () => {
+      const visible = onscreen && !document.hidden
+      if (visible !== visibleRef.current) {
+        visibleRef.current = visible
+        postFrame({ type: 'trek:visibility', visible })
+      }
     }
-  }, [pluginId])
+    const io = new IntersectionObserver(
+      (entries) => {
+        onscreen = entries[entries.length - 1]?.isIntersecting ?? true
+        emit()
+        if (suspendable) setSuspended(!onscreen)
+      },
+      { rootMargin: suspendable ? '250px 0px' : '0px', threshold: 0 }
+    )
+    io.observe(el)
+    const onVis = () => emit()
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      io.disconnect()
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [pluginId, path, postFrame, suspendable])
+
+  useEffect(() => {
+    if (!suspended) visibleRef.current = true
+  }, [suspended])
 
   const answerConfirm = (confirmed: boolean) => {
     const req = confirmReqRef.current
-    if (req) postFrame({ type: 'trek:confirm:result', requestId: req.requestId, confirmed })
+    req?.respond(confirmed)
     confirmReqRef.current = null
     setConfirmReq(null)
   }
@@ -681,34 +743,53 @@ export default function PluginFrame({ pluginId, tripId = null, placeId = null, d
   const pluginLabel = title || pluginId
   const confirmTitle = confirmReq?.title ? `${pluginLabel} — ${confirmReq.title}` : pluginLabel
 
+  const pluginFrame = (
+    <iframe
+      key={`${pluginId}/${path}`}
+      ref={attachFrame}
+      src={`/plugin-frame/${pluginId}/${path}`}
+      // Deliver the context as soon as the document is parsed (the plugin sets up its
+      // message listener during parse), closing the trek:ready race so the theme is
+      // right on first paint. A 2nd load is a self-navigation — don't bridge to it.
+      onLoad={() => {
+        setLoadFailed(false)
+        loadsRef.current += 1
+        if (loadsRef.current === 1) {
+          postFrame(buildContext())
+          // A widget that loaded off screen (or a backgrounded app) learns so at once,
+          // so it never starts its work just to be told to stop a frame later.
+          if (!visibleRef.current) postFrame({ type: 'trek:visibility', visible: false })
+        }
+        // A self-navigated frame is no longer bridged, so its watch is only
+        // burning battery for positions nobody receives.
+        else stopGeoWatch()
+      }}
+      onError={() => setLoadFailed(true)}
+      sandbox="allow-scripts allow-forms"
+      allowFullScreen
+      allow="fullscreen"
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      title={title || pluginId}
+      className={className}
+      style={{ width: '100%', height: suspendable ? '100%' : fill ? '100%' : height ?? '100%', border: 0, display: loadFailed ? 'none' : undefined }}
+    />
+  )
+
   return (
     // Third-party code: a throw in here must cost the plugin, not the page.
     <ErrorBoundary boundaryId="plugin-frame" label={pluginLabel} resetKeys={[pluginId]}>
       <>
-        <iframe
-          key={pluginId}
-          ref={frameRef}
-          src={`/plugin-frame/${pluginId}/${path}`}
-          // Deliver the context as soon as the document is parsed (the plugin sets up its
-          // message listener during parse), closing the trek:ready race so the theme is
-          // right on first paint. A 2nd load is a self-navigation — don't bridge to it.
-          onLoad={() => {
-            setLoadFailed(false)
-            loadsRef.current += 1
-            if (loadsRef.current === 1) postFrame(buildContext())
-            // A self-navigated frame is no longer bridged, so its watch is only
-            // burning battery for positions nobody receives.
-            else if (geoWatchRef.current != null) { navigator.geolocation.clearWatch(geoWatchRef.current); geoWatchRef.current = null }
-          }}
-          onError={() => setLoadFailed(true)}
-          sandbox="allow-scripts allow-forms"
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          title={title || pluginId}
-          className={className}
-          style={{ width: '100%', height: fill ? '100%' : height ?? '100%', border: 0, display: loadFailed ? 'none' : undefined }}
-        />
-        {loadFailed && (
+        {suspendable ? (
+          // Phone dashboard widget: the wrapper holds the widget's measured height so
+          // the list does not jump when the iframe is unmounted off screen.
+          <div ref={wrapRef} style={{ width: '100%', height: height ?? 160 }}>
+            {!suspended && pluginFrame}
+          </div>
+        ) : (
+          pluginFrame
+        )}
+        {loadFailed && !suspended && (
           <div
             role="alert"
             className="flex items-center justify-center rounded-xl border border-edge bg-surface-2 p-6 text-caption text-content-2"

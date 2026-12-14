@@ -7,20 +7,12 @@ import type { Day, DayNote } from '../../../../src/types'
 import { buildPlanner, buildShell } from '../../../helpers/mobileTrip'
 import { server } from '../../../helpers/msw/server'
 import { resetAllStores, seedStore } from '../../../helpers/store'
-import { fireEvent, render, screen, waitFor } from '../../../helpers/render'
+import { act, fireEvent, render, screen, waitFor, within } from '../../../helpers/render'
 
-// FE-MOB-EXPSH-001 to FE-MOB-EXPSH-013
+// FE-MOB-EXPSH-001 to FE-MOB-EXPSH-017
 // This sheet reads its copy from useTranslation(), so the assertions are English.
 
 vi.mock('../../../../src/components/PDF/TripPDF', () => ({ downloadTripPDF: vi.fn() }))
-
-vi.mock('../../../../src/components/Planner/IcsSubscribeModal', () => ({
-  IcsSubscribeModal: ({ endpoint, onClose }: { endpoint: string; onClose: () => void }) => (
-    <div data-testid="ics-subscribe" data-endpoint={endpoint}>
-      <button type="button" onClick={onClose}>dismiss subscribe</button>
-    </div>
-  ),
-}))
 
 const DAYS = [{ id: 2, trip_id: 1, day_number: 1, date: '2026-05-01', title: null }] as unknown as Day[]
 
@@ -94,6 +86,10 @@ describe('MExportSheet', () => {
     expect(arg.trip).toBe(planner.trip)
     expect(arg.days).toBe(planner.days)
     expect(arg.places).toBe(planner.places)
+    // The raw store, not the hook's filtered list: the export applies the plan's
+    // own predicate, and the switch travels with it.
+    expect(arg.assignments).toBe(planner.storedAssignments)
+    expect(arg.showServiceStops).toBe(true)
     expect(arg.reservations).toBe(planner.reservations)
     expect(arg.categories).toBe(planner.categories)
     // dayNotes come out of the store keyed by day, flattened with a numeric day_id.
@@ -157,6 +153,19 @@ describe('MExportSheet', () => {
     await waitFor(() => expect(shell.closeSheet).toHaveBeenCalledTimes(1))
   })
 
+  it('FE-MOB-EXPSH-017: the places go out as KML for Google My Maps, named after the trip (#1866)', async () => {
+    server.use(http.get('/api/trips/1/places/export.kml', () => HttpResponse.text('<kml/>')))
+    const { shell } = renderSheet()
+    expect(screen.getByText('Places for Google My Maps')).not.toBeVisible()
+    fireEvent.click(screen.getByText('Show more'))
+    expect(screen.getByText('A KML file to import as a layer in My Maps')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Places for Google My Maps'))
+
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1))
+    expect(clickedAnchor().download).toBe('Japan 2026.kml')
+    await waitFor(() => expect(shell.closeSheet).toHaveBeenCalledTimes(1))
+  })
+
   it('FE-MOB-EXPSH-008b: a second tap while the ics request runs is ignored', async () => {
     let release: () => void = () => {}
     server.use(http.get('/api/trips/1/export.ics', async () => {
@@ -201,20 +210,59 @@ describe('MExportSheet', () => {
     await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('ICS export failed'))
   })
 
-  it('FE-MOB-EXPSH-012: opens the subscribe dialog on the trip feed endpoint and dismisses it again', () => {
+  it('FE-MOB-EXPSH-012: opens the subscribe dialog on the trip feed endpoint and dismisses it again', async () => {
+    const readToken = vi.fn(() => HttpResponse.json({ feed_url: null }))
+    server.use(http.get('/api/trips/1/feed/token', readToken))
     renderSheet()
-    expect(screen.queryByTestId('ics-subscribe')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Subscribe to calendar' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByText('Subscribe to calendar'))
-    expect(screen.getByTestId('ics-subscribe')).toHaveAttribute('data-endpoint', '/api/trips/1/feed')
+    const dialog = screen.getByRole('dialog', { name: 'Subscribe to calendar' })
+    expect(await within(dialog).findByRole('button', { name: /Enable calendar subscription/i })).toBeEnabled()
+    expect(readToken).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog', { name: 'Export' })).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'dismiss subscribe' }))
-    expect(screen.queryByTestId('ics-subscribe')).not.toBeInTheDocument()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Subscribe to calendar' })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Export' })).toBeInTheDocument()
   })
 
   it('FE-MOB-EXPSH-013: the header close hands the dismissal back to the shell', () => {
     const { shell } = renderSheet()
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(shell.closeSheet).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-EXPSH-014: while the PDF routes the row counts the legs, and the rest can be left out (#2876)', async () => {
+    let finish = () => {}
+    vi.mocked(downloadTripPDF).mockImplementationOnce(() => new Promise<void>(res => { finish = () => res() }))
+    renderSheet()
+    fireEvent.click(screen.getByText('PDF'))
+    await waitFor(() => expect(downloadTripPDF).toHaveBeenCalledTimes(1))
+    const { route } = vi.mocked(downloadTripPDF).mock.calls[0][0]
+
+    act(() => route?.onProgress?.(3, 10))
+    expect(screen.getByText('Calculating routes: 3 of 10')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Export without the remaining routes' }))
+    expect(route?.signal?.aborted).toBe(true)
+    await act(async () => finish())
+  })
+
+  it('FE-MOB-EXPSH-015: hiding the sheet while the PDF routes gives the export up', async () => {
+    vi.mocked(downloadTripPDF).mockImplementationOnce(() => new Promise<void>(() => undefined))
+    const { rerender, planner } = renderSheet()
+    fireEvent.click(screen.getByText('PDF'))
+    await waitFor(() => expect(downloadTripPDF).toHaveBeenCalledTimes(1))
+    const { route, signal } = vi.mocked(downloadTripPDF).mock.calls[0][0]
+
+    rerender(<MExportSheet planner={planner} shell={buildShell({ sheet: { id: 'mehr' } })} />)
+    expect(route?.signal?.aborted).toBe(true)
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('FE-MOB-EXPSH-016: ?export=pdf, as Safari opens it from the iOS Home Screen app, opens the sheet', () => {
+    const shell = buildShell({ sheet: null })
+    render(<MExportSheet planner={buildPlanner({ days: DAYS })} shell={shell} />, { initialEntries: ['/trips/1?export=pdf'] })
+    expect(shell.openSheet).toHaveBeenCalledWith('export')
   })
 })

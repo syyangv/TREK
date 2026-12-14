@@ -1,11 +1,9 @@
 // FE-COMP-MATLASPOPUP-001 to FE-COMP-MATLASPOPUP-006
-import React from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { render, screen, fireEvent, waitFor } from '../../../../tests/helpers/render'
 import { server } from '../../../../tests/helpers/msw/server'
 import MAtlasCountryPopup from './MAtlasCountryPopup'
-import type { AtlasController } from './atlasController'
 
 const bucketItem = (id: number, name: string, countryCode: string | null) => ({
   id, name, country_code: countryCode, lat: null, lng: null, notes: null, target_date: null,
@@ -13,7 +11,7 @@ const bucketItem = (id: number, name: string, countryCode: string | null) => ({
 
 // Only the slice of the atlas hook this sheet reads. `t` echoes the key back so
 // the assertions name the contract, not a locale string.
-function makeAtlas(overrides: Record<string, unknown> = {}): AtlasController {
+function makeAtlas(overrides: Record<string, unknown> = {}): React.ComponentProps<typeof MAtlasCountryPopup>['atlas'] {
   return {
     t: (key: string) => key,
     confirmAction: { code: 'FR', name: 'France', type: 'choose' },
@@ -26,7 +24,7 @@ function makeAtlas(overrides: Record<string, unknown> = {}): AtlasController {
     bucketList: [],
     handleDeleteBucketItem: vi.fn().mockResolvedValue(undefined),
     ...overrides,
-  } as unknown as AtlasController
+  } as unknown as React.ComponentProps<typeof MAtlasCountryPopup>['atlas']
 }
 
 afterEach(() => {
@@ -125,7 +123,7 @@ describe('MAtlasCountryPopup', () => {
     fireEvent.click(screen.getByText('atlas.addToBucket'))
 
     await waitFor(() => expect(setConfirmAction).toHaveBeenCalledWith(null))
-    expect(body).toEqual({ name: 'France', country_code: 'FR', target_date: '2027-05' })
+    expect(body).toMatchObject({ name: 'France', country_code: 'FR', target_date: '2027-05' })
     expect(setBucketList).toHaveBeenCalled()
   })
 })

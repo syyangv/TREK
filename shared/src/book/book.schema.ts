@@ -1,3 +1,12 @@
+import { BOOK_FONTS_IDS, BOOK_WEIGHTS, type BookFontFamily } from './book-fonts.data';
+import { BOOK_LINE_FIELDS } from './book-line.schema';
+import { bookPaintFieldSchema } from './book-paint.schema';
+import { BOOK_PHOTO_LOOK_FIELDS } from './book-photo-look.schema';
+import { BOOK_EDGE_FIELDS, BOOK_SHAPES_MORE } from './book-shapes-more';
+import { BOOK_TEXT_EFFECT_FIELDS, MAX_BOOK_TEXT_SIZE } from './book-text-effects.schema';
+import { MAX_STICKER_SLOTS } from './stickers/sticker-types';
+import * as themed from './theme/book-theme.schema';
+
 import { z } from 'zod';
 
 /**
@@ -56,7 +65,6 @@ const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'expected #rrggbb');
  * `MAX_SPREAD_ELEMENTS` belongs to this set and is declared with the spread it
  * bounds, where the salvage pass reads it too.
  */
-export const MAX_SPREADS = 150;
 export const MAX_BOOK_TITLE = 200;
 export const MAX_TEXT_LENGTH = 8000;
 /** Codes on a map or a country page, and the names printed beside them. */
@@ -67,6 +75,9 @@ export const MAX_MAP_POINT_LABEL = 120;
 /** A recorded track: segments, and points within one segment. */
 export const MAX_PATH_SEGMENTS = 40;
 export const MAX_PATH_POINTS = 1200;
+/** The roads a map draws: legs, and points along one leg. */
+export const MAX_ROAD_LEGS = 400;
+export const MAX_ROAD_POINTS = 200;
 
 /**
  * Every shape the book can draw — and, because a picture frame *is* a shape with
@@ -153,19 +164,39 @@ export const BOOK_SHAPES = [
   'banner-pennant',
   'banner-bookmark',
   'banner-flag',
+
+  ...BOOK_SHAPES_MORE,
 ] as const;
 export type BookShapeId = (typeof BOOK_SHAPES)[number];
 
 /**
- * The families a book may be set in.
+ * A field that takes one id out of a long catalogue: a typeface, a shape.
+ *
+ * A tool's JSON schema shows it as a plain string, and the parse holds it to
+ * the catalogue, refusing an id it lacks with the ids it has. Spelled out as an
+ * enum it would be repeated wherever the field appears, on every element kind
+ * of a page, because the tool schemas carry no `$ref` to share it, and that
+ * repetition is what held the book tools over their size ceiling
+ * (MCP-SCHEMA-003 and 004 on the server). Where a model has to choose an id,
+ * the described enums of book-op-enums.ts still list them.
+ */
+export const bookCatalogueIdSchema = <const T extends readonly [string, ...string[]]>(ids: T) =>
+  z.string().pipe(z.enum(ids));
+
+/**
+ * The families a book may be set in, and the weights type is set at. The
+ * catalogue is book-fonts.data.ts: which face each id names, its weights, its
+ * real italics and what it is for.
  *
  * `sans`, `serif` and `display` are the three the format started with and are
- * kept by name, so every document written so far still parses — they now point
- * at bundled faces rather than at whatever the rendering machine happened to
- * have installed. See client/src/components/Studio/bookFonts.ts.
+ * kept by name, so every document written so far still parses.
  */
-export const BOOK_FONTS_IDS = ['sans', 'inter', 'serif', 'garamond', 'playfair', 'display', 'bebas'] as const;
-export type BookFontFamily = (typeof BOOK_FONTS_IDS)[number];
+export { BOOK_FONTS_IDS, type BookFontFamily };
+const bookWeightSchema = z.literal(BOOK_WEIGHTS);
+
+/** How long a group id and a layer's name may be. */
+export const BOOK_GROUP_ID_MAX = 40;
+export const BOOK_LAYER_NAME_MAX = 60;
 
 export const bookFrameSchema = z.object({
   /** Millimetres from the left edge of the spread. Negative means bleed. */
@@ -184,6 +215,16 @@ const elementBase = {
   rotation: z.number().finite().default(0),
   opacity: z.number().min(0).max(1).default(1),
   locked: z.boolean().default(false),
+  /**
+   * The group the element belongs to on its spread, by the group's id (see
+   * book-groups.ts). Absent for an element on its own. Optional rather than
+   * defaulted, so a book without groups stores what it stored before.
+   */
+  group: z.string().min(1).max(BOOK_GROUP_ID_MAX).optional(),
+  /** What the layers panel calls it. Absent means the name of its kind. */
+  name: z.string().max(BOOK_LAYER_NAME_MAX).optional(),
+  /** Kept in the layers panel but left off the page, on screen and in print. */
+  hidden: z.boolean().optional(),
 };
 
 export const bookPhotoElementSchema = z.object({
@@ -212,7 +253,7 @@ export const bookPhotoElementSchema = z.object({
    * makes a frame usable: you place a wide star across a spread and it is wide.
    * A shape you cannot resize freely is an ornament, not a frame.
    */
-  mask: z.enum(BOOK_SHAPES).nullable().default(null),
+  mask: bookCatalogueIdSchema(BOOK_SHAPES).nullable().default(null),
   /**
    * Decoration *around* the picture — a Polaroid's thick chin, a print's white
    * border, the shadow of a photo lying on a page.
@@ -221,23 +262,28 @@ export const bookPhotoElementSchema = z.object({
    * and it is the one thing you cannot express with either.
    */
   frameStyle: z.enum(['none', 'polaroid', 'white', 'shadow', 'film', 'tape']).default('none'),
+  /** Border, hard shadow, zoom, mirror, adjustments, duotone and cutout (book-photo-look.schema.ts). */
+  ...BOOK_PHOTO_LOOK_FIELDS,
+  /** A cut edge along the mask, or along the rectangle (book-shapes-more.ts). */
+  ...BOOK_EDGE_FIELDS,
 });
 
 export const bookTextElementSchema = z.object({
   ...elementBase,
   kind: z.literal('text'),
   text: z.string().max(MAX_TEXT_LENGTH).default(''),
-  font: z.enum(BOOK_FONTS_IDS).default('sans'),
-  /** Points. */
-  size: z.number().min(4).max(200).default(11),
-  weight: z.union([z.literal(400), z.literal(500), z.literal(600), z.literal(700)]).default(400),
+  font: bookCatalogueIdSchema(BOOK_FONTS_IDS).default('sans'),
+  /** Points, up to a word across a whole cover. */
+  size: z.number().min(4).max(MAX_BOOK_TEXT_SIZE).default(11),
+  weight: bookWeightSchema.default(400),
   italic: z.boolean().default(false),
   align: z.enum(['left', 'center', 'right', 'justify']).default('left'),
   /** Multiple of the font size. */
   leading: z.number().min(0.7).max(3).default(1.45),
-  /** Ems, may be negative. */
-  tracking: z.number().min(-0.2).max(1).default(0),
+  /** Ems, may be negative; wide enough for very spaced capitals. */
+  tracking: z.number().min(-0.2).max(1.5).default(0),
   color: hex.default('#1a1a1a'),
+  ...themed.THEMED_TEXT,
   /** Where this text came from, when it came from the journey. */
   binding: z
     .object({
@@ -284,12 +330,14 @@ export const bookTextElementSchema = z.object({
     .default(null),
   /** True once a human edited the text; stops it re-reading its source. */
   overridden: z.boolean().default(false),
+  /** Outline, shadow, band, curve, fill, case, vertical place and fit (book-text-effects.schema.ts). */
+  ...BOOK_TEXT_EFFECT_FIELDS,
 });
 
 export const bookShapeElementSchema = z.object({
   ...elementBase,
   kind: z.literal('shape'),
-  shape: z.enum(BOOK_SHAPES).default('rect'),
+  shape: bookCatalogueIdSchema(BOOK_SHAPES).default('rect'),
   fill: hex.nullable().default('#111827'),
   /**
    * Fade the fill out towards one edge. A cover almost always needs this: a
@@ -297,7 +345,10 @@ export const bookShapeElementSchema = z.object({
    * the picture keep going and still leaves the words readable.
    */
   gradient: z.enum(['none', 'up', 'down']).default('none'),
+  /** A fill beyond one flat colour (book-paint.schema.ts); `fill` keeps the colour that stands for it. */
+  paint: bookPaintFieldSchema,
   stroke: hex.nullable().default(null),
+  ...themed.THEMED_SHAPE,
   strokeWidth: mm.default(0),
   /**
    * A dashed rule is a different thing from a solid one — it reads as a fold, a
@@ -306,7 +357,12 @@ export const bookShapeElementSchema = z.object({
    */
   strokeStyle: z.enum(['solid', 'dashed', 'dotted']).default('solid'),
   radius: mm.default(0),
+  /** A cut edge along the outline (book-shapes-more.ts). */
+  ...BOOK_EDGE_FIELDS,
 });
+
+/** A drawn line with two or more points (book-line.schema.ts). */
+export const bookLineElementSchema = z.object({ ...elementBase, ...BOOK_LINE_FIELDS });
 
 /**
  * ── The travel elements ────────────────────────────────────────────────────
@@ -338,7 +394,7 @@ export const bookShapeElementSchema = z.object({
 
 /** What the travel elements share with text: they are typeset, not drawn. */
 const typeset = {
-  font: z.enum(BOOK_FONTS_IDS).default('sans'),
+  font: bookCatalogueIdSchema(BOOK_FONTS_IDS).default('sans'),
   color: hex.default('#1a1a1a'),
   /**
    * The one colour that carries emphasis — the figure in a stat, the route on
@@ -362,13 +418,49 @@ const typeset = {
    * together, the way `textScale` moves their size. Without it the only way to
    * lighten a stats block was to not use one.
    */
-  weight: z.union([z.literal(400), z.literal(500), z.literal(600), z.literal(700)]).default(700),
+  weight: bookWeightSchema.default(700),
   /** Set when the journey has moved on since these values were taken. */
   stale: z.boolean().default(false),
+  ...themed.THEMED_TYPESET,
 };
 
 /** Kilometres or miles. Stored metric; the element converts when it draws. */
 export const bookUnitsSchema = z.enum(['metric', 'imperial']);
+
+/**
+ * A field a map owns since revision 12: absent on a map saved before it,
+ * null when it is not used, and dropped rather than failing the map when it
+ * does not read.
+ */
+const bookOwnField = <T extends z.ZodType>(schema: T) => schema.nullable().optional().catch(undefined);
+
+/** The longitude a map's own view may run to in the east: one turn past the antimeridian. */
+export const MAX_BOOK_VIEW_LNG = 540;
+
+/** How finely a vector map draws the coast, `auto` first: what a map without the field does. */
+export const BOOK_MAP_COAST_DETAILS = ['auto', 'simple', 'detailed'] as const;
+export type BookMapCoastDetail = (typeof BOOK_MAP_COAST_DETAILS)[number];
+
+/** A map's own view, in degrees, west to east and south to north. */
+export const bookMapViewSchema = z
+  .object({
+    west: z.number().min(-180).max(MAX_BOOK_VIEW_LNG),
+    south: z.number().min(-90).max(90),
+    east: z.number().min(-180).max(MAX_BOOK_VIEW_LNG),
+    north: z.number().min(-90).max(90),
+  })
+  .refine((v) => v.east > v.west && v.east - v.west <= 360 && v.north > v.south, {
+    message: 'a view runs west to east, at most once round, and south to north',
+  });
+export type BookMapView = z.infer<typeof bookMapViewSchema>;
+
+/** The one stop a map shows: its entry, when it has one, and where it is. */
+export const bookMapStopSchema = z.object({
+  entryId: z.number().int().positive().nullable().default(null),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+});
+export type BookMapStop = z.infer<typeof bookMapStopSchema>;
 
 export const bookMapElementSchema = z.object({
   ...elementBase,
@@ -449,8 +541,12 @@ export const bookMapElementSchema = z.object({
    * That fallback is the designed state rather than a failure: a printed page
    * with a few plain dots between the pictures reads as a route, and one with
    * empty rings reads as a bug.
+   *
+   * `numbered` draws every stop as its number in the order travelled, the way
+   * a guidebook's map refers to its text. `ends` marks where the journey began
+   * and where it ended, and leaves the stops between them as small dots.
    */
-  pinStyle: z.enum(['dot', 'photo']).default('dot'),
+  pinStyle: z.enum(['dot', 'photo', 'numbered', 'ends']).default('dot'),
   /** ISO-3166-1 alpha-2, the countries whose outlines to draw. */
   countries: z.array(z.string().length(2)).max(MAX_BOOK_COUNTRIES).default([]),
   /**
@@ -520,10 +616,10 @@ export const bookMapElementSchema = z.object({
     .array(
       z
         .array(z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)]))
-        .max(200)
+        .max(MAX_ROAD_POINTS)
         .nullable(),
     )
-    .max(400)
+    .max(MAX_ROAD_LEGS)
     .default([]),
   /**
    * How much room to leave around what is drawn, as a share of its own extent.
@@ -579,7 +675,84 @@ export const bookMapElementSchema = z.object({
    * a map of Iceland back into a map of everywhere.
    */
   tripId: z.number().int().positive().nullable().default(null),
+  /*
+   * ── What else a map can be of, and what it shows (revision 12) ────────
+   *
+   * Absent and null do not mean the same thing here, on purpose. A map saved
+   * before these fields existed has none of them, and what it was of has to be
+   * read off what it holds (`bookMapScopeOf` in book-travel.ts): a country map
+   * or the small map of an entry page carries `tripId` null like a map of the
+   * whole journey, and bringing it up to date must not turn it into one. A map
+   * written since says so, and null is then a plain "not narrowed this way".
+   * A value that does not read is dropped rather than losing the map.
+   */
+  /**
+   * The ground the map shows, when someone framed it by hand: west, south,
+   * east and north in degrees. Null fits the map to its route as it always did.
+   * East may run past 180, up to 540, so a view across the antimeridian (Fiji,
+   * the Aleutians) is one box rather than two halves of the world.
+   */
+  view: bookOwnField(bookMapViewSchema),
+  /**
+   * One stop of the journey alone, the map an entry page opens with: the
+   * entry it belongs to when it has one, and where it is, so the map keeps its
+   * place when the entry is gone.
+   */
+  stop: bookOwnField(bookMapStopSchema),
+  /** The stops in one country (ISO-3166-1 alpha-2), the route there and nowhere else. */
+  country: bookOwnField(z.string().length(2)),
+  /** The stops of one day (`YYYY-MM-DD`), with `tripId` when the journey has several trips on it. */
+  dayDate: bookOwnField(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
+  /**
+   * How finely the coast is drawn on the vector map. `simple` is the outline
+   * set every map draws, which leaves out islands below a share of their
+   * country; `detailed` loads each country's finer outline, Hawaii and the
+   * small islands included; `auto`, or nothing, takes the finer one when the
+   * route is regional or lies off the simple outline.
+   */
+  coastDetail: bookOwnField(z.enum(BOOK_MAP_COAST_DETAILS)),
 });
+
+/** The looks of a summary, `classic` first: what every summary drew before there were looks. */
+export const BOOK_STATS_LOOKS = [
+  'classic',
+  'poster',
+  'ticket',
+  'tiles',
+  'band',
+  'medal',
+  'odometer',
+  'sign',
+  'note',
+  'sketch',
+] as const;
+export type BookStatsLook = (typeof BOOK_STATS_LOOKS)[number];
+
+/** The looks of a country, `classic` first for the same reason. */
+export const BOOK_COUNTRY_LOOKS = ['classic', 'stamp', 'postcard', 'visa', 'flag', 'pin', 'label', 'sketch'] as const;
+export type BookCountryLook = (typeof BOOK_COUNTRY_LOOKS)[number];
+
+/**
+ * How a mark is set. The first four are what marks have always been; `stamp`
+ * is an inked passport stamp, `tag` a luggage label with its eyelet, `pill`
+ * the icon in a disc at the start of a capsule, `ribbon` a banner with forked
+ * tails, `sticker` a die-cut sticker with its white edge, and `patch` an
+ * embroidered patch with its stitching, and `sketch` a frame drawn by hand.
+ */
+export const BOOK_BADGE_STYLES = [
+  'plain',
+  'chip',
+  'outline',
+  'stacked',
+  'stamp',
+  'tag',
+  'pill',
+  'ribbon',
+  'sticker',
+  'patch',
+  'sketch',
+] as const;
+export type BookBadgeStyle = (typeof BOOK_BADGE_STYLES)[number];
 
 export const BOOK_METRICS = ['distance', 'days', 'steps', 'photos', 'countries', 'places', 'furthest'] as const;
 export type BookMetric = (typeof BOOK_METRICS)[number];
@@ -591,6 +764,17 @@ export const bookStatsElementSchema = z.object({
   /** Which figures, in the order they are drawn. */
   metrics: z.array(z.enum(BOOK_METRICS)).max(7).default(['distance', 'days', 'steps', 'photos']),
   layout: z.enum(['grid', 'row', 'column']).default('grid'),
+  /**
+   * How the figures are drawn. Absent, or `classic`, is the icon, figure and
+   * caption every summary placed so far draws: optional rather than defaulted,
+   * so a stored book reads and saves exactly as it did. The others are newer
+   * compositions: one figure set as a poster with the rest beside it, a ticket
+   * stub, a tile per figure, a band of figures between hairlines, a round
+   * medal per figure with its name running round the rim, the drums of an
+   * odometer, a road sign listing them, a handwritten note, and a pencil
+   * sketch with a hand-drawn frame.
+   */
+  look: z.enum(BOOK_STATS_LOOKS).optional(),
   showIcons: z.boolean().default(true),
   units: bookUnitsSchema.default('metric'),
   /**
@@ -626,6 +810,16 @@ export const bookCountriesElementSchema = z.object({
   showFlag: z.boolean().default(false),
   showName: z.boolean().default(true),
   align: z.enum(['left', 'center', 'right']).default('center'),
+  /**
+   * How a country is drawn. Absent, or `classic`, is the name over its
+   * silhouette that every country placed so far draws, so a stored book stays
+   * as it was. `stamp` sets it as a round passport stamp, `postcard` as
+   * an airmail card, `visa` as an entry stamp with cut corners, `flag` as the
+   * flag in cloth, `pin` as a map pin carrying the flag, and `label` as an old
+   * luggage label with the name on a ribbon, `sketch` as the outline drawn by
+   * hand and hatched, with the name written under it.
+   */
+  look: z.enum(BOOK_COUNTRY_LOOKS).optional(),
 });
 
 export const BOOK_BADGES = [
@@ -669,7 +863,7 @@ export const bookBadgeElementSchema = z.object({
    * characters; the field is simply no longer only that.
    */
   code: z.string().max(24).nullable().default(null),
-  style: z.enum(['plain', 'chip', 'outline', 'stacked']).default('plain'),
+  style: z.enum(BOOK_BADGE_STYLES).default('plain'),
   /**
    * Let the mark pick its own text colour.
    *
@@ -730,6 +924,7 @@ export const bookIconElementSchema = z.object({
     .regex(/^[A-Z][A-Za-z0-9]*$/, 'expected a lucide icon name')
     .max(60),
   color: hex.default('#111827'),
+  ...themed.THEMED_ICON,
   /**
    * How heavy the drawing is, against lucide's own 24-unit grid — not
    * millimetres, which is why it is not called `strokeWidth`: three separate
@@ -737,6 +932,27 @@ export const bookIconElementSchema = z.object({
    * spread moves between books, and an icon's weight is not a length.
    */
   lineWidth: z.number().min(0.25).max(4).default(2),
+});
+
+/**
+ * An illustration from the Studio's sticker library (stickers/, book-sticker.ts).
+ *
+ * The drawing is not in the document, only its id: the library is code that
+ * ships with the app, so a book stays small and every copy of a sticker draws
+ * the same. Like an icon, an id this build does not know draws nothing and
+ * costs the page nothing else. `colors` repaints the sticker's slots in order,
+ * empty for its own colours; `flipX` mirrors it, for a bird facing the other
+ * way or an arrow pointing back.
+ */
+export const bookStickerElementSchema = z.object({
+  ...elementBase,
+  kind: z.literal('sticker'),
+  stickerId: z
+    .string()
+    .regex(/^[a-z][A-Za-z0-9]*$/, 'expected a sticker id')
+    .max(48),
+  colors: z.array(hex).max(MAX_STICKER_SLOTS).default([]),
+  flipX: z.boolean().default(false),
 });
 
 /**
@@ -788,7 +1004,7 @@ export const bookListElementSchema = z.object({
  */
 export const MAX_SPREAD_ELEMENTS = 90;
 
-export const bookElementSchema = z.discriminatedUnion('kind', [
+const bookElementUnion = z.discriminatedUnion('kind', [
   bookPhotoElementSchema,
   bookTextElementSchema,
   bookShapeElementSchema,
@@ -798,9 +1014,25 @@ export const bookElementSchema = z.discriminatedUnion('kind', [
   bookBadgeElementSchema,
   bookListElementSchema,
   bookIconElementSchema,
+  bookStickerElementSchema,
+  bookLineElementSchema,
 ]);
+type BookElementUnion = typeof bookElementUnion;
+/**
+ * The element contract under a name of its own. The declarations of every
+ * schema that holds elements (a spread, a document, the assistant's cards and
+ * renders) then refer to it rather than spelling out all eleven kinds again;
+ * those copies made the server's typecheck run out of memory. The one member
+ * keeps the interface from being empty; it is the union's own.
+ */
+export interface BookElementSchema extends BookElementUnion {
+  readonly options: BookElementUnion['options'];
+}
+export const bookElementSchema: BookElementSchema = bookElementUnion;
 export type BookElement = z.infer<typeof bookElementSchema>;
 export type BookIconElement = z.infer<typeof bookIconElementSchema>;
+export type BookStickerElement = z.infer<typeof bookStickerElementSchema>;
+export type BookLineElement = z.infer<typeof bookLineElementSchema>;
 export type BookPhotoElement = z.infer<typeof bookPhotoElementSchema>;
 export type BookTextElement = z.infer<typeof bookTextElementSchema>;
 export type BookShapeElement = z.infer<typeof bookShapeElementSchema>;
@@ -811,11 +1043,30 @@ export type BookBadgeElement = z.infer<typeof bookBadgeElementSchema>;
 export type BookListElement = z.infer<typeof bookListElementSchema>;
 export type BookUnits = z.infer<typeof bookUnitsSchema>;
 
-export const bookSpreadSchema = z.object({
+/** A named group of a spread. */
+export const bookGroupSchema = z.object({
+  id: z.string().min(1).max(BOOK_GROUP_ID_MAX),
+  name: z.string().max(BOOK_LAYER_NAME_MAX).optional(),
+});
+export type BookGroup = z.infer<typeof bookGroupSchema>;
+
+const bookSpreadObject = z.object({
   id: z.string().min(1),
-  /** 'cover' and 'back' are single pages; everything else is a double spread. */
-  role: z.enum(['cover', 'back', 'inner']).default('inner'),
+  /**
+   * Which leaf of the bound book this is.
+   *
+   * 'inner' is a double spread; the other four are single pages. 'cover' and
+   * 'back' are the outside of the book. 'first' is the right-hand page a book
+   * opens onto, and 'last' the left-hand page before the back cover: the
+   * inside of each cover is blank in a bound book, so the first and the last
+   * inner page stand alone rather than facing anything (#2317). Both are
+   * optional so that a document from before they existed still reads.
+   */
+  role: z.enum(['cover', 'first', 'inner', 'last', 'back']).default('inner'),
   background: hex.nullable().default(null),
+  /** A page painted beyond one flat colour; `background` keeps the colour that stands for it. */
+  backgroundPaint: bookPaintFieldSchema,
+  ...themed.THEMED_SPREAD,
   /** Back to front. */
   elements: z.array(bookElementSchema).max(MAX_SPREAD_ELEMENTS).default([]),
   /**
@@ -830,7 +1081,19 @@ export const bookSpreadSchema = z.object({
   parked: z.array(bookElementSchema).max(MAX_SPREAD_ELEMENTS).default([]),
   /** The journey entry this spread was generated from, if any. */
   entryId: z.number().int().nullable().default(null),
+  /**
+   * The names of the spread's groups. Membership is on the elements (`group`);
+   * a group without a row here is simply unnamed. A list that does not read is
+   * dropped rather than the page.
+   */
+  groups: z.array(bookGroupSchema).max(MAX_SPREAD_ELEMENTS).optional().catch(undefined),
 });
+type BookSpreadObject = typeof bookSpreadObject;
+/** The spread contract under a name of its own, for the same reason as `BookElementSchema`. */
+export interface BookSpreadSchema extends BookSpreadObject {
+  readonly shape: BookSpreadObject['shape'];
+}
+export const bookSpreadSchema: BookSpreadSchema = bookSpreadObject;
 export type BookSpread = z.infer<typeof bookSpreadSchema>;
 
 /**
@@ -863,7 +1126,7 @@ export const bookPageNumbersSchema = z.object({
    */
   autoColor: z.boolean().default(true),
   color: hex.default('#8a8578'),
-  font: z.enum(BOOK_FONTS_IDS).default('sans'),
+  font: bookCatalogueIdSchema(BOOK_FONTS_IDS).default('sans'),
 });
 export type BookPageNumbers = z.infer<typeof bookPageNumbersSchema>;
 
@@ -900,66 +1163,52 @@ export const bookPageSetupSchema = z.object({
 });
 export type BookPageSetup = z.infer<typeof bookPageSetupSchema>;
 
-export const bookDocumentSchema = z.object({
-  /** In the document, not in a column: a format bump must not need a migration. */
-  version: z.literal(1).catch(1).default(1),
-  title: z.string().max(MAX_BOOK_TITLE).default(''),
-  page: bookPageSetupSchema.default(() => bookPageSetupSchema.parse({})),
-  spreads: z.array(bookSpreadSchema).max(MAX_SPREADS).default([]),
-});
-export type BookDocument = z.infer<typeof bookDocumentSchema>;
+/** How many layouts a book keeps for reuse (#2316). */
+export const MAX_BOOK_LAYOUTS = 24;
 
 /**
- * Read a stored document without ever throwing.
+ * A spread's arrangement, kept to lay other pages out with (#2316).
  *
- * Same shape as `normalizeAppearance`: a book that cannot be parsed must still
- * open — an editor that refuses to load someone's work because one field drifted
- * is worse than one that drops the field.
- *
- * ── Why there are two attempts ───────────────────────────────────────────
- *
- * Dropping *the field* was the intent; dropping the whole book was what the
- * code did. `elements` is an array of a discriminated union, so one element the
- * contract cannot read fails its spread, fails the array, fails the document —
- * and this function then handed back an empty book. It is not hypothetical: a
- * mood mark carried the journal's key in a field capped at two characters, so
- * every book with one on a page refused to save, and would have opened blank.
- * Both the client's load seam and the server's read *and* write path run
- * through here, which means the empty book was also what got written down.
- *
- * So a document that fails whole is tried again with the unreadable elements
- * removed, and only a document that fails even then is given up on. Losing one
- * decoration to a version skew is a shrug; losing the book is not.
+ * The design as drawn, in the millimetres of the page it was drawn on, with the
+ * pictures taken out: applying it to another page pours that page's photos and
+ * words into it, and the page size it came from scales it onto a book whose
+ * trim changed since. Stored in the book rather than per person, so everyone
+ * editing the book sees and uses the same set.
  */
-export function normalizeBookDocument(raw: unknown): BookDocument {
-  const parsed = bookDocumentSchema.safeParse(raw);
-  if (parsed.success) return parsed.data;
+export const bookLayoutSchema = z.object({
+  id: z.string().min(1).max(40),
+  name: z.string().trim().min(1).max(60),
+  /** Double spread or single page: a layout only fits the kind it was drawn on. */
+  role: z.enum(['inner', 'single']).default('inner'),
+  pageWidth: z.number().positive().max(2000),
+  pageHeight: z.number().positive().max(2000),
+  background: hex.nullable().default(null),
+  backgroundPaint: bookPaintFieldSchema,
+  elements: z.array(bookElementSchema).max(MAX_SPREAD_ELEMENTS).default([]),
+});
+export type BookLayout = z.infer<typeof bookLayoutSchema>;
 
-  const salvaged = bookDocumentSchema.safeParse(withoutUnreadableElements(raw));
-  if (salvaged.success) return salvaged.data;
-
-  return bookDocumentSchema.parse({});
+const bookDocumentObject = z.object({
+  /** In the document, not in a column: a format bump must not need a migration. */
+  version: z.literal(1).catch(1).default(1),
+  /** The format revision that wrote it (book-schema-rev.ts); absent, or unreadable and so dropped, reads as 1. */
+  schemaRev: z.number().int().min(1).optional().catch(undefined),
+  title: z.string().max(MAX_BOOK_TITLE).default(''),
+  page: bookPageSetupSchema.default(() => bookPageSetupSchema.parse({})),
+  /**
+   * As many as the journey needs: a long trip's book runs to hundreds of pages,
+   * and the save route's body limit is the only bound on its size.
+   */
+  spreads: z.array(bookSpreadSchema).default([]),
+  /** The book's own layouts (#2316). Optional so a document from before still reads. */
+  layouts: z.array(bookLayoutSchema).max(MAX_BOOK_LAYOUTS).optional(),
+  /** Palette, typefaces and motifs; elements link to it through the fields of theme/book-theme.schema.ts. */
+  theme: themed.bookThemeFieldSchema,
+});
+type BookDocumentObject = typeof bookDocumentObject;
+/** The document contract under a name of its own, for the same reason as `BookElementSchema`. */
+export interface BookDocumentSchema extends BookDocumentObject {
+  readonly shape: BookDocumentObject['shape'];
 }
-
-function withoutUnreadableElements(raw: unknown): unknown {
-  if (!raw || typeof raw !== 'object') return raw;
-  const doc = raw as { spreads?: unknown };
-  if (!Array.isArray(doc.spreads)) return raw;
-
-  const readable = (list: unknown) =>
-    Array.isArray(list)
-      ? // Trimmed to the cap as well as filtered: a spread that grew past 60
-        // fails the array the same way an unreadable element fails the union, and
-        // losing the sixty-first decoration beats losing the book.
-        list.filter((el) => bookElementSchema.safeParse(el).success).slice(0, MAX_SPREAD_ELEMENTS)
-      : list;
-
-  return {
-    ...doc,
-    spreads: doc.spreads.map((sp) => {
-      if (!sp || typeof sp !== 'object') return sp;
-      const spread = sp as { elements?: unknown; parked?: unknown };
-      return { ...spread, elements: readable(spread.elements), parked: readable(spread.parked) };
-    }),
-  };
-}
+export const bookDocumentSchema: BookDocumentSchema = bookDocumentObject;
+export type BookDocument = z.infer<typeof bookDocumentSchema>;

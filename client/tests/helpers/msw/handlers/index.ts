@@ -1,21 +1,25 @@
-import { authHandlers } from './auth';
-import { settingsHandlers } from './settings';
 import { addonHandlers } from './addons';
-import { notificationHandlers } from './notifications';
-import { vacayHandlers } from './vacay';
-import { tripsHandlers } from './trips';
-import { placesHandlers } from './places';
-import { assignmentsHandlers } from './assignments';
-import { packingHandlers } from './packing';
-import { todoHandlers } from './todo';
-import { budgetHandlers } from './budget';
-import { reservationsHandlers } from './reservations';
-import { filesHandlers } from './files';
-import { tagsHandlers } from './tags';
-import { dayNotesHandlers } from './dayNotes';
 import { adminHandlers } from './admin';
-import { sharedHandlers } from './shared';
+import { assignmentsHandlers } from './assignments';
+import { authHandlers } from './auth';
+import { budgetHandlers } from './budget';
+import { countryDetailHandlers } from './countryDetail';
+import { dayNotesHandlers } from './dayNotes';
 import { externalHandlers } from './external';
+import { filesHandlers } from './files';
+import { notificationHandlers } from './notifications';
+import { packingHandlers } from './packing';
+import { placesHandlers } from './places';
+import { pluginSearchHandlers } from './pluginSearch';
+import { reservationsHandlers } from './reservations';
+import { routingHandlers } from './routing';
+import { settingsHandlers } from './settings';
+import { sharedHandlers } from './shared';
+import { tagsHandlers } from './tags';
+import { todoHandlers } from './todo';
+import { toursHandlers } from './tours';
+import { tripsHandlers } from './trips';
+import { vacayHandlers } from './vacay';
 
 export const defaultHandlers = [
   ...authHandlers,
@@ -25,6 +29,7 @@ export const defaultHandlers = [
   ...vacayHandlers,
   ...tripsHandlers,
   ...placesHandlers,
+  ...pluginSearchHandlers,
   ...assignmentsHandlers,
   ...packingHandlers,
   ...todoHandlers,
@@ -33,7 +38,10 @@ export const defaultHandlers = [
   ...filesHandlers,
   ...tagsHandlers,
   ...dayNotesHandlers,
+  ...toursHandlers,
   ...adminHandlers,
   ...sharedHandlers,
   ...externalHandlers,
+  ...routingHandlers,
+  ...countryDetailHandlers,
 ];

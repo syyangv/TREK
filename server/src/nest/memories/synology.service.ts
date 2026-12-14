@@ -1,13 +1,15 @@
+import { UserSynologyRepository, type SynologyUserColumn } from '../../db/repositories/UserSynology.repository';
 import { safeFetch, SsrfBlockedError, checkSsrf } from '../../utils/ssrfGuard';
 import { decrypt_api_key, encrypt_api_key, maybe_encrypt_api_key } from '../common/crypto/apiKeyCrypto';
-import { DatabaseService } from '../database/database.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { MemoriesAccessService } from './memories-access.service';
 import {
+  dayStartEpochSeconds,
   fail,
   handleServiceResult,
   success,
   pipeAsset,
+  sortAssetsByTakenAtDesc,
   type AlbumsList,
   type AssetInfo,
   type AssetsList,
@@ -25,6 +27,12 @@ const SYNOLOGY_PROVIDER = 'synologyphotos';
 const SYNOLOGY_ENDPOINT_PATH = '/webapi/entry.cgi';
 
 const SYNOLOGY_DEVICE_NAME = 'trek';
+
+// A cached thumbnail read: Synology's 'm' size is a few hundred kilobytes, so
+// eight megabytes is room to spare, and the NAS is a user-configured host that
+// must not hold the request or fill memory when it misbehaves.
+const SYNOLOGY_THUMBNAIL_TIMEOUT_MS = 30_000;
+const SYNOLOGY_THUMBNAIL_MAX_BYTES = 8 * 1024 * 1024;
 
 const SYNOLOGY_ERROR_MESSAGES: Record<number, string> = {
   101: 'Missing API, method, or version parameter.',
@@ -127,26 +135,20 @@ interface SynologyPhotoItem {
 @Injectable()
 export class SynologyService {
   constructor(
-    private readonly db: DatabaseService,
     private readonly access: MemoriesAccessService,
     private readonly notifications: NotificationsService,
+    private readonly synologyRepo: UserSynologyRepository,
   ) {}
 
-  private _readSynologyUser(userId: number, columns: string[]): ServiceResult<SynologyUserRecord> {
+  private async _readSynologyUser(
+    userId: number,
+    columns: SynologyUserColumn[],
+  ): Promise<ServiceResult<SynologyUserRecord>> {
     try {
-      const row = this.db
-        .prepare(
-          `SELECT synology_url, synology_username, synology_password, synology_sid, synology_did, synology_skip_ssl FROM users WHERE id = ?`,
-        )
-        .get(userId) as SynologyUserRecord | undefined;
+      const filtered = await this.synologyRepo.getSynologyFields(userId, columns);
 
-      if (!row) {
+      if (!filtered) {
         return fail('User not found', 404);
-      }
-
-      const filtered: SynologyUserRecord = {};
-      for (const column of columns) {
-        filtered[column] = row[column];
       }
 
       return success(filtered);
@@ -155,8 +157,8 @@ export class SynologyService {
     }
   }
 
-  private _getSynologyCredentials(userId: number): ServiceResult<SynologyCredentials> {
-    const user = this._readSynologyUser(userId, [
+  private async _getSynologyCredentials(userId: number): Promise<ServiceResult<SynologyCredentials>> {
+    const user = await this._readSynologyUser(userId, [
       'synology_url',
       'synology_username',
       'synology_password',
@@ -263,7 +265,7 @@ export class SynologyService {
   }
 
   private async _requestSynologyApi<T>(userId: number, params: ApiCallParams): Promise<ServiceResult<T>> {
-    const creds = this._getSynologyCredentials(userId);
+    const creds = await this._getSynologyCredentials(userId);
     if (!creds.success) {
       return creds as ServiceResult<T>;
     }
@@ -278,7 +280,7 @@ export class SynologyService {
     const result = await this._fetchSynologyJson<T>(creds.data.synology_url, body, skipSsl);
     // 106 = session timeout, 107 = duplicate login kicked us out, 119 = SID not found/invalid
     if ('error' in result && [106, 107, 119].includes(result.error.status)) {
-      this._clearSynologySID(userId);
+      await this._clearSynologySID(userId);
       const retrySession = await this._getSynologySession(userId);
       if (!retrySession.success || !retrySession.data) {
         return retrySession as ServiceResult<T>;
@@ -320,12 +322,12 @@ export class SynologyService {
     };
   }
 
-  private _clearSynologySID(userId: number): void {
-    this.db.prepare('UPDATE users SET synology_sid = NULL WHERE id = ?').run(userId);
+  private async _clearSynologySID(userId: number): Promise<void> {
+    await this.synologyRepo.clearSynologySID(userId);
   }
 
-  private _clearSynologySession(userId: number): void {
-    this.db.prepare('UPDATE users SET synology_sid = NULL, synology_did = NULL WHERE id = ?').run(userId);
+  private async _clearSynologySession(userId: number): Promise<void> {
+    await this.synologyRepo.clearSynologySession(userId);
   }
 
   private _splitPackedSynologyId(rawId: string): { id: string; cacheKey: string; assetId: string } | null {
@@ -337,15 +339,15 @@ export class SynologyService {
   }
 
   private async _getSynologySession(userId: number): Promise<ServiceResult<string>> {
-    const cached = this._readSynologyUser(userId, ['synology_sid', 'synology_did']);
+    const cached = await this._readSynologyUser(userId, ['synology_sid', 'synology_did']);
     if (cached.success && cached.data?.synology_sid) {
       const decryptedSid = decrypt_api_key(cached.data.synology_sid);
       if (decryptedSid) return success(decryptedSid);
       // Decryption failed (e.g. key rotation) — clear the stale SID and re-login
-      this._clearSynologySID(userId);
+      await this._clearSynologySID(userId);
     }
 
-    const creds = this._getSynologyCredentials(userId);
+    const creds = await this._getSynologyCredentials(userId);
     if (!creds.success) {
       return creds as ServiceResult<string>;
     }
@@ -368,12 +370,12 @@ export class SynologyService {
       return resp as ServiceResult<string>;
     }
 
-    this.db.prepare('UPDATE users SET synology_sid = ? WHERE id = ?').run(encrypt_api_key(resp.data.sid), userId);
+    await this.synologyRepo.setSynologySid(userId, encrypt_api_key(resp.data.sid));
     return success(resp.data.sid);
   }
 
   async getSynologySettings(userId: number): Promise<ServiceResult<SynologySettings>> {
-    const creds = this._getSynologyCredentials(userId);
+    const creds = await this._getSynologyCredentials(userId);
     if (!creds.success) return creds as ServiceResult<SynologySettings>;
     const session = await this._getSynologySession(userId);
     return success({
@@ -396,7 +398,7 @@ export class SynologyService {
       return fail(ssrf.error, 400);
     }
 
-    const result = this._readSynologyUser(userId, ['synology_password']);
+    const result = await this._readSynologyUser(userId, ['synology_password']);
     if (!result.success) return result as ServiceResult<string>;
     const existingEncryptedPassword = result.data?.synology_password || null;
 
@@ -407,12 +409,12 @@ export class SynologyService {
     // Only invalidate the session when the account itself changes (different URL or username).
     // If the user just tested the connection, testSynologyConnection already stored a fresh
     // sid + did — clearing them here would force an unnecessary re-login that may fail (MFA).
-    const existing = this._readSynologyUser(userId, ['synology_url', 'synology_username']);
+    const existing = await this._readSynologyUser(userId, ['synology_url', 'synology_username']);
     const urlChanged = existing.success && existing.data.synology_url !== synologyUrl;
     const userChanged = existing.success && existing.data.synology_username !== synologyUsername;
     const sessionCleared = urlChanged || userChanged;
     if (sessionCleared) {
-      this._clearSynologySession(userId);
+      await this._clearSynologySession(userId);
       // Fire-and-forget like unifiedService's photos_shared send — without the
       // .catch an in-app insert failure became an unhandled rejection.
       // Injected, not imported from the old notifications bridge — that module built
@@ -429,17 +431,13 @@ export class SynologyService {
     }
 
     try {
-      this.db
-        .prepare(
-          'UPDATE users SET synology_url = ?, synology_username = ?, synology_password = ?, synology_skip_ssl = ? WHERE id = ?',
-        )
-        .run(
-          synologyUrl,
-          synologyUsername,
-          synologyPassword ? maybe_encrypt_api_key(synologyPassword) : existingEncryptedPassword,
-          synologySkipSsl ? 1 : 0,
-          userId,
-        );
+      await this.synologyRepo.setSynologySettings(
+        userId,
+        synologyUrl,
+        synologyUsername,
+        synologyPassword ? maybe_encrypt_api_key(synologyPassword) : existingEncryptedPassword,
+        synologySkipSsl ? 1 : 0,
+      );
     } catch {
       return fail('Failed to update Synology settings', 500);
     }
@@ -452,10 +450,8 @@ export class SynologyService {
     if ('error' in sid) return success({ connected: false, error: sid.error.message });
     if (!sid.data) return success({ connected: false, error: 'Not connected to Synology' });
     try {
-      const user = this.db.prepare('SELECT synology_username FROM users WHERE id = ?').get(userId) as
-        | { synology_username?: string }
-        | undefined;
-      return success({ connected: true, user: { name: user?.synology_username || 'unknown user' } });
+      const synologyUsername = await this.synologyRepo.getSynologyUsername(userId);
+      return success({ connected: true, user: { name: synologyUsername || 'unknown user' } });
     } catch (err: unknown) {
       return success({ connected: true, user: { name: 'unknown user' } });
     }
@@ -484,9 +480,9 @@ export class SynologyService {
 
     // Persist the session so the OTP code is not required again on save.
     // The did (device token) allows future re-logins without OTP.
-    this.db.prepare('UPDATE users SET synology_sid = ? WHERE id = ?').run(encrypt_api_key(resp.data.sid), userId);
+    await this.synologyRepo.setSynologySid(userId, encrypt_api_key(resp.data.sid));
     if (resp.data.did) {
-      this.db.prepare('UPDATE users SET synology_did = ? WHERE id = ?').run(encrypt_api_key(resp.data.did), userId);
+      await this.synologyRepo.setSynologyDid(userId, encrypt_api_key(resp.data.did));
     }
 
     return success({ connected: true, user: { name: synologyUsername } });
@@ -564,30 +560,19 @@ export class SynologyService {
     albumId: string,
     passphrase?: string,
   ): Promise<ServiceResult<AssetsList>> {
-    // Shared albums use a passphrase, but the album-list response must not expose
-    // that credential to MCP clients. Resolve it inside the provider service when
-    // the caller did not supply one; personal albums continue through the
-    // album_id path when no passphrase exists.
-    let effectivePassphrase = passphrase;
-    if (!effectivePassphrase) {
-      const listed = await this.listSynologyAlbums(userId);
-      if (listed.success) {
-        effectivePassphrase = listed.data.albums.find((album) => album.id === String(albumId))?.passphrase;
-      }
-    }
     const allItems: SynologyPhotoItem[] = [];
     const pageSize = 50;
     let offset = 0;
 
     while (true) {
-      const params: ApiCallParams = effectivePassphrase
+      const params: ApiCallParams = passphrase
         ? // 'gps' costs nothing extra on the same call and is the only way a
           // photo picked from an album can ever reach the map (#1614).
           {
             api: 'SYNO.Foto.Browse.Item',
             method: 'list',
             version: 1,
-            passphrase: effectivePassphrase,
+            passphrase,
             offset,
             limit: pageSize,
             additional: ['thumbnail', 'gps'],
@@ -618,7 +603,8 @@ export class SynologyService {
       }))
       .filter((a) => a.id);
 
-    return success({ assets, total: assets.length, hasMore: false });
+    const ordered = sortAssetsByTakenAtDesc(assets);
+    return success({ assets: ordered, total: ordered.length, hasMore: false });
   }
 
   /**
@@ -630,7 +616,7 @@ export class SynologyService {
     tripId: string,
     linkId: string,
   ): Promise<ServiceResult<{ selection: Selection; total: number }>> {
-    const response = this.access.getAlbumLinkForSync(tripId, linkId, userId);
+    const response = await this.access.getAlbumLinkForSync(tripId, linkId, userId);
     if (!response.success) return response as ServiceResult<{ selection: Selection; total: number }>;
 
     const { albumId, passphrase } = response.data;
@@ -679,12 +665,18 @@ export class SynologyService {
     return success({ selection, total: allItems.length });
   }
 
+  /**
+   * `offset` is the NAS row offset — pagination. `tzOffsetMinutes` is minutes
+   * east of UTC and says which 24 hours `from`/`to` name; they sit next to each
+   * other and mean nothing alike.
+   */
   async searchSynologyPhotos(
     userId: number,
     from?: string,
     to?: string,
     offset = 0,
     limit = 300,
+    tzOffsetMinutes = 0,
   ): Promise<ServiceResult<AssetsList>> {
     const params: ApiCallParams = {
       api: 'SYNO.Foto.Search.Search',
@@ -697,11 +689,17 @@ export class SynologyService {
     };
 
     if (from || to) {
+      // Synology has no local capture stamp to anchor on the way Immich does,
+      // so the day has to come from the caller: a bare `new Date('2026-03-15')`
+      // is UTC midnight by spec, which for a UTC+10 reader searched from
+      // 10:00 that morning to 09:59 the next (#2336). tzOffsetMinutes 0 is
+      // that same UTC day, so a caller that says nothing is unaffected.
+      // The two bounds stay independent — the MCP tool makes both optional.
       if (from) {
-        params.start_time = Math.floor(new Date(from).getTime() / 1000);
+        params.start_time = dayStartEpochSeconds(from, tzOffsetMinutes);
       }
       if (to) {
-        params.end_time = Math.floor(new Date(to).getTime() / 1000) + 86400; //adding it as the next day 86400 seconds in day
+        params.end_time = dayStartEpochSeconds(to, tzOffsetMinutes) + 86400; //adding it as the next day 86400 seconds in day
       }
     }
 
@@ -711,7 +709,13 @@ export class SynologyService {
     if (!result.success) return result as ServiceResult<AssetsList>;
 
     const allItems = result.data.list || [];
-    const assets = allItems.map((item) => this._normalizeSynologyPhotoInfo(item));
+    // Deliberately no sort parameter upstream, on this path or the album one.
+    // Synology documents none for Search.Search, and _fetchSynologyJson maps
+    // every app code except 106/107/119 onto a 400 — a parameter one DSM build
+    // rejects would take listing down entirely for that user. Both paths read
+    // every page anyway, so ordering the mapped result costs nothing and
+    // cannot fail.
+    const assets = sortAssetsByTakenAtDesc(allItems.map((item) => this._normalizeSynologyPhotoInfo(item)));
 
     return success({
       assets,
@@ -720,6 +724,12 @@ export class SynologyService {
     });
   }
 
+  /**
+   * The photo's own details: the item of its unit, and the next item only when
+   * the library answered with another photo there (#3019).
+   *
+   * @txIndependent each lookup may renew the Synology session first; that write stands on its own.
+   */
   async getSynologyAssetInfo(
     userId: number,
     photoId: string,
@@ -728,24 +738,58 @@ export class SynologyService {
   ): Promise<ServiceResult<AssetInfo>> {
     const parsedId = this._splitPackedSynologyId(photoId);
     if (!parsedId) return fail('Invalid photo ID format', 400);
+
+    // The packed id carries the thumbnail's unit id, while Browse.Item `get`
+    // wants the item's own id. On most libraries the two are equal; on some the
+    // item is one further on, which is why this once always asked for unit + 1
+    // and, on the others, stored the next photo's date and place (#3019). So
+    // both are asked in turn, and only an item whose own thumbnail is this unit
+    // counts: never a neighbour's capture time or GPS.
+    const unit = Number(parsedId.id);
+    const own = await this._readItemOfUnit(targetUserId, unit, parsedId.id, passphrase);
+    // The neighbour only when the library answered with another photo: a failed
+    // call (an unreachable NAS) is passed on, not repeated against the next id.
+    const found =
+      own.success && !own.data ? await this._readItemOfUnit(targetUserId, unit + 1, parsedId.id, passphrase) : own;
+    if (!found.success) return found as ServiceResult<AssetInfo>;
+    if (!found.data) return fail('Photo not found', 404);
+
+    const normalized = this._normalizeSynologyPhotoInfo(found.data);
+    normalized.id = photoId;
+    return success(normalized);
+  }
+
+  /**
+   * One Browse.Item `get` by item id, answering the item only when its own
+   * thumbnail is the requested unit, and null when it belongs to another photo.
+   */
+  private async _readItemOfUnit(
+    userId: number,
+    itemId: number,
+    unitId: string,
+    passphrase?: string,
+  ): Promise<ServiceResult<SynologyPhotoItem | null>> {
     const infoParams: ApiCallParams = {
       api: 'SYNO.Foto.Browse.Item',
       method: 'get',
       version: 5,
-      id: `[${Number(parsedId.id) + 1}]`, //for some reason synology wants id moved by one to get image info
-      additional: ['resolution', 'exif', 'gps', 'address', 'orientation', 'description'],
+      id: `[${itemId}]`,
+      additional: ['thumbnail', 'resolution', 'exif', 'gps', 'address', 'orientation', 'description'],
     };
     if (passphrase) infoParams.passphrase = passphrase;
-    const result = await this._requestSynologyApi<{ list: SynologyPhotoItem[] }>(targetUserId, infoParams);
+    const result = await this._requestSynologyApi<{ list: SynologyPhotoItem[] }>(userId, infoParams);
+    if (!result.success) return result as ServiceResult<SynologyPhotoItem | null>;
+    return success(result.data.list?.find((item) => this._isItemOfUnit(item, unitId)) ?? null);
+  }
 
-    if (!result.success) return result as ServiceResult<AssetInfo>;
-
-    const metadata = result.data.list?.[0];
-    if (!metadata) return fail('Photo not found', 404);
-
-    const normalized = this._normalizeSynologyPhotoInfo(metadata);
-    normalized.id = photoId;
-    return success(normalized);
+  /**
+   * Whether an item from Browse.Item is the one behind a unit id: its thumbnail's
+   * cache key starts with that unit. The key's second half is a timestamp that
+   * moves when the photo is edited, so the unit alone decides.
+   */
+  private _isItemOfUnit(item: SynologyPhotoItem, unitId: string): boolean {
+    const key = String(item.additional?.thumbnail?.cache_key ?? '');
+    return key.split('_')[0] === unitId;
   }
 
   async fetchSynologyThumbnailBytes(
@@ -757,7 +801,7 @@ export class SynologyService {
     const parsedId = this._splitPackedSynologyId(photoId);
     if (!parsedId) return { error: 'Invalid photo ID format', status: 400 };
 
-    const synology_credentials = this._getSynologyCredentials(targetUserId);
+    const synology_credentials = await this._getSynologyCredentials(targetUserId);
     if (!synology_credentials.success) return { error: 'Credentials error', status: 500 };
 
     const sid = await this._getSynologySession(targetUserId);
@@ -781,9 +825,14 @@ export class SynologyService {
 
     const url = this._buildSynologyEndpoint(synology_credentials.data.synology_url, params.toString());
     try {
-      const resp = await safeFetch(url, undefined, {
-        rejectUnauthorized: !synology_credentials.data.synology_skip_ssl,
-      });
+      const resp = await safeFetch(
+        url,
+        { signal: AbortSignal.timeout(SYNOLOGY_THUMBNAIL_TIMEOUT_MS) },
+        {
+          rejectUnauthorized: !synology_credentials.data.synology_skip_ssl,
+          maxBytes: SYNOLOGY_THUMBNAIL_MAX_BYTES,
+        },
+      );
       if (!resp.ok) return { error: 'Upstream error', status: resp.status };
       const contentType = resp.headers.get('content-type') || 'image/jpeg';
       const bytes = Buffer.from(await resp.arrayBuffer());
@@ -799,7 +848,7 @@ export class SynologyService {
     userId: number,
     targetUserId: number,
     photoId: string,
-    kind: 'thumbnail' | 'original',
+    kind: 'thumbnail' | 'preview' | 'original',
     size?: string,
     passphrase?: string,
   ): Promise<void> {
@@ -809,7 +858,7 @@ export class SynologyService {
       return;
     }
 
-    const synology_credentials = this._getSynologyCredentials(targetUserId);
+    const synology_credentials = await this._getSynologyCredentials(targetUserId);
     if (!synology_credentials.success) {
       handleServiceResult(response, synology_credentials);
       return;
@@ -829,8 +878,9 @@ export class SynologyService {
     // Use Thumbnail API for both thumbnail and original — avoids serving raw HEIC files
     // (original uses xl size to get a full-resolution JPEG-compatible render).
     // Thumbnail default is 'm' (~320px) — 'sm' (240px) looked pixelated on
-    // the journey grid on retina screens.
-    const resolvedSize = kind === 'original' ? 'xl' : size || 'm';
+    // the journey grid on retina screens. A preview is the large tiles' 'xl'
+    // (#2874), whatever size the caller named.
+    const resolvedSize = kind === 'thumbnail' ? size || 'm' : 'xl';
     const params = new URLSearchParams({
       api: 'SYNO.Foto.Thumbnail',
       method: 'get',

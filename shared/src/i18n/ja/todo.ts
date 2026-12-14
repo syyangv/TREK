@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'リストなし',
   'todo.namePlaceholder': 'タスク名',
   'todo.descriptionPlaceholder': '説明（任意）',
+  'todo.editDescription': 'クリックして編集、リンクは直接開きます',
   'todo.unassigned': '未割り当て',
   'todo.noCategory': 'リストなし',
   'todo.hasDescription': '説明あり',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'タスク',
   'todo.detail.description': '説明',
   'todo.detail.category': 'リスト',
-  'todo.detail.startDate': '開始日',
   'todo.detail.dueDate': '期限',
   'todo.detail.assignedTo': '担当者',
   'todo.detail.delete': '削除',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': '優先度',
   'todo.detail.noPriority': 'なし',
   'todo.detail.create': 'タスクを作成',
+  'todo.progressCount': '{total}件中{done}件完了',
+  'todo.allDone': 'すべて完了！',
+  'todo.filter.myShort': '自分',
+  'todo.detail.startDate': '開始日', // en-fallback
 };
 export default todo;

@@ -2,7 +2,7 @@
  * Who owns which setting, pinned.
  *
  * The lists grow and the mode does not: that is how this kind of switch drifts.
- * A key added to ADMIN_SETTINGS_KEYS or DEFAULTABLE_USER_SETTING_KEYS belongs to
+ * A key added to the admin form (ADMIN_FORM_SETTING_KEYS) or DEFAULTABLE_USER_SETTING_KEYS belongs to
  * neither set until somebody decides, and MANAGED-KEYS-001 is what makes that
  * decision unavoidable rather than optional.
  *
@@ -10,18 +10,21 @@
  * alone would pass forever while new keys quietly defaulted to "the admin may
  * set it", which is the failure this is here to prevent.
  */
-import { describe, it, expect } from 'vitest';
-import { ADMIN_SETTINGS_KEYS } from '../../../src/nest/auth/auth.helpers';
-import { DEFAULTABLE_USER_SETTING_KEYS } from '../../../src/nest/settings/settings.service';
+import { ADMIN_FORM_SETTING_KEYS } from '../../../src/nest/common/app-settings.registry';
 import {
   MANAGED_LOCKED_SETTING_KEYS,
   MANAGED_LOCKED_PROFILE_KEYS,
   MANAGED_CUSTOMER_KEYS,
+  envLockedKeys,
   isManagedLockedKey,
   splitManagedKeys,
+  withEnvLocks,
 } from '../../../src/nest/common/managed';
+import { DEFAULTABLE_USER_SETTING_KEYS } from '../../../src/nest/settings/settings.service';
 
-const SOURCE_KEYS: string[] = [...ADMIN_SETTINGS_KEYS, ...DEFAULTABLE_USER_SETTING_KEYS];
+import { afterEach, describe, it, expect, vi } from 'vitest';
+
+const SOURCE_KEYS: string[] = [...ADMIN_FORM_SETTING_KEYS, ...DEFAULTABLE_USER_SETTING_KEYS];
 const locked = new Set<string>(MANAGED_LOCKED_SETTING_KEYS);
 const customer = new Set<string>(MANAGED_CUSTOMER_KEYS);
 
@@ -38,10 +41,14 @@ describe('managed key assignment', () => {
     expect(MANAGED_CUSTOMER_KEYS.filter((k) => !SOURCE_KEYS.includes(k))).toEqual([]);
   });
 
-  it('MANAGED-KEYS-003: the only locked names outside both source lists are the users columns', () => {
-    expect(MANAGED_LOCKED_SETTING_KEYS.filter((k) => !SOURCE_KEYS.includes(k)).slice().sort()).toEqual(
-      [...MANAGED_LOCKED_PROFILE_KEYS].sort(),
-    );
+  it('MANAGED-KEYS-003: the only locked names outside both source lists are the users columns and the service key', () => {
+    // service_key is written by the server alone, never through a settings
+    // form; it is locked so a managed install keeps the operator's key.
+    expect(
+      MANAGED_LOCKED_SETTING_KEYS.filter((k) => !SOURCE_KEYS.includes(k))
+        .slice()
+        .sort(),
+    ).toEqual([...MANAGED_LOCKED_PROFILE_KEYS, 'service_key'].sort());
   });
 
   it('MANAGED-KEYS-004: neither set repeats itself', () => {
@@ -51,17 +58,34 @@ describe('managed key assignment', () => {
 
   it('MANAGED-KEYS-005: the locked list is pinned verbatim', () => {
     expect([...MANAGED_LOCKED_SETTING_KEYS]).toEqual([
+      'amap_api_key',
       'carto_api_key',
       'llm_api_key',
       'llm_base_url',
       'llm_model',
       'llm_multimodal',
       'llm_provider',
+      'mail_ingest_address_template',
+      'mail_ingest_ai_per_user_daily',
+      'mail_ingest_enabled',
+      'mail_ingest_imap_host',
+      'mail_ingest_imap_mailbox',
+      'mail_ingest_imap_pass',
+      'mail_ingest_imap_port',
+      'mail_ingest_imap_tls',
+      'mail_ingest_imap_user',
+      'mail_ingest_transport',
+      'mail_ingest_webhook_secret',
       'mapbox_access_token',
       'maps_api_key',
+      'oidc_auto_redirect',
       'oidc_login',
       'oidc_registration',
       'openweather_api_key',
+      'places_provider',
+      'routing_base_url',
+      'routing_valhalla_provider',
+      'service_key',
       'smtp_from',
       'smtp_host',
       'smtp_pass',
@@ -69,6 +93,7 @@ describe('managed key assignment', () => {
       'smtp_skip_tls_verify',
       'smtp_user',
       'unsplash_api_key',
+      'valhalla_base_url',
       'webauthn_origins',
       'webauthn_rp_id',
     ]);
@@ -103,10 +128,7 @@ describe('splitManagedKeys', () => {
   });
 
   it('MANAGED-KEYS-009: reports blocked names sorted, so a response body is stable', () => {
-    const { blocked } = splitManagedKeys(
-      { webauthn_rp_id: 'x', llm_api_key: 'y', smtp_from: 'z' },
-      true,
-    );
+    const { blocked } = splitManagedKeys({ webauthn_rp_id: 'x', llm_api_key: 'y', smtp_from: 'z' }, true);
 
     expect(blocked).toEqual(['llm_api_key', 'smtp_from', 'webauthn_rp_id']);
   });
@@ -118,5 +140,30 @@ describe('splitManagedKeys', () => {
 
     expect(allowed).toEqual({ not_a_setting: '1' });
     expect(blocked).toEqual([]);
+  });
+});
+
+describe('env-held admin switches', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('MANAGED-ENV-001: unset, the form answers the stored value and a save writes it', () => {
+    vi.stubEnv('FLIGHT_LIVE_ENABLED', '');
+    expect(withEnvLocks({ flight_live_enabled: 'true', require_mfa: 'false' })).toEqual({
+      flight_live_enabled: 'true',
+      require_mfa: 'false',
+    });
+    expect(envLockedKeys({ flight_live_enabled: 'false' })).toEqual([]);
+  });
+
+  it('MANAGED-ENV-002: set, the form shows the variable and env_override_flight_live_enabled, and a save skips it', () => {
+    vi.stubEnv('FLIGHT_LIVE_ENABLED', 'off');
+    expect(withEnvLocks({ flight_live_enabled: 'true', require_mfa: 'false' })).toEqual({
+      flight_live_enabled: 'false',
+      env_override_flight_live_enabled: 'false',
+      require_mfa: 'false',
+    });
+    expect(withEnvLocks({})).toEqual({ flight_live_enabled: 'false', env_override_flight_live_enabled: 'false' });
+    expect(envLockedKeys({ flight_live_enabled: 'true', require_mfa: 'true' })).toEqual(['flight_live_enabled']);
+    expect(envLockedKeys({ require_mfa: 'true' })).toEqual([]);
   });
 });

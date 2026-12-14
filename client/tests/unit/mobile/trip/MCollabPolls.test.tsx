@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { collabApi } from '../../../../src/api/client'
 import { addListener, removeListener } from '../../../../src/api/websocket'
 import MCollabPolls from '../../../../src/mobile/screens/trip/tabs/MCollabPolls'
-import type { CollabPollData, PollVoter } from '../../../../src/mobile/screens/trip/tabs/collabModel'
+import type { CollabPollData, PollVoter } from '../../../../src/components/Collab/collabModel'
 import type { TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { useAuthStore } from '../../../../src/store/authStore'
 import { buildUser } from '../../../helpers/factories'
@@ -10,7 +10,7 @@ import { buildPlanner, buildToast } from '../../../helpers/mobileTrip'
 import { resetAllStores, seedStore } from '../../../helpers/store'
 import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-POLLS-001 to FE-MOB-POLLS-024
+// FE-MOB-POLLS-001 to FE-MOB-POLLS-030
 
 const ME = 7
 
@@ -53,8 +53,19 @@ function wsHandler() {
   return calls[calls.length - 1][0]
 }
 
-function deadlineInput(): HTMLInputElement {
-  return document.querySelector('input[type="datetime-local"]') as HTMLInputElement
+// The deadline is the shared date and time picker (#2971): the day typed in its
+// manual field, the time left at the noon it starts from.
+function setDeadline(day: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'collab.polls.deadline' }))
+  fireEvent.click(screen.getByRole('button', { name: /enterManually|Enter date manually/ }))
+  const input = screen.getByRole('textbox', { name: /enterManually|Enter date manually/ })
+  fireEvent.change(input, { target: { value: day } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+}
+
+async function choosePollAction(action: string, question = 'Where to eat?') {
+  fireEvent.click(await screen.findByRole('button', { name: `files.menu (${question})` }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
 }
 
 describe('MCollabPolls', () => {
@@ -104,8 +115,7 @@ describe('MCollabPolls', () => {
 
     expect(await screen.findByText('Where to eat?')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'collab.polls.new' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'collab.polls.close' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'collab.polls.delete' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /files.menu/ })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Ramen/ })).toBeDisabled()
   })
 
@@ -116,7 +126,7 @@ describe('MCollabPolls', () => {
     ] })])
 
     expect(await screen.findByText('Where to eat?')).toBeInTheDocument()
-    expect(screen.getByText('collab.polls.vote:1')).toBeInTheDocument()
+    expect(screen.getByText('collab.polls.votes:1')).toBeInTheDocument()
     expect(screen.getByText('collab.polls.multiChoice')).toBeInTheDocument()
   })
 
@@ -188,10 +198,7 @@ describe('MCollabPolls', () => {
     const deletePoll = vi.spyOn(collabApi, 'deletePoll').mockResolvedValue({})
     setup([poll({ id: 1, question: 'Active one' }), poll({ id: 2, question: 'Closed one', is_closed: true })])
 
-    await screen.findByText('Closed one')
-    // the active poll's row has the lock button in front, so the closed one owns the last trash button
-    const trash = screen.getAllByRole('button', { name: 'collab.polls.delete' })
-    fireEvent.click(trash[trash.length - 1])
+    await choosePollAction('collab.polls.delete', 'Closed one')
     fireEvent.click(await screen.findByRole('button', { name: 'common.delete' }))
 
     await waitFor(() => expect(deletePoll).toHaveBeenCalledWith(1, 2))
@@ -217,7 +224,7 @@ describe('MCollabPolls', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Ramen/ }))
 
     await waitFor(() => expect(votePoll).toHaveBeenCalledWith(1, 1, 0))
-    expect(await screen.findByText('collab.polls.vote:1')).toBeInTheDocument()
+    expect(await screen.findByText('collab.polls.votes:1')).toBeInTheDocument()
     expect(screen.getByText('100%')).toBeInTheDocument()
   })
 
@@ -230,11 +237,11 @@ describe('MCollabPolls', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('common.error'))
   })
 
-  it('FE-MOB-POLLS-015: closes a poll from the lock button', async () => {
+  it('FE-MOB-POLLS-015: closes a poll from its menu', async () => {
     const closePoll = vi.spyOn(collabApi, 'closePoll').mockResolvedValue({ poll: poll({ is_closed: true }) })
     setup([poll()])
 
-    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.close' }))
+    await choosePollAction('collab.polls.close')
 
     await waitFor(() => expect(closePoll).toHaveBeenCalledWith(1, 1))
     expect(await screen.findByText('collab.polls.closed')).toBeInTheDocument()
@@ -244,7 +251,7 @@ describe('MCollabPolls', () => {
     vi.spyOn(collabApi, 'closePoll').mockRejectedValue(new Error('boom'))
     const { toast } = setup([poll()])
 
-    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.close' }))
+    await choosePollAction('collab.polls.close')
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('common.error'))
     expect(screen.queryByText('collab.polls.closed')).not.toBeInTheDocument()
@@ -254,7 +261,7 @@ describe('MCollabPolls', () => {
     const deletePoll = vi.spyOn(collabApi, 'deletePoll').mockResolvedValue({})
     setup([poll()])
 
-    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.delete' }))
+    await choosePollAction('collab.polls.delete')
     expect(await screen.findByText('collab.polls.confirmDeleteTitle')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
 
@@ -266,7 +273,7 @@ describe('MCollabPolls', () => {
     const deletePoll = vi.spyOn(collabApi, 'deletePoll').mockResolvedValue({})
     setup([poll()])
 
-    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.delete' }))
+    await choosePollAction('collab.polls.delete')
     fireEvent.click(await screen.findByRole('button', { name: 'common.cancel' }))
 
     expect(deletePoll).not.toHaveBeenCalled()
@@ -277,7 +284,7 @@ describe('MCollabPolls', () => {
     vi.spyOn(collabApi, 'deletePoll').mockRejectedValue(new Error('boom'))
     const { toast } = setup([poll()])
 
-    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.delete' }))
+    await choosePollAction('collab.polls.delete')
     fireEvent.click(await screen.findByRole('button', { name: 'common.delete' }))
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('common.error'))
@@ -304,7 +311,7 @@ describe('MCollabPolls', () => {
         { text: 'Sushi', label: 'Sushi', voters: [] },
       ] }),
     }))
-    expect(screen.getByText('collab.polls.vote:1')).toBeInTheDocument()
+    expect(screen.getByText('collab.polls.votes:1')).toBeInTheDocument()
 
     act(() => handler({ type: 'collab:poll:closed', tripId: '1', poll: poll({ id: 2, question: 'Which hotel?', is_closed: true }) }))
     expect(screen.getByText('collab.polls.closed')).toBeInTheDocument()
@@ -334,8 +341,8 @@ describe('MCollabPolls', () => {
     fireEvent.change(await screen.findByPlaceholderText('collab.polls.questionPlaceholder'), { target: { value: '  Which hotel?  ' } })
     fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:1'), { target: { value: 'Ryokan' } })
     fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:2'), { target: { value: ' Capsule ' } })
-    fireEvent.click(screen.getByRole('button', { name: 'collab.polls.multiChoice' }))
-    fireEvent.change(deadlineInput(), { target: { value: '2026-08-01T12:00' } })
+    fireEvent.click(screen.getByRole('switch', { name: 'collab.polls.multiChoice' }))
+    setDeadline('2030-08-01')
     fireEvent.click(screen.getByRole('button', { name: 'collab.polls.create' }))
 
     await waitFor(() => expect(createPoll).toHaveBeenCalledWith(1, {
@@ -343,9 +350,47 @@ describe('MCollabPolls', () => {
       options: ['Ryokan', 'Capsule'],
       multiple: true,
       multiple_choice: true,
-      deadline: new Date('2026-08-01T12:00').toISOString(),
+      deadline: new Date('2030-08-01T12:00').toISOString(),
     }))
     expect(await screen.findByText('Which hotel?')).toBeInTheDocument()
+  })
+
+  it('FE-MOB-POLLS-030: a deadline whose time was cleared closes at the end of that day on the local clock', async () => {
+    const createPoll = vi.spyOn(collabApi, 'createPoll').mockResolvedValue({ poll: poll({ id: 6 }) })
+    setup([])
+
+    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.new' }))
+    fireEvent.change(await screen.findByPlaceholderText('collab.polls.questionPlaceholder'), { target: { value: 'Q' } })
+    fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:1'), { target: { value: 'A' } })
+    fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:2'), { target: { value: 'B' } })
+    setDeadline('2030-08-01')
+    // Emptying the time field leaves the picker with the bare day, which a plain
+    // new Date() would read as UTC midnight.
+    fireEvent.change(screen.getByPlaceholderText('00:00'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'collab.polls.create' }))
+
+    await waitFor(() => expect(createPoll).toHaveBeenCalledWith(1, expect.objectContaining({
+      deadline: new Date(2030, 7, 1, 23, 59).toISOString(),
+    })))
+  })
+
+  it('FE-MOB-POLLS-031: keeps Create off while the deadline time cannot be read', async () => {
+    const createPoll = vi.spyOn(collabApi, 'createPoll').mockResolvedValue({ poll: poll({ id: 7 }) })
+    setup([])
+
+    fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.new' }))
+    fireEvent.change(await screen.findByPlaceholderText('collab.polls.questionPlaceholder'), { target: { value: 'Q' } })
+    fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:1'), { target: { value: 'A' } })
+    fireEvent.change(screen.getByPlaceholderText('collab.polls.optionPlaceholder:2'), { target: { value: 'B' } })
+    setDeadline('2030-08-01')
+    const submit = screen.getByRole('button', { name: 'collab.polls.create' })
+    fireEvent.change(screen.getByPlaceholderText('00:00'), { target: { value: 'abc' } })
+    expect(submit).toBeDisabled()
+    fireEvent.click(submit)
+    expect(createPoll).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByPlaceholderText('00:00'), { target: { value: '18:30' } })
+    expect(submit).toBeEnabled()
   })
 
   it('FE-MOB-POLLS-023: gates the submit button on a question plus two non-blank options', async () => {
@@ -372,19 +417,19 @@ describe('MCollabPolls', () => {
     setup([])
 
     fireEvent.click(await screen.findByRole('button', { name: 'collab.polls.new' }))
-    expect(screen.queryByRole('button', { name: 'common.delete' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^common\.delete / })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /collab.polls.addOption/ }))
     expect(screen.getByPlaceholderText('collab.polls.optionPlaceholder:3')).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'common.delete' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: /^common\.delete / })).toHaveLength(3)
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'common.delete' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'common.delete collab.polls.optionPlaceholder:3' }))
     expect(screen.queryByPlaceholderText('collab.polls.optionPlaceholder:3')).not.toBeInTheDocument()
 
-    fireEvent.change(deadlineInput(), { target: { value: '2026-08-01T12:00' } })
-    expect(deadlineInput()).toHaveValue('2026-08-01T12:00')
+    setDeadline('2030-08-01')
+    fireEvent.click(screen.getByRole('button', { name: /^collab\.polls\.deadline:/ }))
     fireEvent.click(screen.getByRole('button', { name: 'collab.polls.clearDeadline' }))
-    expect(deadlineInput()).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'collab.polls.deadline' })).toBeInTheDocument()
   })
 
   it('FE-MOB-POLLS-025: keeps the form open and toasts when creating fails', async () => {
@@ -459,5 +504,26 @@ describe('MCollabPolls', () => {
       question: 'Multi\nline?',
       options: ['A', 'B'],
     })))
+  })
+
+  it('FE-MOB-POLLS-030: in Arabic the result fill grows from the start edge, and question and options keep their own direction', async () => {
+    setup([poll({
+      is_closed: true,
+      question: 'Day trip on Saturday?',
+      options: [
+        { text: 'Nara and the deer', label: 'Nara and the deer', voters: [voter(9, 'lea'), voter(10, 'tom')] },
+        { text: 'Kurama hike', label: 'Kurama hike', voters: [voter(11, 'ada')] },
+      ],
+    })])
+    const question = await screen.findByText('Day trip on Saturday?')
+    // The paragraph is isolated, so its question mark stays at its end in a right-to-left page.
+    expect(question.tagName).toBe('BDI')
+    expect(screen.getByText('Nara and the deer').tagName).toBe('BDI')
+    const option = screen.getByRole('button', { name: /Nara and the deer/ })
+    const fill = option.querySelector('span[style*="width"]') as HTMLElement
+    expect(fill.style.width).toBe('67%')
+    // Logical, not left-0: in Arabic the bar fills from the right, under the option's radio.
+    expect(fill).toHaveClass('start-0')
+    expect(fill.className).not.toMatch(/\bleft-0\b/)
   })
 })

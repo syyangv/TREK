@@ -1,12 +1,14 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'إنشاء',
   'common.save': 'حفظ',
   'common.showMore': 'عرض المزيد',
   'common.showLess': 'عرض أقل',
   'common.cancel': 'إلغاء',
   'common.clear': 'مسح',
   'common.delete': 'حذف',
+  'common.remove': 'إزالة',
   'common.preview': 'معاينة',
   'common.edit': 'تعديل',
   'common.add': 'إضافة',
@@ -35,37 +37,48 @@ const common: TranslationStrings = {
   'common.rename': 'إعادة تسمية',
   'common.discardChanges': 'تجاهل التغييرات',
   'common.discard': 'تجاهل',
+  'common.unsavedTitle': 'تجاهل تغييراتك؟',
+  'common.unsavedMessage': 'ما أدخلته هنا لم يُحفظ بعد.',
+  'common.keepEditing': 'متابعة التعديل',
   'common.name': 'الاسم',
+  'common.title': 'العنوان',
   'common.email': 'البريد الإلكتروني',
   'common.password': 'كلمة المرور',
   'common.saving': 'جارٍ الحفظ...',
   'common.saved': 'تم الحفظ',
   'common.update': 'تحديث',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'تغيير',
   'common.uploading': 'جارٍ الرفع...',
   'common.backToPlanning': 'العودة إلى التخطيط',
-  'common.reset': 'إعادة تعيين',
   'common.expand': 'توسيع',
   'common.collapse': 'طي',
   'common.copy': 'نسخ',
   'common.copied': 'تم النسخ',
-  'common.justNow': 'just now', // en-fallback
-  'common.hoursAgo': '{count}h ago', // en-fallback
-  'common.daysAgo': '{count}d ago', // en-fallback
-  'common.datepicker.prevMonth': 'Previous month', // en-fallback
-  'common.datepicker.nextMonth': 'Next month', // en-fallback
-  'common.datepicker.prevYear': 'Previous year', // en-fallback
-  'common.datepicker.nextYear': 'Next year', // en-fallback
-  'common.datepicker.prevYears': 'Previous years', // en-fallback
-  'common.datepicker.nextYears': 'Next years', // en-fallback
-  'common.datepicker.selectMonth': 'Select month', // en-fallback
-  'common.datepicker.selectYear': 'Select year', // en-fallback
-  'common.datepicker.enterManually': 'Enter date manually', // en-fallback
-  'common.datepicker.typeDate': 'Type a date', // en-fallback
-  'common.datepicker.dialog': 'Date picker', // en-fallback
-  'common.datepicker.clearDate': 'Clear date', // en-fallback
+  'common.justNow': 'الآن',
+  'common.hoursAgo': 'منذ {count} ساعة',
+  'common.hoursAgo.zero': 'منذ {count} ساعة',
+  'common.hoursAgo.one': 'منذ ساعة واحدة',
+  'common.hoursAgo.two': 'منذ ساعتين',
+  'common.hoursAgo.few': 'منذ {count} ساعات',
+  'common.hoursAgo.many': 'منذ {count} ساعة',
+  'common.daysAgo': 'منذ {count} يوم',
+  'common.daysAgo.zero': 'منذ {count} يوم',
+  'common.daysAgo.one': 'منذ يوم واحد',
+  'common.daysAgo.two': 'منذ يومين',
+  'common.daysAgo.few': 'منذ {count} أيام',
+  'common.daysAgo.many': 'منذ {count} يومًا',
+  'common.datepicker.prevMonth': 'الشهر السابق',
+  'common.datepicker.nextMonth': 'الشهر التالي',
+  'common.datepicker.prevYear': 'السنة السابقة',
+  'common.datepicker.nextYear': 'السنة التالية',
+  'common.datepicker.prevYears': 'السنوات السابقة',
+  'common.datepicker.nextYears': 'السنوات التالية',
+  'common.datepicker.selectMonth': 'اختر الشهر',
+  'common.datepicker.selectYear': 'اختر السنة',
+  'common.datepicker.enterManually': 'أدخل التاريخ يدويًا',
+  'common.datepicker.typeDate': 'اكتب تاريخًا',
+  'common.datepicker.dialog': 'منتقي التاريخ',
+  'common.datepicker.clearDate': 'مسح التاريخ',
   'common.errorTitle': 'حدث خطأ ما',
   'common.errorBody': 'توقف هذا الجزء من التطبيق عن العمل. بياناتك آمنة.',
   'common.errorPanelTitle': 'تعذّر عرض هذا القسم',
@@ -75,5 +88,10 @@ const common: TranslationStrings = {
   'common.errorUpdateTitle': 'يتوفر إصدار جديد',
   'common.errorUpdateBody': 'تم تحديث TREK أثناء فتح علامة التبويب هذه. أعد التحميل للحصول على الإصدار الجديد.',
   'common.errorPluginTitle': 'تعذّر عرض هذه الإضافة',
+  'common.needsConnection': 'يتطلب هذا اتصالاً. حاول مرة أخرى عندما يعود TREK للاتصال.',
+  'common.errorDetails': 'التفاصيل',
+  'common.share': 'مشاركة',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

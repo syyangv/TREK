@@ -1,8 +1,15 @@
-import type { Response } from 'express';
 import type { AssetInfo, ServiceResult } from './memories.helpers';
 
-/** What a caller can ask a provider for. */
-export type PhotoAssetKind = 'thumbnail' | 'original';
+import type { Response } from 'express';
+
+/**
+ * What a caller can ask a provider for. `preview` is the medium rendition a
+ * large tile needs (#2874): the small thumbnail drew blurry there, the original
+ * is far more than a tile shows. A provider sends its own re-encoded
+ * rendition of that size (Immich `preview`, Synology `xl`), never the file as
+ * stored, so it is safe for a share link's viewer too.
+ */
+export type PhotoAssetKind = 'thumbnail' | 'preview' | 'original';
 
 /**
  * One asset, and everything a provider needs to reach it.
@@ -24,6 +31,8 @@ export interface PhotoAssetRef {
   mediaType?: string | null;
   /** Forwarded Range header, for seeking in a video. */
   range?: string;
+  /** Who the asset goes to; a share link's viewer gets an image rendered without the stored metadata. */
+  audience?: 'owner' | 'public';
 }
 
 export interface PhotoBytes {

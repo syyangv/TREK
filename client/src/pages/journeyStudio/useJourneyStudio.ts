@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
-import type { BookElement, BookPageNumbers, JourneyStats } from '@trek/shared'
-import { bookPageSetupSchema } from '@trek/shared'
+import type { AutoDesignedInput, AutoEntry, AutoPhoto, BookElement, BookPageNumbers, JourneyStats } from '@trek/shared'
+import {
+  autoDesignedBook, autoEntriesWithStops, autoRelayoutKind, autoRelayoutSpread, bookElementId as elementId,
+  bookPageSetupSchema, bookPath, emptyBook,
+} from '@trek/shared'
 import { journeyApi } from '../../api/client'
 import { useJourneyStore, type GalleryPhoto, type JourneyEntry, type JourneyPhoto } from '../../store/journeyStore'
 import { useStudioStore } from '../../store/studioStore'
+import { useAuthStore } from '../../store/authStore'
 import { useToast } from '../../components/shared/Toast'
-import { elementId } from '../../components/Studio/bookIds'
 import { uploadStudioPhotos, type StudioUploader } from '../../components/Studio/studioUpload'
 import { useBookStore } from '../../components/Studio/useBookStore'
 import { useBookPresence } from '../../components/Studio/useBookPresence'
 import { useTranslation } from '../../i18n'
+import { useConnectedPhotoProviders } from '../../components/Journey/useConnectedPhotoProviders'
+import type { ProviderPhotoGroup } from '../../components/Journey/JourneyDetailPageProviderPicker'
+import { useProviderPhotoAdds } from '../journeyDetail/useProviderPhotoAdds'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { PAGE_PRESETS, clampPageSize, type PagePresetId } from '../../components/Studio/pagePresets'
-import {
-  buildBook, distributeGallery, emptyBook, relayoutSpread,
-  type AutoEntry, type AutoInput, type AutoPhoto,
-} from '../../components/Studio/autoLayout'
 import { resolveBindings } from '../../components/Studio/resolveBindings'
 
 /** CSS defines 1in as 96px and 25.4mm, so this factor is exact, not a guess. */
@@ -48,40 +50,6 @@ export const STUDIO_INSET = 16
  *    Escape with nothing selected leaves.
  */
 /**
- * A journey's tracks, thinned to what a printed line can show.
- *
- * A three-week drive is hundreds of thousands of GPS fixes. At the size a map
- * is printed, a point every fifteen metres and a point every kilometre are the
- * same picture, and only one of them fits in a document that has to be saved,
- * sent over a websocket and parsed on the other side.
- *
- * Thinned by taking every nth point rather than by simplifying the geometry:
- * Douglas-Peucker would keep the shape better, and it is a hundred lines of
- * code to gain something nobody can see at 60mm across. The ends of every
- * segment are kept, because a track that stops short of where it ended reads
- * as a bug.
- */
-export function bookPath(tracks: { points: readonly unknown[][] }[]): [number, number][][] {
-  const SEGMENTS = 40
-  const PER_SEGMENT = 600
-  const out: [number, number][][] = []
-  for (const track of tracks.slice(0, SEGMENTS)) {
-    // Normalised on the way in: the contract types a pair as a tuple, and Zod
-    // infers that loosely enough that the pair has to be rebuilt to stay one.
-    const pts = track.points
-      .map(p => [Number(p[0]), Number(p[1])] as [number, number])
-      .filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    if (pts.length < 2) continue
-    if (pts.length <= PER_SEGMENT) { out.push(pts); continue }
-    const step = (pts.length - 1) / (PER_SEGMENT - 1)
-    const thinned: [number, number][] = []
-    for (let i = 0; i < PER_SEGMENT; i++) thinned.push(pts[Math.round(i * step)])
-    out.push(thinned)
-  }
-  return out
-}
-
-/**
  * The page a Studio with no document yet reports.
  *
  * Parsed from the contract rather than written out, so a new field on the page
@@ -95,10 +63,12 @@ export function useJourneyStudio() {
   const location = useLocation()
   const { t, locale } = useTranslation()
   const isMobile = useIsMobile()
-  const { current, loading, loadJourney } = useJourneyStore()
+  const { current, loading, refreshJourney } = useJourneyStore()
 
   const doc = useStudioStore(s => s.doc)
   const loadDoc = useStudioStore(s => s.load)
+  const adoptRemote = useStudioStore(s => s.adoptRemote)
+  const selfId = useAuthStore(s => s.user?.id ?? null)
   const activeSpread = useStudioStore(s => s.activeSpread)
   const setActiveSpread = useStudioStore(s => s.setActiveSpread)
   const selection = useStudioStore(s => s.selection)
@@ -108,6 +78,7 @@ export function useJourneyStudio() {
   const past = useStudioStore(s => s.past)
   const future = useStudioStore(s => s.future)
   const commit = useStudioStore(s => s.commit)
+  const setReadOnly = useStudioStore(s => s.setReadOnly)
 
   const journeyId = Number(id)
   const backTo = `/journey/${id}`
@@ -140,10 +111,27 @@ export function useJourneyStudio() {
    * was not a starting point but the only point — close the tab and the
    * afternoon went with it.
    */
-  const book = useBookStore(journeyId, loadDoc)
+  // A save from elsewhere (another editor, the assistant) keeps the page; only
+  // this user's own saves (their assistant) become an undo step.
+  const book = useBookStore(journeyId, adoptRemote, selfId)
   // Pulled out because close() needs it and the store object itself is new on
   // every render — depending on that made the save effect fire per render.
   const { queueSave, saveNow, loaded: bookLoaded } = book
+
+  /*
+   * A book a newer Studio saved is shown and never changed here.
+   *
+   * This build read it as far as it could, and what it could not read is gone
+   * from its copy, so an edit made now could only ever be saved by deleting
+   * the rest. The store refuses edits while this holds and the controls that
+   * add to the book go with `canEdit`; the save indicator asks for a reload.
+   * Released when Studio closes, so the next book opens as it should.
+   */
+  const newerBook = book.state.status === 'newer'
+  useEffect(() => {
+    setReadOnly(newerBook)
+    return () => setReadOnly(false)
+  }, [newerBook, setReadOnly])
 
   /*
    * Who else is in here, and where their pointers are.
@@ -165,7 +153,7 @@ export function useJourneyStudio() {
    * possible; rebuilding it from the journey on every click would be the same
    * work plus a chance of the two disagreeing.
    */
-  const autoInput = useRef<AutoInput | null>(null)
+  const autoInput = useRef<AutoDesignedInput | null>(null)
 
   const journey = current && current.id === journeyId ? current : null
 
@@ -186,6 +174,8 @@ export function useJourneyStudio() {
       }
     }
     return {
+      title: journey?.title || '',
+      subtitle: journey?.subtitle ?? null,
       entries: entries
         .filter((e: JourneyEntry) => !!(
           e.title || e.story || e.location_name || e.mood || e.weather
@@ -221,8 +211,8 @@ export function useJourneyStudio() {
 
   useEffect(() => {
     if (!Number.isFinite(journeyId)) return
-    if (!current || current.id !== journeyId) void loadJourney(journeyId)
-  }, [journeyId, current, loadJourney])
+    if (!current || current.id !== journeyId) void refreshJourney(journeyId)
+  }, [journeyId, current, refreshJourney])
 
   // Lay the book out once, from the journey. After that it is an ordinary
   // document and this must not run again, or it would throw away the user's
@@ -284,46 +274,23 @@ export function useJourneyStudio() {
         })),
       }))
 
+    // When each loose photo was taken: the auto layout gives it to the entry of its day first.
     const gallery: AutoPhoto[] = (journey.gallery || []).map((p: GalleryPhoto) => ({
       photoId: p.photo_id,
       width: p.width ?? null,
       height: p.height ?? null,
       caption: p.caption ?? null,
+      takenAt: p.taken_at ?? null,
     }))
 
-    const withPhotos = distributeGallery(entries, gallery)
-
     /*
-     * Give every entry what the journey's figures know about its stop.
-     *
-     * The entry carries a place name; the stats carry what that name resolved
-     * to — coordinates and a country. Matched by date first and by name second,
-     * because a day usually has one stop and two stops on one day are told
-     * apart by what they are called.
-     *
-     * With these a page can print the flag, the country's outline and the
-     * coordinates, which is most of what makes a printed travel page look like
-     * one rather than like a document.
+     * Give every entry what the journey's figures know about its stop: the
+     * coordinates and country its place resolved to and which day it is, so a
+     * page can print the flag, the outline and the coordinates. The matching
+     * is shared (autoEntriesWithStops) so the server's design tool reads the
+     * same stops.
      */
-    const points = stats?.points ?? []
-    const dayCount = stats?.days ?? null
-    const first = stats?.start ? Date.parse(`${stats.start}T00:00:00`) : Number.NaN
-    const placed = withPhotos.map(entry => {
-      const point = points.find(p => p.date && entry.date && p.date === entry.date)
-        ?? points.find(p => p.label && entry.location && p.label === entry.location)
-      const at = entry.date ? Date.parse(`${entry.date}T00:00:00`) : Number.NaN
-      const dayNumber = Number.isFinite(at) && Number.isFinite(first)
-        ? Math.floor((at - first) / 86_400_000) + 1
-        : null
-      return {
-        ...entry,
-        lat: point?.lat ?? null,
-        lng: point?.lng ?? null,
-        country: point?.country ?? null,
-        dayNumber: dayNumber && dayNumber > 0 ? dayNumber : null,
-        dayCount,
-      }
-    })
+    const placed = autoEntriesWithStops(entries, stats)
 
     const preset = PAGE_PRESETS['square-210']
 
@@ -333,6 +300,8 @@ export function useJourneyStudio() {
       subtitle: journey.subtitle ?? null,
       coverPhotoId: gallery[0]?.photoId ?? null,
       entries: placed,
+      // The loose photos stay loose here: the layout shares them out itself, by day, and loses none.
+      gallery,
       page: {
         preset: preset.id,
         pageWidth: preset.pageWidthMm,
@@ -347,6 +316,8 @@ export function useJourneyStudio() {
       // line over a route somebody had actually walked.
       path,
       stationsLabel: t('journey.studio.stations'),
+      // The template as it stands ("DAY {day}", "{day}日目"): without params `t`
+      // leaves the `{day}` alone, and the layout puts each chip's number there.
       dayLabel: t('journey.studio.day'),
       summaryLabel: t('journey.studio.summary'),
       countriesLabel: t('journey.studio.countries'),
@@ -406,7 +377,7 @@ export function useJourneyStudio() {
      *
      * The build effect runs as soon as the book and the figures are in, which is
      * usually before this answers, and what it froze is what the Auto layout
-     * buttons hand to buildBook afterwards. Without the patch a relayout drew
+     * buttons hand to the layout afterwards. Without the patch a relayout drew
      * the straight line between stops over a route somebody had walked.
      */
     const applyPath = (p: [number, number][][]) => {
@@ -502,8 +473,10 @@ export function useJourneyStudio() {
   const relayoutBook = useCallback(() => {
     const input = autoInput.current
     if (!input) return
+    // A new seed every press: "the whole book" twice gives two books, each one undo away.
+    const seed = Date.now() % 2 ** 31
     commit(d => ({
-      ...buildBook({ ...input, page: d.page }),
+      ...autoDesignedBook(d, { ...input, page: d.page }, { theme: d.theme, seed }),
       title: d.title,
     }))
     setActiveSpread(0)
@@ -512,21 +485,20 @@ export function useJourneyStudio() {
   const relayoutCurrentSpread = useCallback(() => {
     const input = autoInput.current
     if (!input) return
+    const seed = Date.now() % 2 ** 31
     commit(d => {
-      const sp = d.spreads[activeSpread]
-      if (!sp) return d
-      const next = relayoutSpread(sp, { ...input, page: d.page })
+      // Laid out around what is locked, its id kept, on another template than the one on screen.
+      const next = autoRelayoutSpread(d, activeSpread, { ...input, page: d.page }, { seed })
       if (!next) return d
       return { ...d, spreads: d.spreads.map((x, i) => (i === activeSpread ? next : x)) }
     })
     select([])
   }, [commit, activeSpread, select])
 
-  /** Whether the spread on screen came from an entry, and so can be redone. */
+  /** Whether the auto layout knows the spread on screen (an entry's page, the cover, the summary, the countries). */
   const canRelayoutSpread = !!(
     autoInput.current
-    && doc?.spreads[activeSpread]?.entryId != null
-    && doc.spreads[activeSpread].role === 'inner'
+    && autoRelayoutKind(doc?.spreads[activeSpread]) !== null
   )
 
   /** Page numbers and anything else that belongs to the book rather than a page. */
@@ -626,7 +598,8 @@ export function useJourneyStudio() {
         if (e.shiftKey) redo(); else undo()
         return
       }
-      if (e.key !== 'Escape' || typing) return
+      // Taken already: the sheet stepped out of a group with it (useStudioKeys).
+      if (e.key !== 'Escape' || typing || e.defaultPrevented) return
       // An editor's Escape clears the selection first; only a second one leaves.
       if (selection.length) {
         e.preventDefault()
@@ -644,9 +617,10 @@ export function useJourneyStudio() {
   /*
    * A viewer may open the book and change nothing: not the pages, not the
    * journey behind them. The server refuses either anyway; this keeps the
-   * controls that would only ever answer with a 403 off the screen.
+   * controls that would only ever answer with a 403 off the screen. A book a
+   * newer Studio saved is held the same way, for everyone (see `newerBook`).
    */
-  const canEdit = (journey?.my_role ?? 'owner') !== 'viewer'
+  const canEdit = (journey?.my_role ?? 'owner') !== 'viewer' && !newerBook
   const toast = useToast()
 
   /**
@@ -690,6 +664,32 @@ export function useJourneyStudio() {
       return { photoIds: [], failed: files.length, skippedVideos: 0 }
     }
   }, [journeyId, toast, t])
+
+  /*
+   * Pictures from a photo provider (#2271), the same picker the journey gallery
+   * opens. The content browser asks and waits: the promise answers the trek photo
+   * ids that landed, or none when the picker was closed, so the browser can show
+   * the new ones the way it shows an upload.
+   */
+  const photoProviders = useConnectedPhotoProviders(canEdit)
+  const providerAdds = useProviderPhotoAdds(() => { void refreshJourney(journeyId) })
+  const [providerPick, setProviderPick] = useState<{ provider: string; entryId: number | null } | null>(null)
+  const pickAnswer = useRef<((photoIds: number[]) => void) | null>(null)
+  const answerPick = (photoIds: number[]) => {
+    pickAnswer.current?.(photoIds)
+    pickAnswer.current = null
+    setProviderPick(null)
+  }
+  const browseProvider = useCallback((provider: string, entryId: number | null) => new Promise<number[]>(resolve => {
+    pickAnswer.current?.([])
+    pickAnswer.current = resolve
+    setProviderPick({ provider, entryId })
+  }), [])
+  const closeProviderPick = () => answerPick([])
+  const addFromProvider = async (groups: ProviderPhotoGroup[], entryId: number | null) => {
+    if (!providerPick) return
+    answerPick(await providerAdds.addPickedPhotos(journeyId, providerPick.provider, groups, entryId))
+  }
 
   /** How far a drop onto the page has got, for the veil over the sheet. */
   const [canvasUpload, setCanvasUpload] = useState<{ done: number; total: number } | null>(null)
@@ -772,6 +772,11 @@ export function useJourneyStudio() {
     uploadPhotos,
     dropFiles,
     canvasUpload,
+    photoProviders,
+    browseProvider,
+    providerPick,
+    closeProviderPick,
+    addFromProvider,
 
     doc,
     page,
@@ -795,6 +800,10 @@ export function useJourneyStudio() {
     /** Autosave: its state, and the two ways out of a conflict. */
     saveState: book.state,
     saveNow: book.saveNow,
+    /** Writes everything local and says whether it landed: before an assistant turn or apply. */
+    flushBook: book.flush,
+    /** The stored book's version the open book stands on, null before it has one: the chat's book cards read it. */
+    bookVersion: book.record?.version ?? null,
     acceptTheirs: book.acceptTheirs,
     keepMine: book.keepMine,
     spread,
@@ -812,8 +821,8 @@ export function useJourneyStudio() {
 
     undo,
     redo,
-    canUndo: past.length > 0,
-    canRedo: future.length > 0,
+    canUndo: !newerBook && past.length > 0,
+    canRedo: !newerBook && future.length > 0,
 
     pxPerMm: PX_PER_MM,
   }

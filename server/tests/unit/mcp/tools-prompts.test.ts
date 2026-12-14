@@ -7,40 +7,69 @@
  * used to be z.number(), which no client could ever satisfy (#2207); these
  * cases used to sidestep that by calling the callbacks directly.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp';
+import { db as testDb } from '../../../src/db/database';
+import { BudgetItems } from '../../../src/db/entities/BudgetItems.entity';
+import { PackingItems } from '../../../src/db/entities/PackingItems.entity';
+import { TripMembers } from '../../../src/db/entities/TripMembers.entity';
+import { Trips } from '../../../src/db/entities/Trips.entity';
+import { Users } from '../../../src/db/entities/Users.entity';
+import { trekMcpAccessPolicy, trekMcpValidateAccess } from '../../../src/mcp/nest-mcp-policy';
+import { createTestRegistry } from '../../../src/nest-mcp';
+import { AddonsService } from '../../../src/nest/addons/addons.service';
+import { RuntimeEnvService } from '../../../src/nest/app-config/runtime-env.service';
+import { AuthMcp } from '../../../src/nest/auth/auth.mcp';
+import { BudgetMcp } from '../../../src/nest/budget/budget.mcp';
+import { BudgetService } from '../../../src/nest/budget/budget.service';
+import { ExchangeRatesService } from '../../../src/nest/budget/exchange-rates.service';
+import type { CollabService } from '../../../src/nest/collab/collab.service';
+import { McpToolGuardsService } from '../../../src/nest/mcp-shared/mcp-tool-guards.service';
+import { PackingMcp } from '../../../src/nest/packing/packing.mcp';
+import { PackingService } from '../../../src/nest/packing/packing.service';
+import { PermissionsService } from '../../../src/nest/permissions/permissions.service';
+import { RealtimeService } from '../../../src/nest/realtime/realtime.service';
+import type { TodoService } from '../../../src/nest/todo/todo.service';
+import { TripMembershipService } from '../../../src/nest/trip-membership/trip-membership.service';
+import { TripPromptsMcp } from '../../../src/nest/trips/trip-prompts.mcp';
+import { TripsMcp } from '../../../src/nest/trips/trips.mcp';
+import type { TripsService } from '../../../src/nest/trips/trips.service';
+import { budgetRepoArgs } from '../../helpers/budget-repos';
+import { createUser, createTrip, addTripMember, createPackingItem, createBudgetItem } from '../../helpers/factories';
+import { inContext } from '../../helpers/factories/context';
+import { findRow, findRows } from '../../helpers/factories/rows';
+import { notificationsStub } from '../../helpers/notifications';
+import {
+  createTestPackingItemsRepo,
+  createTestPackingItemContributorsRepo,
+  createTestPackingBagsRepo,
+  createTestPackingCategoryAssigneesRepo,
+  createTestPackingTemplatesRepo,
+  createTestPackingTemplateCategoriesRepo,
+  createTestPackingTemplateItemsRepo,
+} from '../../helpers/packing-repos';
+// The prompts read the summary through the injected read model (readModelStub
+// below wraps the same controllable mock) — trips.bridge is deleted.
+
+import { resetTestDb } from '../../helpers/test-db';
+import { createTestOrm, type TestOrm } from '../../helpers/test-orm';
+import {
+  createTestUnitOfWork,
+  createTestAppSettingsRepo,
+  createTestTripsRepo,
+  createTestTripMembersRepo,
+  createTestUsersRepo,
+  createTestPlacesRepo,
+} from '../../helpers/test-uow';
 import { Client } from '@modelcontextprotocol/sdk/client/index';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp';
 import { ErrorCode } from '@modelcontextprotocol/sdk/types';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
+
+vi.mock('../../../src/db/database', async () => {
+  const { createSnapshotTestDb, buildDbMock } = await import('../../helpers/db-mock');
+  return buildDbMock(createSnapshotTestDb());
 });
-
-vi.mock('../../../src/db/database', () => dbMock);
-vi.mock('../../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-}));
-
-const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
-vi.mock('../../../src/websocket', () => ({ broadcast: broadcastMock }));
 
 const { isAddonEnabledMock } = vi.hoisted(() => {
   const isAddonEnabledMock = vi.fn().mockReturnValue(true);
@@ -52,95 +81,106 @@ const { isAddonEnabledMock } = vi.hoisted(() => {
 // of behind an import path.
 const addonsStub = {
   isAddonEnabled: isAddonEnabledMock,
-  getCollabFeatures: () => ({ chat: true, notes: true, polls: true, whatsnext: true }),
+  // The trip addons answer per user and per trip; this suite has no overrides, so both follow the switch.
+  isEnabledForUserAnywhere: isAddonEnabledMock,
+  isEnabledForTrip: isAddonEnabledMock,
+  getCollabFeatures: () => ({ chat: true, notes: true, links: true, polls: true, whatsnext: true }),
 } as unknown as AddonsService;
 
 const { mockGetTripSummary } = vi.hoisted(() => ({
   mockGetTripSummary: vi.fn(),
 }));
-// The prompts read the summary through the injected read model (readModelStub
-// below wraps the same controllable mock) — trips.bridge is deleted.
-
-import { createTables } from '../../../src/db/schema';
-import { runMigrations } from '../../../src/db/migrations';
-import { resetTestDb } from '../../helpers/test-db';
-import { createUser, createTrip, addTripMember, createPackingItem, createBudgetItem } from '../../helpers/factories';
-import { createTestRegistry } from '../../../src/nest-mcp';
-import { trekMcpAccessPolicy, trekMcpValidateAccess } from '../../../src/mcp/nest-mcp-policy';
-import { TripsMcp } from '../../../src/nest/trips/trips.mcp';
-import { TripPromptsMcp } from '../../../src/nest/trips/trip-prompts.mcp';
-import { TripMembershipService } from '../../../src/nest/trip-membership/trip-membership.service';
-import { PackingMcp } from '../../../src/nest/packing/packing.mcp';
-import { PackingService } from '../../../src/nest/packing/packing.service';
-import { BudgetMcp } from '../../../src/nest/budget/budget.mcp';
-import { BudgetService } from '../../../src/nest/budget/budget.service';
-import { RuntimeEnvService } from '../../../src/nest/app-config/runtime-env.service';
-import { ExchangeRatesService } from '../../../src/nest/budget/exchange-rates.service';
-import { AuthMcp } from '../../../src/nest/auth/auth.mcp';
-import { DatabaseService } from '../../../src/nest/database/database.service';
-import { PermissionsService } from '../../../src/nest/permissions/permissions.service';
-import { RealtimeService } from '../../../src/nest/realtime/realtime.service';
-import { McpToolGuardsService } from '../../../src/nest/mcp-shared/mcp-tool-guards.service';
-import type { AuthService } from '../../../src/nest/auth/auth.service';
-import type { TripsService } from '../../../src/nest/trips/trips.service';
-import type { TodoService } from '../../../src/nest/todo/todo.service';
-import type { CollabService } from '../../../src/nest/collab/collab.service';
-import { AddonsService } from '../../../src/nest/addons/addons.service';
-import { notificationsStub } from '../../helpers/notifications';
 
 // The trip-summary prompt moved to the DI-discovered TripsMcp — its cases below
 // exercise it through a hand-built registry over a stub TripsService whose
 // getTripSummary is the same controllable mock the legacy path used.
+let orm: TestOrm;
 const tripsStub = {
-  canAccessTrip: (tripId: number, userId: number) => dbMock.canAccessTrip(tripId, userId),
+  canAccessTrip: (tripId: number, userId: number) =>
+    inContext(orm, (em) => em.getRepository(Trips).findAccessible(tripId, userId)),
+  getRaw: async (tripId: number) => (await findRow(orm, Trips, { id: Number(tripId) })) ?? undefined,
 } as unknown as TripsService;
 // getTripSummary moved to TripReadModelService with the trip split; the mock is
 // the same controllable one, one constructor slot further along.
 const readModelStub = {
   getTripSummary: (tripId: number, viewerUserId?: number) => mockGetTripSummary(tripId, viewerUserId),
 } as never;
-const promptGuards = new McpToolGuardsService(new DatabaseService(testDb), new PermissionsService(new DatabaseService(testDb)), new RealtimeService());
-const tripsMcp = new TripsMcp(
-  tripsStub,
-  { listItems: () => [] } as unknown as TodoService,
-  { listPolls: () => [], countMessages: () => 0 } as unknown as CollabService,
-  undefined as never,
-  undefined as never,
-  undefined as never,
-  readModelStub,
-  addonsStub,
-  promptGuards,
-);
 
 // The three remaining prompts moved to their domains' @McpController classes:
 // packing-list, budget-overview and the static-token notice. Built over the same
 // in-memory DB so the cases below keep asserting real rows.
-const promptDbs = () => new DatabaseService(testDb);
-const authStub = { isDemoUser: () => false } as unknown as AuthService;
-const promptPackingService = new PackingService(promptDbs(), new PermissionsService(promptDbs()), new RealtimeService(), notificationsStub());
-const packingMcp = new PackingMcp(promptPackingService, authStub, addonsStub, promptGuards);
-const budgetMcp = new BudgetMcp(
-  new BudgetService(promptDbs(), new PermissionsService(promptDbs()), new ExchangeRatesService(), new RealtimeService()),
-  new ExchangeRatesService(),
-  promptDbs(),
-  new RuntimeEnvService(),
-  new TripMembershipService(promptDbs()),
-  addonsStub,
-  promptGuards,
-);
+
 // The packing-list / budget-overview prompts live here since the trips.bridge
 // fold; the summary rides the same readModelStub the trip-summary prompt uses.
-const tripPromptsMcp = new TripPromptsMcp(tripsStub, readModelStub, promptPackingService, addonsStub);
-const authMcp = new AuthMcp();
-
-beforeAll(() => {
-  createTables(testDb);
-  runMigrations(testDb);
+let promptGuards: McpToolGuardsService;
+let tripsMcp: TripsMcp;
+let promptPackingService: PackingService;
+let packingMcp: PackingMcp;
+let promptBudget: BudgetService;
+let budgetMcp: BudgetMcp;
+let tripPromptsMcp: TripPromptsMcp;
+beforeAll(async () => {
+  orm = await createTestOrm(testDb);
+  promptGuards = new McpToolGuardsService(
+    await createTestTripsRepo(testDb),
+    await createTestUsersRepo(testDb),
+    new PermissionsService(await createTestAppSettingsRepo(testDb), await createTestUnitOfWork(testDb)),
+    new RealtimeService(),
+  );
+  tripsMcp = new TripsMcp(
+    tripsStub,
+    { listItems: () => [] } as unknown as TodoService,
+    { listPolls: () => [], countMessages: () => 0 } as unknown as CollabService,
+    undefined as never,
+    undefined as never,
+    readModelStub,
+    addonsStub,
+    promptGuards,
+    // The trip and roster writes: no prompt reaches a write.
+    undefined as never,
+    undefined as never,
+  );
+  promptPackingService = new PackingService(
+    new PermissionsService(await createTestAppSettingsRepo(testDb), await createTestUnitOfWork(testDb)),
+    new RealtimeService(),
+    notificationsStub(),
+    await createTestUnitOfWork(testDb),
+    await createTestPackingItemsRepo(testDb),
+    await createTestPackingItemContributorsRepo(testDb),
+    await createTestPackingBagsRepo(testDb),
+    await createTestPackingCategoryAssigneesRepo(testDb),
+    await createTestPackingTemplatesRepo(testDb),
+    await createTestPackingTemplateCategoriesRepo(testDb),
+    await createTestPackingTemplateItemsRepo(testDb),
+    await createTestTripsRepo(testDb),
+    await createTestTripMembersRepo(testDb),
+  );
+  packingMcp = new PackingMcp(promptPackingService, addonsStub, promptGuards, {} as never);
+  promptBudget = new BudgetService(
+    new PermissionsService(await createTestAppSettingsRepo(testDb), await createTestUnitOfWork(testDb)),
+    new ExchangeRatesService(),
+    new RealtimeService(),
+    await createTestUnitOfWork(testDb),
+    ...(await budgetRepoArgs(testDb)),
+  );
+  budgetMcp = new BudgetMcp(
+    promptBudget,
+    new ExchangeRatesService(),
+    new RuntimeEnvService(),
+    new TripMembershipService(await createTestTripsRepo(testDb), await createTestTripMembersRepo(testDb)),
+    addonsStub,
+    promptGuards,
+    // BudgetWritesService: a prompt writes nothing.
+    {} as never,
+    await createTestPlacesRepo(testDb),
+    await createTestTripsRepo(testDb),
+  );
+  tripPromptsMcp = new TripPromptsMcp(tripsStub, readModelStub, promptPackingService, addonsStub);
 });
+const authMcp = new AuthMcp();
 
 beforeEach(() => {
   resetTestDb(testDb);
-  broadcastMock.mockClear();
   isAddonEnabledMock.mockReturnValue(true);
 
   // Default mock: returns a trip-summary-shaped value from the real in-memory DB
@@ -148,16 +188,18 @@ beforeEach(() => {
   // real getTripSummary object shape ({ items, total, ... }) that prompts.ts reads
   // via budget.items/budget.total; packing stays an array (the packing prompt
   // tolerates it).
-  mockGetTripSummary.mockImplementation((tripId: any) => {
-    const trip = testDb.prepare('SELECT * FROM trips WHERE id = ?').get(tripId) as any;
+  mockGetTripSummary.mockImplementation(async (tripId: any) => {
+    const trip = await findRow(orm, Trips, { id: Number(tripId) });
     if (!trip) return null;
-    const members = testDb.prepare(`
-      SELECT u.id, u.username as name, u.email
-      FROM trip_members m JOIN users u ON u.id = m.user_id
-      WHERE m.trip_id = ?
-    `).all(tripId) as any[];
-    const budgetRows = testDb.prepare('SELECT * FROM budget_items WHERE trip_id = ?').all(tripId) as any[];
-    const packingRows = testDb.prepare('SELECT * FROM packing_items WHERE trip_id = ?').all(tripId) as any[];
+    const members = [];
+    for (const m of await findRows(orm, TripMembers, { trip: trip.id }, { id: 'asc' })) {
+      const u = await findRow(orm, Users, { id: m.user_id });
+      if (u) members.push({ id: u.id, name: u.username, email: u.email });
+    }
+    const budgetRows = await findRows(orm, BudgetItems, { trip: trip.id }, { id: 'asc' });
+    const packingRows = await findRows(orm, PackingItems, { trip: trip.id }, { id: 'asc' });
+    // The totals come from the same BudgetService.tripTotals the real summary uses.
+    const totals = await promptBudget.tripTotals(tripId, trip.currency || 'EUR');
     return {
       trip,
       days: [],
@@ -165,8 +207,10 @@ beforeEach(() => {
       budget: {
         items: budgetRows,
         item_count: budgetRows.length,
-        total: budgetRows.reduce((sum, i) => sum + (i.total_price || 0), 0),
+        total: totals.total,
+        by_category: totals.byCategory,
         currency: trip.currency,
+        unconverted_item_ids: totals.unconverted,
       },
       packing: packingRows, // array shape; packing prompt tolerates it
       reservations: [],
@@ -175,7 +219,8 @@ beforeEach(() => {
   });
 });
 
-afterAll(() => {
+afterAll(async () => {
+  await orm.close();
   testDb.close();
 });
 
@@ -189,12 +234,17 @@ afterEach(async () => {
 });
 
 /** A connected client over a fresh McpServer with the prompts registered for the given userId. */
-async function buildServer(userId: number, opts: { isStaticToken?: boolean } = {}): Promise<Client> {
+async function buildServer(
+  userId: number,
+  opts: { isStaticToken?: boolean; scopes?: string[] | null } = {},
+): Promise<Client> {
   const server = new McpServer({ name: 'trek-test', version: '1.0.0' });
   // Every prompt is DI-discovered now; attach them the way registerTools does in
   // production, including the isStaticToken flag the notice's `when` gate reads.
-  createTestRegistry([tripsMcp, tripPromptsMcp, packingMcp, budgetMcp, authMcp], { accessPolicy: trekMcpAccessPolicy, validateAccess: trekMcpValidateAccess })
-    .attach(server, { userId, scopes: null, isStaticToken: opts.isStaticToken ?? false });
+  await createTestRegistry([tripsMcp, tripPromptsMcp, packingMcp, budgetMcp, authMcp], {
+    accessPolicy: trekMcpAccessPolicy,
+    validateAccess: trekMcpValidateAccess,
+  }).attach(server, { userId, scopes: opts.scopes ?? null, isStaticToken: opts.isStaticToken ?? false });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   await server.connect(serverTransport);
@@ -263,26 +313,33 @@ describe('Prompt: token_auth_notice', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('Prompt arguments on the wire', () => {
-  it.each(['trip-summary', 'packing-list', 'budget-overview'])('%s takes the trip id as the string every client sends (#2207)', async (name) => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id, { title: 'Wire Trip' });
-    createPackingItem(testDb, trip.id, { name: 'Charger', category: 'Tech' });
+  it.each(['trip-summary', 'packing-list', 'budget-overview'])(
+    '%s takes the trip id as the string every client sends (#2207)',
+    async (name) => {
+      const { user } = createUser(testDb);
+      const trip = createTrip(testDb, user.id, { title: 'Wire Trip' });
+      createPackingItem(testDb, trip.id, { name: 'Charger', category: 'Tech' });
 
-    const client = await buildServer(user.id);
-    const result = await client.getPrompt({ name, arguments: { tripId: String(trip.id) } });
-    expect(result.description).toContain('Wire Trip');
-  });
+      const client = await buildServer(user.id);
+      const result = await client.getPrompt({ name, arguments: { tripId: String(trip.id) } });
+      expect(result.description).toContain('Wire Trip');
+    },
+  );
 
-  it.each(['abc', '0', '-3', '1.5', '', '99999999999999999999'])('rejects the trip id %j as invalid params instead of reaching the handler', async (tripId) => {
-    const { user } = createUser(testDb);
-    createTrip(testDb, user.id, { title: 'Untouched' });
-    mockGetTripSummary.mockClear();
+  it.each(['abc', '0', '-3', '1.5', '', '99999999999999999999'])(
+    'rejects the trip id %j as invalid params instead of reaching the handler',
+    async (tripId) => {
+      const { user } = createUser(testDb);
+      createTrip(testDb, user.id, { title: 'Untouched' });
+      mockGetTripSummary.mockClear();
 
-    const client = await buildServer(user.id);
-    await expect(client.getPrompt({ name: 'trip-summary', arguments: { tripId } }))
-      .rejects.toMatchObject({ code: ErrorCode.InvalidParams });
-    expect(mockGetTripSummary).not.toHaveBeenCalled();
-  });
+      const client = await buildServer(user.id);
+      await expect(client.getPrompt({ name: 'trip-summary', arguments: { tripId } })).rejects.toMatchObject({
+        code: ErrorCode.InvalidParams,
+      });
+      expect(mockGetTripSummary).not.toHaveBeenCalled();
+    },
+  );
 
   it('advertises tripId as a required argument of every trip prompt', async () => {
     const { user } = createUser(testDb);
@@ -346,7 +403,15 @@ describe('Prompt: trip-summary', () => {
 
     // Return summary with minimal trip fields (no title, no dates, no description)
     mockGetTripSummary.mockReturnValueOnce({
-      trip: { id: trip.id, title: null, description: null, start_date: null, end_date: null, currency: null, user_id: user.id },
+      trip: {
+        id: trip.id,
+        title: null,
+        description: null,
+        start_date: null,
+        end_date: null,
+        currency: null,
+        user_id: user.id,
+      },
       days: [],
       members: [],
       budget: [],
@@ -358,8 +423,24 @@ describe('Prompt: trip-summary', () => {
     const client = await buildServer(user.id);
     const text = await invokePromptText(client, 'trip-summary', { tripId: trip.id });
     expect(text).toContain('Untitled');
-    expect(text).toContain('?');   // start/end date fallback
+    expect(text).toContain('?'); // start/end date fallback
     expect(text).toContain('EUR'); // currency fallback
+  });
+
+  it('leaves out the sections whose addon is off for the trip, the rest as before', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Lisbon' });
+    isAddonEnabledMock.mockImplementation((tripOrId: unknown, id?: string) =>
+      typeof tripOrId === 'number' && id !== undefined ? id === 'collab' : true,
+    );
+
+    const client = await buildServer(user.id);
+    const text = await invokePromptText(client, 'trip-summary', { tripId: trip.id });
+    expect(text).toContain('Lisbon');
+    expect(text).toContain('Reservations:');
+    expect(text).toContain('Collab Notes:');
+    expect(text).not.toContain('Packing:');
+    expect(text).not.toContain('Budget:');
   });
 });
 
@@ -418,19 +499,18 @@ describe('Prompt: packing-list', () => {
     expect(text).toMatch(/\[[ x]\]/);
   });
 
-  it('uses tripId as title fallback when getTripSummary returns null (covers || {} branch)', async () => {
+  it('reads the trip title without building the whole trip summary (#2525)', async () => {
     const { user } = createUser(testDb);
     const trip = createTrip(testDb, user.id, { title: 'Null Trip' });
     createPackingItem(testDb, trip.id, { name: 'Toothbrush', category: 'Hygiene' });
-
-    // Null out the getTripSummary call inside packing-list (line 94: || {})
-    mockGetTripSummary.mockReturnValueOnce(null);
+    mockGetTripSummary.mockClear();
 
     const client = await buildServer(user.id);
     const text = await invokePromptText(client, 'packing-list', { tripId: trip.id });
     expect(text).toContain('Toothbrush');
-    // Falls back to 'Trip' literal since trip?.title is undefined (getTripSummary null → || {})
-    expect(text).toContain('Packing List: Trip');
+    expect(text).toContain('Packing List: Null Trip');
+    // The summary adds the budget up, and that can wait on a rates fetch.
+    expect(mockGetTripSummary).not.toHaveBeenCalled();
   });
 });
 
@@ -507,10 +587,62 @@ describe('Prompt: budget-overview', () => {
     const client = await buildServer(user.id);
     const text = await invokePromptText(client, 'budget-overview', { tripId: trip.id });
     expect(text).toContain('Budget Trip');
-    expect(text).toContain('Transport');
-    expect(text).toContain('Accommodation');
-    expect(text).toContain('550'); // Transport total
-    expect(text).toContain('300'); // Accommodation total
+    // Totals group by the fixed Costs key, whatever case the expense was stored in (#2835).
+    expect(text).toContain('- transport: 250');
+    expect(text).toContain('- accommodation: 300');
+    expect(text).toContain('550');
+  });
+
+  it('prints a foreign-currency bill at the rate it was booked at, not as that many euros (#2525)', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Dollar Trip' });
+    await promptBudget.createBudgetItem(trip.id, {
+      name: 'Aparthotel Silver',
+      category: 'Accommodation',
+      currency: 'USD',
+      exchange_rate: 1.17,
+      payers: [{ user_id: user.id, amount: 801.76 }],
+      members: [{ user_id: user.id }],
+    });
+    createBudgetItem(testDb, trip.id, { name: 'Dinner', category: 'Food', total_price: 100 });
+
+    const client = await buildServer(user.id);
+    const text = await invokePromptText(client, 'budget-overview', { tripId: trip.id });
+    // 801.76 USD at 1.17 is 685.26 EUR. Summed as stored it read "Total: 901.76 EUR".
+    expect(text).toContain('Total: 785.26 EUR');
+    expect(text).toContain('- accommodation: 685.26 EUR');
+    expect(text).toContain('- food: 100 EUR');
+    expect(text).not.toContain('801.76');
+  });
+
+  it('says how many expenses no exchange rate could put into the total', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Dong Trip' });
+    // Stored with the "not frozen" rate 1, and no rates to convert it with.
+    await promptBudget.createBudgetItem(trip.id, {
+      name: 'Pho',
+      category: 'Food',
+      currency: 'VND',
+      total_price: 8920000,
+      members: [{ user_id: user.id }],
+    });
+    createBudgetItem(testDb, trip.id, { name: 'Dinner', category: 'Food', total_price: 100 });
+
+    const client = await buildServer(user.id);
+    const text = await invokePromptText(client, 'budget-overview', { tripId: trip.id });
+    expect(text).toContain('Total: 100 EUR');
+    expect(text).toContain('1 expense(s) not counted yet: no exchange rate.');
+    expect(text).not.toContain('8920000');
+  });
+
+  it('adds no such line when every expense converts', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Euro Trip' });
+    createBudgetItem(testDb, trip.id, { name: 'Dinner', category: 'Food', total_price: 100 });
+
+    const client = await buildServer(user.id);
+    const text = await invokePromptText(client, 'budget-overview', { tripId: trip.id });
+    expect(text).not.toContain('not counted yet');
   });
 
   it('renders "No expenses recorded." when budget array is empty', async () => {
@@ -520,5 +652,79 @@ describe('Prompt: budget-overview', () => {
     const client = await buildServer(user.id);
     const text = await invokePromptText(client, 'budget-overview', { tripId: trip.id });
     expect(text).toContain('No expenses recorded.');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OAuth scopes
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('Prompt scopes', () => {
+  const TRIP_PROMPTS = ['trip-summary', 'packing-list', 'budget-overview'];
+
+  // Each token keeps one other prompt, so the session still serves prompts at all.
+  it.each([
+    ['trip-summary', 'budget:read'],
+    ['packing-list', 'budget:read'],
+    ['budget-overview', 'packing:read'],
+  ])('%s is neither listed nor served for a token holding only %s', async (name, scope) => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Scoped Trip' });
+    createBudgetItem(testDb, trip.id, { name: 'Dinner', category: 'Food', total_price: 100 });
+    createPackingItem(testDb, trip.id, { name: 'Passport', category: 'Documents' });
+
+    const client = await buildServer(user.id, { scopes: [scope] });
+    const names = await listRegisteredPrompts(client);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names).not.toContain(name);
+    await expect(client.getPrompt({ name, arguments: { tripId: String(trip.id) } })).rejects.toThrow(name);
+  });
+
+  it('a token with an unrelated scope is served no prompt at all', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Scoped Trip' });
+
+    const client = await buildServer(user.id, { scopes: ['weather:read'] });
+    await Promise.all(
+      TRIP_PROMPTS.map((name) =>
+        expect(client.getPrompt({ name, arguments: { tripId: String(trip.id) } })).rejects.toThrow(),
+      ),
+    );
+  });
+
+  it.each([
+    ['budget-overview', 'budget:read'],
+    ['packing-list', 'packing:read'],
+    ['trip-summary', 'trips:read'],
+  ])('%s is served with %s', async (name, scope) => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Scoped Trip' });
+    createPackingItem(testDb, trip.id, { name: 'Passport', category: 'Documents' });
+
+    const client = await buildServer(user.id, { scopes: [scope] });
+    expect(await listRegisteredPrompts(client)).toContain(name);
+    const result = await client.getPrompt({ name, arguments: { tripId: String(trip.id) } });
+    expect(result.description).toContain('Scoped Trip');
+  });
+
+  it('trip-summary leaves out every section the token may not read, as get_trip_summary does', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id, { title: 'Scoped Trip' });
+    const SECTIONS = ['Packing:', 'Budget:', 'Reservations:', 'Collab Notes:'];
+
+    const narrow = await invokePrompt(await buildServer(user.id, { scopes: ['trips:read'] }), 'trip-summary', {
+      tripId: trip.id,
+    });
+    expect(narrow).toContain('Trip: Scoped Trip');
+    for (const section of SECTIONS) expect(narrow).not.toContain(section);
+
+    const wide = await invokePrompt(
+      await buildServer(user.id, {
+        scopes: ['trips:read', 'packing:read', 'budget:read', 'reservations:read', 'collab:read'],
+      }),
+      'trip-summary',
+      { tripId: trip.id },
+    );
+    for (const section of SECTIONS) expect(wide).toContain(section);
   });
 });

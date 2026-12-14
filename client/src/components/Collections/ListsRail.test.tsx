@@ -1,4 +1,4 @@
-// FE-COMP-LISTSRAIL-001 to FE-COMP-LISTSRAIL-010
+// FE-COMP-LISTSRAIL-001 to FE-COMP-LISTSRAIL-013
 import React from 'react';
 import { render, screen, within } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
@@ -35,6 +35,7 @@ function renderRail(overrides: Partial<RailProps> = {}) {
     incomingInvites: [],
     onSelect: vi.fn(),
     onNewList: vi.fn(),
+    onImportList: vi.fn(),
     onAcceptInvite: vi.fn(),
     onDeclineInvite: vi.fn(),
     ...overrides,
@@ -93,7 +94,7 @@ describe('ListsRail', () => {
   it('FE-COMP-LISTSRAIL-007: renders a Shared section with its lists only when there are shared lists', () => {
     const { unmount } = render(<Harness {...{
       ownedLists: [rome], sharedLists: [], activeId: null, incomingInvites: [],
-      onSelect: vi.fn(), onNewList: vi.fn(), onAcceptInvite: vi.fn(), onDeclineInvite: vi.fn(),
+      onSelect: vi.fn(), onNewList: vi.fn(), onImportList: vi.fn(), onAcceptInvite: vi.fn(), onDeclineInvite: vi.fn(),
     }} />);
     expect(screen.queryByText('Shared')).not.toBeInTheDocument();
     unmount();
@@ -126,5 +127,35 @@ describe('ListsRail', () => {
     expect(document.querySelector('.col-rail-sep')).toBeNull();
     expect(screen.queryByText('Invites')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'All saved' })).toBeInTheDocument();
+  });
+
+  it('FE-COMP-LISTSRAIL-011: offers Import beside New list, and it opens the file dialog (#2198)', async () => {
+    const user = userEvent.setup();
+    const props = renderRail();
+
+    const importBtn = screen.getByRole('button', { name: 'Import a list from a file' });
+    await user.click(importBtn);
+
+    expect(props.onImportList).toHaveBeenCalledTimes(1);
+    expect(props.onNewList).not.toHaveBeenCalled();
+    // New list keeps its label; import is the icon beside it.
+    expect(screen.getByRole('button', { name: 'New list' })).toHaveTextContent('New list');
+    expect(importBtn).toHaveTextContent('');
+  });
+
+  it('FE-COMP-LISTSRAIL-012: All places shows how many places it holds once that is known', () => {
+    renderRail({ onSelectLibrary: vi.fn(), libraryCount: 7, savedCount: 8 });
+    expect(screen.getByRole('button', { name: /All places/ })).toHaveTextContent('All places7');
+    expect(screen.getByRole('button', { name: /All saved/ })).toHaveTextContent('All saved8');
+  });
+
+  it('FE-COMP-LISTSRAIL-013: without a known count All places shows no number', () => {
+    renderRail({ onSelectLibrary: vi.fn(), libraryCount: null });
+    expect(screen.getByRole('button', { name: /All places/ })).toHaveTextContent(/^All places$/);
+  });
+
+  it('hides All places when the library is known to be empty', () => {
+    renderRail({ onSelectLibrary: vi.fn(), libraryCount: 0 });
+    expect(screen.queryByRole('button', { name: /All places/ })).not.toBeInTheDocument();
   });
 });

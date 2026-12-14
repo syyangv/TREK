@@ -1,21 +1,20 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpException,
-  Post,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
-import type { Response } from 'express';
-import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
-import { Public } from '../../auth/public.decorator';
-import { CurrentUser } from '../../auth/current-user.decorator';
-import type { User } from '../../../types';
-import { GoogleCalendarService } from './google-calendar.service';
-import { GoogleCalendarSettingsDto } from './google-calendar.dto';
 import { readEnv } from '../../../app-config';
+import type { User } from '../../../types';
+import { CurrentUser } from '../../auth-core/current-user.decorator';
+import { JwtAuthGuard } from '../../auth-core/jwt-auth.guard';
+import { Public } from '../../auth-core/public.decorator';
+import { ResponseContract } from '../../common/response-contract';
+import { GoogleCalendarSettingsDto } from './google-calendar.dto';
+import { GoogleCalendarService } from './google-calendar.service';
+import { Body, Controller, Get, HttpException, Post, Query, Res, UseGuards } from '@nestjs/common';
+import {
+  successResponseSchema,
+  googleCalendarAuthUrlSchema,
+  googleCalendarStatusSchema,
+  googleCalendarSyncResultSchema,
+} from '@trek/shared';
+
+import type { Response } from 'express';
 
 @Controller('api/integrations/google-calendar')
 export class GoogleCalendarController {
@@ -23,14 +22,16 @@ export class GoogleCalendarController {
 
   @UseGuards(JwtAuthGuard)
   @Get('status')
+  @ResponseContract(googleCalendarStatusSchema)
   async status() {
     return this.googleCalendar.getStatus();
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('auth-url')
-  authUrl() {
-    const creds = this.googleCalendar.getCredentials();
+  @ResponseContract(googleCalendarAuthUrlSchema)
+  async authUrl() {
+    const creds = await this.googleCalendar.getCredentials();
     const appUrl = readEnv().app.appUrl?.replace(/\/$/, '') || 'http://localhost:3000';
     const redirectUri = `${appUrl}/api/integrations/google-calendar/oauth-callback`;
 
@@ -51,17 +52,16 @@ export class GoogleCalendarController {
 
   @Public('Google OAuth callback requires no existing session; exchanges auth code')
   @Get('oauth-callback')
-  async oauthCallback(
-    @Query('code') code: string,
-    @Query('error') error: string,
-    @Res() res: Response,
-  ) {
+  // response-contract-exempt: writes an HTML page straight to the response and redirects back into TREK.
+  async oauthCallback(@Query('code') code: string, @Query('error') error: string, @Res() res: Response) {
     if (error || !code) {
-      res.status(400).send(`<html><body><h2>Google Authorization Failed</h2><p>${error || 'No code provided'}</p></body></html>`);
+      res
+        .status(400)
+        .send(`<html><body><h2>Google Authorization Failed</h2><p>${error || 'No code provided'}</p></body></html>`);
       return;
     }
 
-    const creds = this.googleCalendar.getCredentials();
+    const creds = await this.googleCalendar.getCredentials();
     const appUrl = readEnv().app.appUrl?.replace(/\/$/, '') || 'http://localhost:3000';
     const redirectUri = `${appUrl}/api/integrations/google-calendar/oauth-callback`;
 
@@ -76,6 +76,7 @@ export class GoogleCalendarController {
           redirect_uri: redirectUri,
           grant_type: 'authorization_code',
         }).toString(),
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (!tokenRes.ok) {
@@ -88,7 +89,7 @@ export class GoogleCalendarController {
         throw new Error('Google did not return a refresh token (try revoking app permissions and consenting again)');
       }
 
-      this.googleCalendar.saveDbCredentials(tokenData.refresh_token);
+      await this.googleCalendar.saveDbCredentials(tokenData.refresh_token);
 
       // Auto-trigger sync of upcoming reservations
       void this.googleCalendar.syncAllUpcomingReservations().catch(() => {});
@@ -105,6 +106,7 @@ export class GoogleCalendarController {
 
   @UseGuards(JwtAuthGuard)
   @Post('sync-all')
+  @ResponseContract(googleCalendarSyncResultSchema)
   async syncAll(@CurrentUser() user: User) {
     if (user.role !== 'admin') {
       throw new HttpException({ error: 'Admin only' }, 403);
@@ -114,14 +116,12 @@ export class GoogleCalendarController {
 
   @UseGuards(JwtAuthGuard)
   @Post('settings')
-  async updateSettings(
-    @CurrentUser() user: User,
-    @Body() body: GoogleCalendarSettingsDto,
-  ) {
+  @ResponseContract(successResponseSchema)
+  async updateSettings(@CurrentUser() user: User, @Body() body: GoogleCalendarSettingsDto) {
     if (user.role !== 'admin') {
       throw new HttpException({ error: 'Admin only' }, 403);
     }
-    this.googleCalendar.saveDbCredentials(body.refresh_token || '', body.calendar_id, body.enabled);
+    await this.googleCalendar.saveDbCredentials(body.refresh_token || '', body.calendar_id, body.enabled);
     return { success: true };
   }
 }

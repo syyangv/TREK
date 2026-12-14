@@ -1,4 +1,4 @@
-// FE-COMP-TRIPFORM-001 to FE-COMP-TRIPFORM-084
+// FE-COMP-TRIPFORM-001 to FE-COMP-TRIPFORM-097
 import type { Mock } from 'vitest';
 import { render, screen, waitFor, fireEvent, within } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
@@ -8,9 +8,10 @@ import { useTripStore } from '../../store/tripStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { usePermissionsStore } from '../../store/permissionsStore';
 import { resetAllStores, seedStore } from '../../../tests/helpers/store';
-import { buildUser, buildTrip } from '../../../tests/helpers/factories';
+import { buildUser, buildTrip, buildDay, buildAssignment, buildPlace, buildReservation, buildBudgetItem } from '../../../tests/helpers/factories';
 import { server } from '../../../tests/helpers/msw/server';
-import type { Trip } from '../../types';
+import type { Accommodation, BudgetItem, Reservation, Trip } from '../../types';
+import { MAX_TRIP_DAYS } from '@trek/shared';
 import TripFormModal from './TripFormModal';
 
 const defaultProps = {
@@ -115,6 +116,16 @@ describe('TripFormModal', () => {
     expect(await screen.findByText('Title is required')).toBeInTheDocument();
   });
 
+  it('FE-COMP-TRIPFORM-009b: typing a title clears the title error (#2604)', async () => {
+    const user = userEvent.setup();
+    render(<TripFormModal {...defaultProps} />);
+    const [submitBtn] = screen.getAllByRole('button', { name: 'Create New Trip' }).slice(-1);
+    await user.click(submitBtn as HTMLElement);
+    expect(await screen.findByText('Title is required')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'P');
+    expect(screen.queryByText('Title is required')).not.toBeInTheDocument();
+  });
+
   it('FE-COMP-TRIPFORM-010: typing title and submitting calls onSave', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn().mockResolvedValue({ trip: buildTrip({ id: 99 }) });
@@ -131,17 +142,17 @@ describe('TripFormModal', () => {
     const trip = buildTrip({ id: 1, title: 'Iceland Adventure' });
     render(<TripFormModal {...defaultProps} trip={trip} />);
     expect(screen.getByDisplayValue('Iceland Adventure')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Title' }).closest('header')).toBeInTheDocument();
   });
 
-  it('FE-COMP-TRIPFORM-012: shows Title label', () => {
+  it('FE-COMP-TRIPFORM-012: puts the only trip title field in the dialog header', () => {
     render(<TripFormModal {...defaultProps} />);
-    // dashboard.tripTitle = "Title"
-    expect(screen.getByText('Title')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Title' }).closest('header')).toBeInTheDocument();
   });
 
   it('FE-COMP-TRIPFORM-013: shows Cover Image section', () => {
     render(<TripFormModal {...defaultProps} />);
-    expect(screen.getByText('Cover Image')).toBeInTheDocument();
+    expect(screen.getByText('Cover image')).toBeInTheDocument();
   });
 
   it('FE-COMP-TRIPFORM-014: shows start and end date labels', () => {
@@ -185,29 +196,32 @@ describe('TripFormModal', () => {
     expect(screen.queryByText('Number of Days')).not.toBeInTheDocument();
   });
 
-  it('FE-COMP-TRIPFORM-019: reminder buttons visible when tripRemindersEnabled=true', async () => {
+  it('FE-COMP-TRIPFORM-019: all reminder choices are available when reminders are enabled', async () => {
+    const user = userEvent.setup();
     seedStore(useAuthStore, { tripRemindersEnabled: true });
     render(<TripFormModal {...defaultProps} trip={null} />);
-    expect(screen.getByRole('button', { name: 'None' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '1 day' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '3 days' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '9 days' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Custom' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Reminder$/ }));
+    const reminder = within(await screen.findByRole('group', { name: /^Reminder$/ }));
+    expect(reminder.getByRole('button', { name: 'None' })).toBeInTheDocument();
+    expect(reminder.getByRole('button', { name: '1 day' })).toBeInTheDocument();
+    expect(reminder.getByRole('button', { name: '3 days' })).toBeInTheDocument();
+    expect(reminder.getByRole('button', { name: '9 days' })).toBeInTheDocument();
+    expect(reminder.getByRole('button', { name: 'Custom' })).toBeInTheDocument();
   });
 
   it('FE-COMP-TRIPFORM-020: reminder section shows disabled hint when tripRemindersEnabled=false', () => {
     seedStore(useAuthStore, { tripRemindersEnabled: false });
     render(<TripFormModal {...defaultProps} trip={null} />);
     expect(screen.getByText(/Trip reminders are disabled/i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'None' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Custom' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Reminder$/ })).not.toBeInTheDocument();
   });
 
   it('FE-COMP-TRIPFORM-021: custom reminder input appears and accepts value', async () => {
     const user = userEvent.setup();
     seedStore(useAuthStore, { tripRemindersEnabled: true });
     render(<TripFormModal {...defaultProps} trip={null} />);
-    await user.click(screen.getByRole('button', { name: 'Custom' }));
+    await user.click(screen.getByRole('button', { name: /^Reminder$/ }));
+    await user.click(await screen.findByRole('button', { name: /^Custom$/ }));
     // custom reminder input has max=30
     const customInput = document.querySelector('input[max="30"]') as HTMLInputElement;
     expect(customInput).toBeInTheDocument();
@@ -321,7 +335,7 @@ describe('TripFormModal', () => {
 
   it('FE-COMP-TRIPFORM-029: clearing the day count leaves the field empty (no snap to 1)', () => {
     render(<TripFormModal {...defaultProps} trip={null} />);
-    const dayInput = document.querySelector('input[max="365"]') as HTMLInputElement;
+    const dayInput = document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`) as HTMLInputElement;
     expect(dayInput).toBeInTheDocument();
     expect(dayInput.value).toBe('7');
     fireEvent.change(dayInput, { target: { value: '' } });
@@ -333,7 +347,7 @@ describe('TripFormModal', () => {
     const onSave = vi.fn();
     render(<TripFormModal {...defaultProps} trip={null} onSave={onSave} />);
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'No-date Trip');
-    const dayInput = document.querySelector('input[max="365"]') as HTMLInputElement;
+    const dayInput = document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`) as HTMLInputElement;
     fireEvent.change(dayInput, { target: { value: '' } });
     const submitBtn = screen.getAllByText('Create New Trip').find(el => el.closest('button'))!;
     await user.click(submitBtn.closest('button')!);
@@ -368,6 +382,7 @@ describe('TripFormModal', () => {
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Alpine Trip');
     await user.type(screen.getByPlaceholderText('Search destination photos'), 'alps');
     await user.click(screen.getByRole('button', { name: /Search Unsplash/i }));
+    expect(await screen.findByAltText('Mountain lake')).toHaveAttribute('title', 'Mountain lake');
     await user.click(await screen.findByRole('button', { name: /Use Unsplash photo by Alice/i }));
 
     const submitBtn = screen.getAllByText('Create New Trip').find(el => el.closest('button'))!;
@@ -415,7 +430,7 @@ describe('TripFormModal', () => {
   // Changing the start of a dated trip must go through the date-shift choice step (#1288).
   const changeStartDate = async (user: ReturnType<typeof userEvent.setup>, iso: string) => {
     await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[0]);
-    const input = screen.getByPlaceholderText('DD.MM.YYYY');
+    const input = screen.getByRole('textbox', { name: 'Enter date manually' });
     fireEvent.change(input, { target: { value: iso } });
     fireEvent.keyDown(input, { key: 'Enter' });
   };
@@ -439,6 +454,20 @@ describe('TripFormModal', () => {
       start_date: '2025-05-31',
       date_shift_mode: 'keep_bookings',
     }));
+  });
+
+  it('FE-COMP-TRIPFORM-038: moving the start across a DST change keeps the trip length in calendar days', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    const trip = buildTrip({ id: 1, title: 'Spring Trip', start_date: '2026-03-20', end_date: '2026-03-29' });
+    render(<TripFormModal {...defaultProps} trip={trip} onSave={onSave} />);
+
+    await changeStartDate(user, '2026-03-25');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await user.click(await screen.findByRole('button', { name: /Update/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-03-25', end_date: '2026-04-03' }));
   });
 
   it('FE-COMP-TRIPFORM-036: picking "Shift everything" sends shift_all', async () => {
@@ -506,14 +535,14 @@ describe('TripFormModal', () => {
     render(<TripFormModal {...defaultProps} trip={null} />);
     // Store default is false, so the section starts as the disabled hint.
     expect(screen.getByText(/Trip reminders are disabled/i)).toBeInTheDocument();
-    await screen.findByRole('button', { name: 'Custom' });
+    await screen.findByRole('button', { name: 'Reminder' });
     expect(useAuthStore.getState().tripRemindersEnabled).toBe(true);
   });
 
   it('FE-COMP-TRIPFORM-040: a users payload without a list hides the member section', async () => {
     server.use(http.get('/api/auth/users', () => HttpResponse.json({})));
     render(<TripFormModal {...defaultProps} trip={null} />);
-    await screen.findByText('Cover Image');
+    await screen.findByText('Cover image');
     expect(screen.queryByText('Travel buddies')).not.toBeInTheDocument();
   });
 
@@ -534,7 +563,7 @@ describe('TripFormModal', () => {
     expect(screen.getByPlaceholderText(/Summer in Japan/i)).toHaveValue('');
     expect(screen.getByText(/^EUR/)).toBeInTheDocument();
     // No dates -> the day-count field appears and falls back to 7.
-    expect(document.querySelector('input[max="365"]')).toHaveValue('7');
+    expect(document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`)).toHaveValue('7');
   });
 
   // ── Create follow-ups: members and cover ──────────────────────────────────
@@ -752,6 +781,7 @@ describe('TripFormModal', () => {
 
     const photoBtn = await screen.findByRole('button', { name: 'Use Unsplash photo by Unsplash' });
     expect(photoBtn.querySelector('img')).toHaveAttribute('alt', '');
+    expect(photoBtn.querySelector('img')).not.toHaveAttribute('title');
     expect(photoBtn.querySelector('span')).toBeNull();
 
     // An empty url is not selectable — nothing is staged.
@@ -885,7 +915,7 @@ describe('TripFormModal', () => {
     seedStore(usePermissionsStore, { permissions: { trip_cover_upload: 'admin', trip_edit: 'admin' } });
     render(<TripFormModal {...defaultProps} trip={buildTrip({ id: 1, user_id: 7, title: 'Locked' })} />);
 
-    expect(screen.queryByText('Cover Image')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cover image')).not.toBeInTheDocument();
     fireEvent.paste(document.querySelector('form')!, {
       clipboardData: { items: [{ type: 'image/png', getAsFile: () => pngFile() }] },
     });
@@ -916,12 +946,12 @@ describe('TripFormModal', () => {
 
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Open Ended');
     await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[0]);
-    const input = screen.getByPlaceholderText('DD.MM.YYYY');
+    const input = screen.getByRole('textbox', { name: 'Enter date manually' });
     fireEvent.change(input, { target: { value: '2026-04-10' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
     // The day-count field disappears once the trip is dated.
-    await waitFor(() => expect(document.querySelector('input[max="365"]')).toBeNull());
+    await waitFor(() => expect(document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`)).toBeNull());
     await submitNewTrip(user);
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ start_date: '2026-04-10', end_date: '2026-04-10' })
@@ -936,12 +966,12 @@ describe('TripFormModal', () => {
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Backwards');
 
     await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[1]);
-    const endInput = screen.getByPlaceholderText('DD.MM.YYYY');
+    const endInput = screen.getByRole('textbox', { name: 'Enter date manually' });
     fireEvent.change(endInput, { target: { value: '2026-03-01' } });
     fireEvent.keyDown(endInput, { key: 'Enter' });
 
     await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[0]);
-    const startInput = screen.getByPlaceholderText('DD.MM.YYYY');
+    const startInput = screen.getByRole('textbox', { name: 'Enter date manually' });
     fireEvent.change(startInput, { target: { value: '2026-01-01' } });
     fireEvent.keyDown(startInput, { key: 'Enter' });
 
@@ -951,18 +981,18 @@ describe('TripFormModal', () => {
     ));
   });
 
-  it('FE-COMP-TRIPFORM-067: the day count is clamped to the 1..365 range', async () => {
+  it('FE-COMP-TRIPFORM-067: the day count is clamped to the 1..MAX_TRIP_DAYS range', async () => {
     const user = userEvent.setup();
     const onSave = vi.fn().mockResolvedValue({});
     render(<TripFormModal {...defaultProps} trip={null} onSave={onSave} />);
 
-    const dayInput = document.querySelector('input[max="365"]') as HTMLInputElement;
-    fireEvent.change(dayInput, { target: { value: '400' } });
-    expect(dayInput.value).toBe('365');
+    const dayInput = document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`) as HTMLInputElement;
+    fireEvent.change(dayInput, { target: { value: String(MAX_TRIP_DAYS + 1) } });
+    expect(dayInput.value).toBe(String(MAX_TRIP_DAYS));
 
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Long Trip');
     await submitNewTrip(user);
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ day_count: 365 })));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ day_count: MAX_TRIP_DAYS })));
   });
 
   it('FE-COMP-TRIPFORM-068: a currency without a known symbol is labelled with its code', () => {
@@ -977,7 +1007,8 @@ describe('TripFormModal', () => {
     render(<TripFormModal {...defaultProps} trip={null} onSave={onSave} />);
 
     await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Reminder Trip');
-    await user.click(screen.getByRole('button', { name: '9 days' }));
+    await user.click(screen.getByRole('button', { name: /^Reminder$/ }));
+    await user.click(await screen.findByRole('button', { name: /^9 days$/ }));
     await submitNewTrip(user);
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ reminder_days: 9 })));
@@ -989,7 +1020,8 @@ describe('TripFormModal', () => {
     const onSave = vi.fn().mockResolvedValue({});
     render(<TripFormModal {...defaultProps} trip={null} onSave={onSave} />);
 
-    await user.click(screen.getByRole('button', { name: 'Custom' }));
+    await user.click(screen.getByRole('button', { name: /^Reminder$/ }));
+    await user.click(await screen.findByRole('button', { name: /^Custom$/ }));
     const custom = document.querySelector('input[max="30"]') as HTMLInputElement;
     expect(custom.value).toBe('7');
 
@@ -1248,5 +1280,278 @@ describe('TripFormModal', () => {
 
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:first'));
     Object.defineProperty(URL, 'revokeObjectURL', { writable: true, configurable: true, value: original });
+  });
+
+  it('FE-COMP-TRIPFORM-085: a trip longer than a year is saved with its full range (#2403)', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    const trip = buildTrip({ id: 1, title: 'Gap year', start_date: '2025-01-26', end_date: '2026-01-28' });
+    render(<TripFormModal {...defaultProps} trip={trip} onSave={onSave} />);
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ start_date: '2025-01-26', end_date: '2026-01-28' })
+    ));
+  });
+
+  it('FE-COMP-TRIPFORM-086: a range past MAX_TRIP_DAYS is refused before anything is sent', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const trip = buildTrip({ id: 1, title: 'Week', start_date: '2026-01-01', end_date: '2026-01-07' });
+    render(<TripFormModal {...defaultProps} trip={trip} onSave={onSave} />);
+
+    await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[1]);
+    const endInput = screen.getByRole('textbox', { name: 'Enter date manually' });
+    fireEvent.change(endInput, { target: { value: '2036-01-01' } });
+    fireEvent.keyDown(endInput, { key: 'Enter' });
+
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await screen.findByText(`A trip can span at most ${MAX_TRIP_DAYS} days`);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('FE-COMP-TRIPFORM-087: a trip stored with a longer range can still be renamed', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    const trip = buildTrip({ id: 1, title: 'Legacy', start_date: '2020-01-01', end_date: '2030-01-01' });
+    render(<TripFormModal {...defaultProps} trip={trip} onSave={onSave} />);
+    await user.clear(screen.getByPlaceholderText(/Summer in Japan/i));
+    await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Renamed');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Renamed', start_date: '2020-01-01', end_date: '2030-01-01' })
+    ));
+  });
+
+  // ── Shortening: the warning before days go ────────────────────────────────
+
+  /** A week in October with a place on its last two days, and the trip's bookings and stays. */
+  const shrinkableTrip = () => buildTrip({ id: 1, title: 'Coast week', start_date: '2026-10-01', end_date: '2026-10-07' });
+  const seedTripDays = (extras: { reservations?: Reservation[]; accommodations?: Accommodation[]; budget?: BudgetItem[]; empty?: boolean } = {}) => {
+    const days = Array.from({ length: 7 }, (_, i) => buildDay({
+      id: 300 + i,
+      trip_id: 1,
+      day_number: i + 1,
+      date: `2026-10-0${i + 1}`,
+      assignments: !extras.empty && i >= 5 ? [buildAssignment({ day_id: 300 + i, place: buildPlace({ id: 400 + i }) })] : [],
+    }));
+    server.use(
+      http.get('/api/trips/:id/days', () => HttpResponse.json({ days })),
+      http.get('/api/trips/:id/reservations', () => HttpResponse.json({ reservations: extras.reservations ?? [] })),
+      http.get('/api/trips/:id/accommodations', () => HttpResponse.json({ accommodations: extras.accommodations ?? [] })),
+      http.get('/api/trips/:id/budget', () => HttpResponse.json({ items: extras.budget ?? [] })),
+    );
+  };
+  const changeEndDate = async (user: ReturnType<typeof userEvent.setup>, iso: string) => {
+    await user.click(screen.getAllByRole('button', { name: 'Enter date manually' })[1]);
+    const input = screen.getByRole('textbox', { name: 'Enter date manually' });
+    fireEvent.change(input, { target: { value: iso } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+  };
+
+  it('FE-COMP-TRIPFORM-088: an earlier end asks first and names the days it takes, with what is on them', async () => {
+    seedTripDays({
+      accommodations: [{ id: 9, trip_id: 1, start_day_id: 304, end_day_id: 306, place_name: 'Harbour Hotel' } as Accommodation],
+      reservations: [buildReservation({ id: 70, day_id: 304, type: 'hotel', title: 'Harbour, 2 nights', accommodation_id: 9 })],
+      budget: [buildBudgetItem({ reservation_id: 70, total_price: 240 })],
+    });
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={onSave} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+
+    const list = await screen.findByRole('list', { name: 'Remove days?' });
+    expect(screen.getAllByText('Remove days?').length).toBeGreaterThan(0);
+    expect(screen.getByText('Saving the new dates removes these days:')).toBeInTheDocument();
+    expect(within(list).getByText('Tue, Oct 6')).toBeInTheDocument();
+    expect(within(list).getByText('Wed, Oct 7')).toBeInTheDocument();
+    expect(within(list).getByText('Stay at Harbour Hotel').closest('li')).toHaveAttribute('data-tone', 'danger');
+    expect(within(list).getByText(/Its booking "Harbour, 2 nights" and its expense stay under Bookings/)).toBeInTheDocument();
+    expect(within(list).getByText('Planned places: 2')).toBeInTheDocument();
+    // No start moved, so no shift question.
+    expect(screen.queryByText('Keep bookings on their dates')).not.toBeInTheDocument();
+    // The longest confirm label of any language stays on one line.
+    expect(screen.getByRole('button', { name: 'Remove days and save' })).toHaveClass('bg-danger');
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('FE-COMP-TRIPFORM-089: a later start that also shortens asks both in one step', async () => {
+    seedTripDays();
+    const user = userEvent.setup();
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={vi.fn()} />);
+
+    // Moving the start keeps the length, so the end is pulled back afterwards.
+    await changeStartDate(user, '2026-10-03');
+    await changeEndDate(user, '2026-10-07');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+
+    await screen.findByText('Keep bookings on their dates');
+    expect(screen.getByText('New start date')).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: 'Remove days?' });
+    expect(within(list).getByText('The last days go, not the first')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove days and save' })).toBeInTheDocument();
+  });
+
+  it('FE-COMP-TRIPFORM-090: a longer trip, or a shorter one that loses only empty days, saves without asking', async () => {
+    seedTripDays({ empty: true });
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={onSave} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ end_date: '2026-10-05' })));
+    expect(onSave).toHaveBeenCalledWith(expect.not.objectContaining({ date_shift_mode: expect.anything() }));
+    expect(screen.queryByRole('list', { name: 'Remove days?' })).not.toBeInTheDocument();
+  });
+
+  it('FE-COMP-TRIPFORM-091: confirming saves the held payload, with the shift mode only when it was asked', async () => {
+    seedTripDays();
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={onSave} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await user.click(await screen.findByRole('button', { name: 'Remove days and save' }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-10-01', end_date: '2026-10-05' }));
+    expect(onSave).toHaveBeenCalledWith(expect.not.objectContaining({ date_shift_mode: expect.anything() }));
+  });
+
+  it('FE-COMP-TRIPFORM-092: the booking hint follows the shift mode picked above the list', async () => {
+    seedTripDays({ reservations: [buildReservation({ id: 71, day_id: 306, title: 'Ferry' })] });
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={onSave} />);
+
+    await changeStartDate(user, '2026-10-02');
+    await changeEndDate(user, '2026-10-06');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+
+    const list = await screen.findByRole('list', { name: 'Remove days?' });
+    expect(within(list).getByText(/One whose date is still part of the trip goes back onto that day/)).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: /Shift everything/i }));
+    expect(within(list).getByText('They stay under Bookings, without a day.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove days and save' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ date_shift_mode: 'shift_all' })));
+  });
+
+  it('FE-COMP-TRIPFORM-093: Back from the warning returns to the form and saves nothing', async () => {
+    seedTripDays();
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={onSave} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await screen.findByRole('list', { name: 'Remove days?' });
+
+    await user.click(screen.getByRole('button', { name: /Back/i }));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Remove days?' })).not.toBeInTheDocument());
+    expect(screen.getByDisplayValue('Coast week')).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('FE-COMP-TRIPFORM-096: Escape in the warning goes back to the form, like Back, and keeps the edit', async () => {
+    seedTripDays();
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<TripFormModal {...defaultProps} onClose={onClose} trip={shrinkableTrip()} onSave={vi.fn()} />);
+
+    const title = screen.getByDisplayValue('Coast week');
+    await user.clear(title);
+    await user.type(title, 'Coast week, shorter');
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await screen.findByRole('list', { name: 'Remove days?' });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Remove days?' })).not.toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Coast week, shorter')).toBeInTheDocument();
+    // Out of the warning, Escape closes the dialog as before.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-COMP-TRIPFORM-097: a removed stay whose booking carries no expense does not claim one', async () => {
+    seedTripDays({
+      accommodations: [{ id: 9, trip_id: 1, start_day_id: 304, end_day_id: 306, place_name: 'Harbour Hotel' } as Accommodation],
+      reservations: [buildReservation({ id: 70, day_id: 304, type: 'hotel', title: 'Harbour, 2 nights', accommodation_id: 9 })],
+    });
+    const user = userEvent.setup();
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={vi.fn()} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+
+    const list = await screen.findByRole('list', { name: 'Remove days?' });
+    expect(within(list).getByText('Checks in or out on a removed day, so the whole stay is removed. Its booking "Harbour, 2 nights" stays under Bookings.')).toBeInTheDocument();
+    expect(within(list).queryByText(/its expense/)).not.toBeInTheDocument();
+  });
+
+  it('FE-COMP-TRIPFORM-094: when the days cannot be read it still warns, in general terms', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    server.use(http.get('/api/trips/:id/days', () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
+    const user = userEvent.setup();
+    render(<TripFormModal {...defaultProps} trip={shrinkableTrip()} onSave={vi.fn()} />);
+
+    await changeEndDate(user, '2026-10-05');
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The days of this trip could not be checked.');
+    expect(screen.queryByRole('list', { name: 'Remove days?' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove days and save' })).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it('FE-COMP-TRIPFORM-095: a trip without dates sends its day count only when it changed', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({});
+    const undated = buildTrip({ id: 1, title: 'Someday', start_date: null, end_date: null, day_count: 4 });
+    const { unmount } = render(<TripFormModal {...defaultProps} trip={undated} onSave={onSave} />);
+
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('day_count');
+    unmount();
+
+    render(<TripFormModal {...defaultProps} trip={undated} onSave={onSave} />);
+    const dayInput = document.querySelector(`input[max="${MAX_TRIP_DAYS}"]`) as HTMLInputElement;
+    fireEvent.change(dayInput, { target: { value: '6' } });
+    await user.click(screen.getByRole('button', { name: /Update/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave.mock.calls[1][0]).toMatchObject({ day_count: 6 });
+  });
+
+  // #2601: offline a new name still saves, while what only the server can do says so.
+  describe('offline', () => {
+    const setOnline = (v: boolean) => Object.defineProperty(navigator, 'onLine', { value: v, writable: true, configurable: true });
+    afterEach(() => setOnline(true));
+
+    it('FE-COMP-TRIPFORM-098: a new name is saved offline, new dates and a new trip are refused with the hint', async () => {
+      const user = userEvent.setup();
+      const trip = buildTrip({ id: 1, title: 'Rome', start_date: '2026-11-02', end_date: '2026-11-04', currency: 'EUR' });
+      const onSave = vi.fn().mockResolvedValue(undefined);
+      setOnline(false);
+      const { unmount } = render(<TripFormModal {...defaultProps} trip={trip} onSave={onSave} />);
+      const title = screen.getByDisplayValue('Rome');
+      await user.clear(title);
+      await user.type(title, 'Roma');
+      await user.click(screen.getByRole('button', { name: /Update/i }));
+      await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ title: 'Roma', start_date: '2026-11-02' })));
+      unmount();
+
+      const created = vi.fn();
+      render(<TripFormModal {...defaultProps} onSave={created} />);
+      await user.type(screen.getByPlaceholderText(/Summer in Japan/i), 'Paris 2026');
+      await submitNewTrip(user);
+      expect(await screen.findByText(/This needs a connection/)).toBeInTheDocument();
+      expect(created).not.toHaveBeenCalled();
+    });
   });
 });

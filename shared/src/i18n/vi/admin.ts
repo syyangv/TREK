@@ -2,9 +2,11 @@ import type { TranslationStrings } from '../types';
 
 const admin: TranslationStrings = {
   'admin.notifications.title': 'Thông báo',
+  'admin.notifications.channels': 'Kênh',
+  'admin.notifications.adminAlerts': 'Cảnh báo quản trị',
   'admin.notifications.hint': 'Chọn một kênh thông báo. Chỉ có một người có thể hoạt động tại một thời điểm.',
   'admin.notifications.none': 'Tắt',
-  'admin.notifications.email': 'Email (SMTP)',
+  'admin.notifications.email': 'Email (SMTP)', // same-as-en
   'admin.notifications.webhook': 'Webhook',
   'admin.notifications.ntfy': 'Ntfy',
   'admin.ntfy.hint':
@@ -17,8 +19,11 @@ const admin: TranslationStrings = {
   'admin.notifications.testNtfy': 'Gửi bài kiểm tra',
   'admin.notifications.testNtfySuccess': 'Kiểm tra ntfy đã được gửi thành công',
   'admin.notifications.testNtfyFailed': 'Kiểm tra ntfy không thành công',
-  'admin.notifications.emailPanel.title': 'Email (SMTP)',
+  'admin.notifications.emailPanel.title': 'Email (SMTP)', // same-as-en
   'admin.notifications.webhookPanel.title': 'Webhook',
+  'admin.notifications.webPushPanel.title': 'Web Push',
+  'admin.notifications.webPushPanel.hint':
+    'Cho phép người dùng nhận thông báo trên điện thoại và máy tính qua trình duyệt, ngay cả khi TREK đang đóng. Cần HTTPS; trên iPhone và iPad, TREK phải được thêm vào Màn hình chính.',
   'admin.notifications.inappPanel.title': 'Trong ứng dụng',
   'admin.notifications.inappPanel.hint': 'Thông báo trong ứng dụng luôn hoạt động và không thể tắt trên toàn cầu.',
   'admin.notifications.adminWebhookPanel.title': 'Webhook quản trị viên',
@@ -46,6 +51,13 @@ const admin: TranslationStrings = {
   'admin.notifications.adminNtfyPanel.alwaysOnHint': 'Quản trị viên ntfy luôn kích hoạt khi chủ đề được định cấu hình',
   'admin.notifications.adminNotificationsHint':
     'Định cấu hình kênh nào gửi thông báo chỉ dành cho quản trị viên (ví dụ: cảnh báo phiên bản).',
+  'admin.notificationDefaults.title': 'Mặc định cho người dùng',
+  'admin.notificationDefaults.hint':
+    'Trạng thái ban đầu của thông báo cho mỗi người dùng. "Tắt" người dùng vẫn có thể tự bật; "Chặn" tắt cho mọi người và hiển thị khóa trong cài đặt của họ. Áp dụng cho mọi người chưa tự đổi ô đó.',
+  'admin.notificationDefaults.on': 'Bật',
+  'admin.notificationDefaults.off': 'Tắt',
+  'admin.notificationDefaults.blocked': 'Chặn',
+  'admin.notificationDefaults.cycle': 'Nhấn để chuyển sang: {next}',
   'admin.notifications.tripReminders.title': 'Lời nhắc chuyến đi',
   'admin.notifications.tripReminders.hint':
     'Gửi thông báo nhắc nhở trước khi chuyến đi bắt đầu (yêu cầu phải đặt ngày nhắc nhở cho chuyến đi).',
@@ -71,16 +83,17 @@ const admin: TranslationStrings = {
   'admin.stats.photos': 'Ảnh',
   'admin.stats.files': 'Tập tin',
   'admin.table.user': 'người dùng',
-  'admin.table.email': 'Email',
+  'admin.table.email': 'Email', // same-as-en
   'admin.table.role': 'Vai trò',
   'admin.table.created': 'Tạo',
-  'admin.table.lastLogin': 'Đăng nhập lần cuối',
+  'admin.table.lastActive': 'Hoạt động lần cuối',
   'admin.table.actions': 'hành động',
   'admin.you': '(Bạn)',
   'admin.editUser': 'Chỉnh sửa người dùng',
   'admin.newPassword': 'Mật khẩu mới',
   'admin.newPasswordHint': 'Để trống để giữ mật khẩu hiện tại',
-  'admin.deleteUser': 'Xóa người dùng "{name}"? Tất cả các chuyến đi sẽ bị xóa vĩnh viễn.',
+  'admin.deleteUser':
+    'Xóa người dùng "{name}"? Tài khoản và mọi chuyến đi, nhật ký do họ sở hữu sẽ bị xóa vĩnh viễn, kể cả các chuyến đi chia sẻ với thành viên khác, những người này sẽ mất quyền truy cập. Các chuyến đi do người khác sở hữu vẫn được giữ lại.',
   'admin.deleteUserTitle': 'Xóa người dùng',
   'admin.newPasswordPlaceholder': 'Nhập mật khẩu mới…',
   'admin.toast.loadError': 'Không tải được dữ liệu quản trị viên',
@@ -111,7 +124,8 @@ const admin: TranslationStrings = {
   'admin.invite.deleted': 'Đã xóa liên kết mời',
   'admin.invite.createError': 'Không tạo được liên kết mời',
   'admin.invite.deleteError': 'Không xóa được liên kết mời',
-  'admin.tabs.settings': 'Cài đặt',
+  'admin.tabs.security': 'Bảo mật',
+  'admin.tabs.services': 'Dịch vụ',
   'admin.allowRegistration': 'Cho phép đăng ký',
   'admin.allowRegistrationHint': 'Người dùng mới có thể tự đăng ký',
   'admin.authMethods': 'Phương thức xác thực',
@@ -123,22 +137,108 @@ const admin: TranslationStrings = {
   'admin.oidcLoginHint': 'Cho phép người dùng đăng nhập bằng SSO',
   'admin.oidcRegistration': 'SSO Tự động cấp phép',
   'admin.oidcRegistrationHint': 'Tự động tạo tài khoản cho người dùng SSO mới',
+  'admin.oidcAutoRedirect': 'Chuyển thẳng đến SSO',
+  'admin.oidcAutoRedirectHint':
+    'Khi tắt đăng nhập bằng mật khẩu, khách truy cập được chuyển ngay đến nhà cung cấp danh tính. Tắt tùy chọn này để hiển thị trang đăng nhập có nút SSO trước.',
   'admin.envOverrideHint':
     'Cài đặt đăng nhập mật khẩu được kiểm soát bởi biến môi trường OIDC_ONLY và không thể thay đổi tại đây.',
   'admin.lockoutWarning': 'Ít nhất một phương thức đăng nhập phải được bật',
-  'admin.requireMfa': 'Yêu cầu xác thực hai yếu tố (2FA)',
+  'admin.requireMfa': 'Yêu cầu 2FA',
   'admin.requireMfaHint': 'Người dùng không có 2FA phải hoàn tất thiết lập trong Cài đặt trước khi sử dụng ứng dụng.',
   'admin.apiKeys': 'API Key',
-  'admin.apiKeysHint': 'Không bắt buộc. Cho phép dữ liệu địa điểm mở rộng như ảnh và thời tiết.',
-  'admin.mapsKey': 'Google Maps API Key',
+  'admin.apiKeysHint':
+    'Dữ liệu địa điểm đến từ đâu. Chỉ mục TREK không cần khóa; hai nhà cung cấp bên dưới là tùy chọn.',
+  'admin.trekApi.badgeDefault': 'Nguồn mặc định khuyến nghị',
+  'admin.googleCaveat.badge': 'Không khuyến nghị',
+  'admin.googleCaveat.body':
+    'TREK là phần mềm nguồn mở và ở đây chúng tôi không trung lập. Ở quy mô này, đánh giá và ảnh của các cửa hàng thông thường chỉ có ở Google, và đó là độc quyền. Ô này có mặt vì không có lựa chọn khác, không phải vì chúng tôi khuyến nghị. Khi đó mọi truy vấn đều đi tới Google.',
+  'admin.trekApi.tagline':
+    'Các dịch vụ riêng của TREK: tìm địa điểm, tìm địa chỉ và chỉ đường, không cần khóa Google và không phải nhập khóa nào. Mỗi bản cài đặt nhận một hạn mức hằng ngày công bằng, và chỉ số lượng yêu cầu được tính.',
+  'admin.trekApi.factPlaces': '73,6 triệu địa điểm trên toàn thế giới',
+  'admin.trekApi.factNoKey': 'Không cần nhập khóa, hạn mức hằng ngày công bằng',
+  'admin.trekApi.factOffline': 'Gói theo quốc gia dùng được ngoại tuyến',
+  'admin.trekApi.factPrivacy': 'Không bao giờ ghi lại nội dung tìm kiếm',
+  'admin.trekApi.factAddresses': 'Địa chỉ và thị trấn trên toàn thế giới, bằng 26 ngôn ngữ',
+  'admin.trekApi.factRouting': 'Chỉ đường bằng ô tô, xe đạp và đi bộ, kèm độ cao',
+  'admin.trekApi.addrStreets': 'Đường phố và số nhà',
+  'admin.trekApi.addrTowns': 'Thị trấn và khu vực',
+  'admin.trekApi.addrReverse': 'Địa chỉ của một điểm trên bản đồ',
+  'admin.trekApi.addrLanguages': '26 ngôn ngữ',
+  'admin.trekApi.addressNote': 'Mọi địa chỉ trong OpenStreetMap, ngay khi bạn gõ và từ một điểm trên bản đồ.',
+  'admin.trekApi.routeCar': 'Bằng ô tô',
+  'admin.trekApi.routeBike': 'Bằng xe đạp',
+  'admin.trekApi.routeFoot': 'Đi bộ',
+  'admin.trekApi.routeAvoid': 'Tránh đường thu phí, đường cao tốc và phà',
+  'admin.trekApi.routeElevation': 'Biểu đồ độ cao',
+  'admin.trekApi.routingNote':
+    'Tuyến đường trên toàn hành tinh, dựng lại hằng tháng từ OpenStreetMap, với độ cao từ các ô địa hình.',
+  'admin.trekApi.more': 'Bên trong có gì',
+  'admin.trekApi.fieldPhone': 'Điện thoại',
+  'admin.trekApi.fieldStableId': 'Mã định danh ổn định',
+  'admin.trekApi.includedNote':
+    'Mô tả lấy từ trang web của chính địa điểm, giờ mở cửa lấy từ OpenStreetMap ở nơi đã được điền.',
+  'admin.trekApi.notRatings': 'Đánh giá',
+  'admin.trekApi.notPhotos': 'Ảnh của cửa hàng thông thường',
+  'admin.trekApi.notIncludedNote':
+    'Không nguồn mở nào có cả hai, với bất kỳ giá nào. Với hai thứ đó khóa Google vẫn là con đường duy nhất.',
+  'admin.trekApi.sourcesLabel': 'Nguồn',
+  'admin.trekApi.sourcesNote': 'Mọi trường trong phản hồi đều cho biết nó đến từ nguồn nào.',
+  'admin.trekApi.included': 'Có',
+  'admin.trekApi.notIncluded': 'Không có',
+  'admin.trekApi.quota.title': 'Hạn mức hôm nay',
+  'admin.trekApi.quota.remaining': 'Còn lại',
+  'admin.trekApi.quota.resets': 'Đặt lại lúc',
+  'admin.trekApi.quota.key': 'Khóa',
+  'admin.trekApi.quota.state.connected': 'Đã kết nối',
+  'admin.trekApi.quota.state.registering': 'Đang thiết lập',
+  'admin.trekApi.quota.state.legacy': 'Nhóm dùng chung',
+  'admin.trekApi.quota.state.off': 'Đã tắt',
+  'admin.trekApi.quota.state.revoked': 'Khóa đã bị thu hồi',
+  'admin.trekApi.quota.tier.std': 'Tiêu chuẩn',
+  'admin.trekApi.quota.tier.hosted': 'Được lưu trữ',
+  'admin.trekApi.quota.tier.own': 'Phiên bản riêng',
+  'admin.trekApi.quota.tier.legacy': 'Dùng chung',
+  'admin.trekApi.quota.hint.registering':
+    'Bản cài đặt này đang nhận khóa ở chế độ nền. Trong lúc đó, tìm kiếm vẫn hoạt động bình thường.',
+  'admin.trekApi.quota.hint.legacy':
+    'Chưa có khóa. Các lượt tìm kiếm dùng nhóm dùng chung cho đến khi bản cài đặt nhận được khóa ở lần tìm kiếm tiếp theo.',
+  'admin.trekApi.quota.hint.off': 'Không được dùng trên phiên bản này: đã tắt hoặc trỏ tới bản sao của riêng bạn.',
+  'admin.trekApi.quota.hint.revoked':
+    'Khóa của bản cài đặt này đã bị thu hồi. Các lượt tìm kiếm dùng nhóm dùng chung cho đến khi bạn tạo danh tính mới.',
+  'admin.trekApi.quota.unavailable': 'Hiện không thể đọc hạn mức.',
+  'admin.trekApi.quota.service.places': 'Tìm kiếm địa điểm',
+  'admin.trekApi.quota.service.photon': 'Tìm kiếm địa chỉ',
+  'admin.trekApi.quota.service.valhalla': 'Định tuyến',
+  'admin.trekApi.quota.notInUse': 'Không dùng trên phiên bản này',
+  'admin.trekApi.quota.envKey': 'Khóa được lấy từ TREK_SERVICES_KEY.',
+  'admin.trekApi.quota.regenerate': 'Danh tính mới',
+  'admin.trekApi.quota.regenerateTitle': 'Tạo danh tính mới?',
+  'admin.trekApi.quota.regenerateBody':
+    'Bản cài đặt này bỏ khóa hiện tại và xin khóa mới ở chế độ nền. Trong lúc đó, tìm kiếm vẫn hoạt động bình thường. Hữu ích sau khi sao chép bản cài đặt sang máy khác, hoặc khi khóa đã bị thu hồi.',
+  'admin.trekApi.quota.regenerated': 'Đang thiết lập danh tính mới.',
+  'admin.mapsKey': 'Google Maps API Key', // same-as-en
   'admin.mapsKeyHint': 'Cần thiết cho tìm kiếm địa điểm. Truy cập tại console.cloud.google.com',
   'admin.mapsKeyHintLong':
-    'Nếu không có khóa API, OpenStreetMap sẽ được sử dụng để tìm kiếm địa điểm. Với khóa Google API, bạn cũng có thể tải ảnh, xếp hạng và giờ mở cửa. Nhận một cái tại console.cloud.google.com.',
+    'Không có khóa API của Google thì TREK API được khuyến nghị sẽ được dùng. Có khóa thì có thể tải thêm ảnh, đánh giá và giờ mở cửa. Tạo khóa tại console.cloud.google.com.',
   'admin.recommended': 'Khuyến khích',
-  'admin.weatherKey': 'OpenWeatherMap API Key',
+  'admin.weatherKey': 'OpenWeatherMap API Key', // same-as-en
   'admin.weatherKeyHint': 'Đối với dữ liệu thời tiết. Miễn phí tại openweathermap.org',
   'admin.unsplashKey': 'Khóa API Unsplash',
   'admin.unsplashKeyHint': 'Đối với tìm kiếm hình ảnh. Miễn phí tại unsplash.com/developers',
+  'admin.amapKey': 'Khóa API Amap (高德地图)',
+  'admin.amapKeyHint':
+    'Dùng cho tìm kiếm địa điểm tại Trung Quốc đại lục, nơi không truy cập được Google và dữ liệu OpenStreetMap còn thưa. Cần khóa loại "Web 服务" (dịch vụ web), không phải khóa JS API. Lấy khóa tại console.amap.com.',
+  'admin.keyFromEnv': 'Đặt qua {name}',
+  'admin.placesProvider.title': 'Nhà cung cấp tìm kiếm địa điểm',
+  'admin.placesProvider.subtitle':
+    'Chỉ mục riêng của TREK và OpenStreetMap trả lời mọi tìm kiếm. Ở đây chọn ai được hỏi thêm khi chúng không tìm thấy gì: Tự động ưu tiên Google nếu có khóa, rồi đến Amap.',
+  'admin.placesProvider.auto': 'Tự động',
+  'admin.placesProvider.google': 'Google Places',
+  'admin.placesProvider.amap': 'Amap (高德地图)', // same-as-en
+  'admin.placesProvider.openstreetmap': 'OpenStreetMap',
+  'admin.placesProvider.missingKey':
+    'Nhà cung cấp đã chọn chưa có khóa API, nên tìm kiếm địa điểm chỉ do chỉ mục TREK và OpenStreetMap trả lời.',
+  'admin.placesProvider.saved': 'Đã lưu nhà cung cấp tìm kiếm địa điểm',
   'admin.validateKey': 'Bài kiểm tra',
   'admin.keyValid': 'Đã kết nối',
   'admin.keyInvalid': 'Không hợp lệ',
@@ -157,6 +257,8 @@ const admin: TranslationStrings = {
   'admin.fileTypesFormat':
     'Các phần mở rộng được phân tách bằng dấu phẩy (ví dụ: jpg,png,pdf,doc). Sử dụng * để cho phép tất cả các loại.',
   'admin.fileTypesSaved': 'Đã lưu cài đặt loại tệp',
+  'admin.googleOptions': 'Khóa được dùng vào việc gì',
+  'admin.googleOptionsSummary': '{on}/{total} đang bật',
   'admin.placesPhotos.title': 'Đặt ảnh',
   'admin.placesPhotos.subtitle':
     'Tìm nạp ảnh từ Google Địa điểm API. Tắt để lưu hạn ngạch API. Hình ảnh của Wikimedia không bị ảnh hưởng.',
@@ -169,6 +271,36 @@ const admin: TranslationStrings = {
   'admin.placesEnrich.title': 'Làm giàu địa điểm',
   'admin.placesEnrich.subtitle':
     'Hiển thị hình ảnh và mô tả khi thêm địa điểm. Wikipedia và OpenStreetMap luôn được dùng; Google được thêm vào khi bật Ảnh địa điểm hoặc Chi tiết địa điểm.',
+  'admin.placesGoogleOnly.title': 'Chỉ tìm bằng Google',
+  'admin.placesGoogleOnly.subtitle':
+    'Mọi tìm kiếm và mọi gợi ý đều đi tới Google Places. Khi tắt, chỉ mục của TREK và OpenStreetMap trả lời trước, Google chỉ được hỏi khi cả hai không tìm thấy gì.',
+  'admin.placesGoogleOnly.missingKey':
+    'Cần khóa API Google Maps. Không có khóa, tìm kiếm chạy trên chỉ mục của TREK và OpenStreetMap, bất kể công tắc này.',
+  'admin.placesGoogleOnly.otherProvider':
+    'Cần Google làm nhà cung cấp địa điểm. Khi chọn Amap hoặc OpenStreetMap, không tìm kiếm nào được gửi đến Google dù công tắc này đặt thế nào.',
+  'admin.googleQuota.title': 'Giới hạn lượt gọi Google mỗi ngày',
+  'admin.googleQuota.subtitle':
+    'Khi đạt giới hạn, TREK ngừng gọi Google đến ngày hôm sau (UTC) và tìm kiếm bằng OpenStreetMap. Để trống nếu không giới hạn.',
+  'admin.googleQuota.placeholder': 'Không giới hạn',
+  'admin.googleQuota.usedToday': 'Hôm nay: {used}',
+  'admin.googleQuota.usedOfLimit': 'Hôm nay: {used} / {limit}',
+  'admin.googleQuota.reached': 'Đã đạt giới hạn ({used}), Google tạm dừng đến ngày mai',
+  'admin.googleQuota.saved': 'Đã lưu giới hạn hằng ngày',
+  'admin.transitProvider.title': 'Nhà cung cấp giao thông công cộng',
+  'admin.transitProvider.subtitle': 'Dịch vụ nào trả lời tìm kiếm giao thông công cộng.',
+  'admin.transitProvider.transitous': 'Transitous (miễn phí)',
+  'admin.transitProvider.google': 'Google',
+  'admin.transitProvider.transitousHint':
+    'Nguồn GTFS cộng đồng. Miễn phí và không cần khóa, phủ sóng tốt nhất ở châu Âu.',
+  'admin.transitProvider.googleHint':
+    'Trả lời tìm kiếm giao thông công cộng bằng khóa Google ở trên, tính phí theo mỗi lượt tìm kiếm. Khi Google không tìm thấy tuyến, Transitous sẽ trả lời thay, giống như khi chưa đặt khóa.',
+  'admin.transitProvider.noKeyWarning':
+    'Đã chọn Google, nhưng chưa cấu hình khóa Google; tìm kiếm giao thông vẫn dùng Transitous. Thêm khóa ở mục Khóa API phía trên.',
+  'admin.transitProvider.personalKeyWarning':
+    'Chỉ khóa Google của riêng bạn được đặt, nên tìm kiếm của các thành viên khác vẫn quay về Transitous. Lưu khóa ở trên với quyền quản trị để áp dụng cho toàn bộ máy chủ.',
+  'admin.placeShadow.title': 'Nhật ký tìm kiếm địa điểm',
+  'admin.placeShadow.subtitle':
+    'Ghi lại kết quả tìm kiếm nào đã được chọn, để sau này có thể đánh giá một chỉ mục địa điểm khác bằng những lượt tìm kiếm thật. Không có gì rời khỏi máy chủ này, và quản trị viên có thể xuất hoặc xóa nhật ký bất cứ lúc nào.',
   'admin.bagTracking.title': 'Theo dõi túi',
   'admin.bagTracking.subtitle': 'Cho phép phân bổ trọng lượng và túi để đóng gói các mặt hàng',
   'admin.collab.chat.title': 'Trò chuyện',
@@ -180,8 +312,9 @@ const admin: TranslationStrings = {
   'admin.collab.whatsnext.title': 'Tiếp theo là gì',
   'admin.collab.whatsnext.subtitle': 'Đề xuất hoạt động và các bước tiếp theo',
   'admin.tabs.config': 'Cá nhân hóa',
-  'admin.tabs.defaults': 'Mặc định của người dùng',
+  'admin.tabs.defaults': 'Mặc định',
   'admin.defaultSettings.title': 'Cài đặt người dùng mặc định',
+  'admin.defaultSettings.routing': 'Định tuyến',
   'admin.defaultSettings.description':
     'Đặt mặc định cho toàn phiên bản. Người dùng chưa thay đổi cài đặt sẽ thấy các giá trị này. Những thay đổi của riêng họ luôn được ưu tiên.',
   'admin.defaultSettings.saved': 'Đã lưu mặc định',
@@ -210,7 +343,7 @@ const admin: TranslationStrings = {
   'admin.packingTemplates.namePlaceholder': 'Tên mẫu (ví dụ: Kỳ nghỉ ở bãi biển)',
   'admin.packingTemplates.empty': 'Chưa có mẫu nào được tạo',
   'admin.packingTemplates.items': 'mặt hàng',
-  'admin.packingTemplates.categories': 'Thể loại',
+  'admin.packingTemplates.categories': 'danh mục',
   'admin.packingTemplates.itemName': 'Tên mặt hàng',
   'admin.packingTemplates.itemCategory': 'Loại',
   'admin.packingTemplates.categoryName': 'Tên danh mục (ví dụ: Quần áo)',
@@ -224,7 +357,7 @@ const admin: TranslationStrings = {
   'admin.packingTemplates.deleteItemError': 'Không thể xóa mục',
   'admin.packingTemplates.saveError': 'Không lưu được',
   'admin.tabs.addons': 'Tiện ích bổ sung',
-  'admin.tabs.plugins': 'Plugins',
+  'admin.tabs.plugins': 'Plugin',
   'admin.tabs.storage': 'Lưu trữ',
   'admin.plugins.rescan': 'Quét lại',
   'admin.plugins.rescanned': 'Đã quét lại thư mục plugin',
@@ -269,7 +402,7 @@ const admin: TranslationStrings = {
   'admin.plugins.uninstallBody':
     'Thao tác này sẽ dừng plugin, xóa mã nguồn và toàn bộ dữ liệu của nó. Không thể hoàn tác.',
   'admin.plugins.status.starting': 'Đang khởi động…',
-  'admin.plugins.type.widget': 'Widget',
+  'admin.plugins.type.widget': 'Widget', // same-as-en
   'admin.plugins.type.page': 'Trang',
   'admin.plugins.type.integration': 'Tích hợp',
   'admin.plugins.type.trip-page': 'Trang chuyến đi',
@@ -279,8 +412,8 @@ const admin: TranslationStrings = {
   'admin.plugins.updateTo': 'Cập nhật → v{version}',
   'admin.plugins.enabledToggle': 'Bật plugin',
   'plugins.notFound': 'Không tìm thấy plugin',
-  'plugins.frameLoadFailed': 'This plugin could not be loaded.',
-  'admin.plugins.title': 'Plugins',
+  'plugins.frameLoadFailed': 'Không thể tải plugin này.',
+  'admin.plugins.title': 'Plugin',
   'admin.plugins.subtitle': 'Cài đặt và quản lý các plugin bên thứ ba trên hệ thống của bạn.',
   'admin.plugins.disabledTitle': 'Plugin đang bị tắt',
   'admin.plugins.disabledBody':
@@ -313,12 +446,74 @@ const admin: TranslationStrings = {
   'admin.plugins.perm.db:read:trips': 'Đọc các chuyến đi mà người dùng hiện tại có quyền truy cập',
   'admin.plugins.perm.db:read:users':
     'Đọc thông tin hồ sơ cơ bản (tên, ảnh đại diện — không bao giờ là thông tin đăng nhập)',
+  'admin.plugins.perm.db:read:costs': 'Đọc chi phí (mục ngân sách) mà người dùng hiện tại có quyền truy cập',
+  'admin.plugins.perm.db:read:packing':
+    'Đọc danh sách đóng gói của các chuyến đi mà người dùng hiện tại có quyền truy cập',
+  'admin.plugins.perm.db:write:packing':
+    'Tạo, chỉnh sửa và xóa mặt hàng đóng gói trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.weather:read': 'Đọc dự báo thời tiết đã lưu cache của máy chủ (theo tọa độ)',
+  'admin.plugins.perm.db:read:categories': 'Đọc danh sách danh mục địa điểm chung của hệ thống',
+  'admin.plugins.perm.db:read:tags': 'Đọc các thẻ riêng của người dùng hiện tại',
+  'admin.plugins.perm.db:write:tags': 'Tạo, chỉnh sửa và xóa các thẻ riêng của người dùng hiện tại',
+  'admin.plugins.perm.db:read:todos': 'Đọc việc cần làm của các chuyến đi mà người dùng hiện tại có quyền truy cập',
+  'admin.plugins.perm.db:write:todos':
+    'Tạo, chỉnh sửa và xóa việc cần làm trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:atlas':
+    'Đánh dấu các quốc gia và khu vực đã ghé thăm và quản lý danh sách mong muốn của người dùng hiện tại (cần add-on Atlas)',
+  'admin.plugins.perm.db:write:vacay':
+    'Bật hoặc tắt ngày nghỉ phép và ngày lễ của công ty trong kế hoạch đang dùng của người dùng hiện tại (cần add-on Vacay)',
+  'admin.plugins.perm.db:write:journal':
+    'Tạo, chỉnh sửa, xóa mục nhật ký và đính kèm ảnh vào chúng trên các hành trình mà người dùng hiện tại có quyền chỉnh sửa (cần add-on Journey)',
+  'admin.plugins.perm.db:write:collections':
+    'Tạo và chỉnh sửa bộ sưu tập, lưu địa điểm vào đó, theo vai trò của người dùng hiện tại trong bộ sưu tập (cần add-on Collections)',
+  'admin.plugins.perm.db:write:files':
+    'Đính kèm tệp vào các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa (tối đa 10MB, từ chối các phần mở rộng bị chặn) và quản lý liên kết của tệp',
+  'admin.plugins.perm.db:write:collab':
+    'Đăng ghi chú, bình chọn và tin nhắn trò chuyện trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa (cần add-on Collab)',
+  'admin.plugins.perm.db:write:members':
+    'Thêm người dùng vào chuyến đi (tức là cấp quyền truy cập chuyến đi); chỉ được phép khi người dùng hiện tại có quyền quản lý thành viên',
+  'admin.plugins.perm.notify:send':
+    'Gửi thông báo (chuông trong ứng dụng + email/ntfy) đến người dùng hiện tại hoặc một chuyến đi mà họ tham gia; không bao giờ gửi cho người nhận tùy ý',
+  'admin.plugins.perm.ai:invoke':
+    'Chạy nhà cung cấp AI do quản trị viên cấu hình (tạo văn bản + trích xuất tài liệu) thay mặt người dùng hiện tại; plugin không bao giờ giữ khóa API',
+  'admin.plugins.perm.oauth:client':
+    'Kết nối với dịch vụ bên thứ ba thay mặt bạn qua OAuth do máy chủ làm trung gian (máy chủ giữ token, plugin không bao giờ thấy chúng)',
+  'admin.plugins.perm.db:read:files': 'Đọc tệp của các chuyến đi mà người dùng hiện tại có quyền truy cập',
+  'admin.plugins.perm.db:read:journal': 'Đọc nhật ký du lịch của người dùng hiện tại (cần add-on Journey)',
+  'admin.plugins.perm.db:read:atlas':
+    'Đọc các quốc gia và khu vực đã ghé thăm của người dùng hiện tại (cần add-on Atlas)',
+  'admin.plugins.perm.db:read:vacay': 'Đọc kế hoạch kỳ nghỉ của người dùng hiện tại (cần add-on Vacay)',
+  'admin.plugins.perm.db:read:daynotes':
+    'Đọc ghi chú theo ngày của các chuyến đi mà người dùng hiện tại có quyền truy cập',
+  'admin.plugins.perm.db:read:collections':
+    'Đọc các bộ sưu tập địa điểm đã lưu của người dùng hiện tại (cần add-on Collections)',
+  'admin.plugins.perm.db:write:costs':
+    'Tạo chi phí (mục ngân sách) trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:places':
+    'Thêm, chỉnh sửa và xóa địa điểm trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:days':
+    'Thêm, chỉnh sửa và xóa ngày trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:itinerary':
+    'Gán và gỡ địa điểm trong các ngày của chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:trips':
+    'Chỉnh sửa thông tin chuyến đi (tiêu đề, ngày, tiền tệ…) trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:reservations':
+    'Tạo, chỉnh sửa và xóa đặt chỗ trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:accommodations':
+    'Tạo, chỉnh sửa và xóa chỗ ở (các khoảng lưu trú) trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:write:daynotes':
+    'Tạo, chỉnh sửa và xóa ghi chú theo ngày trên các chuyến đi mà người dùng hiện tại có quyền chỉnh sửa',
+  'admin.plugins.perm.db:meta':
+    'Gắn dữ liệu riêng tư của plugin vào các chuyến đi, địa điểm và ngày mà người dùng hiện tại có quyền truy cập',
   'admin.plugins.perm.ws:broadcast:trip': 'Gửi cập nhật thời gian thực đến các thành viên',
   'admin.plugins.perm.ws:broadcast:user': 'Gửi cập nhật thời gian thực đến từng người dùng',
   'admin.plugins.perm.hook:photo-provider': 'Cung cấp ảnh cho tính năng Ảnh',
   'admin.plugins.perm.hook:calendar-source': 'Cung cấp sự kiện cho lịch',
   'admin.plugins.perm.hook:place-detail-provider':
     'Đóng góp thêm thông tin chi tiết (đánh giá, xếp hạng, liên kết) cho một địa điểm',
+  'admin.plugins.perm.hook:search-provider': 'Trả lời tìm kiếm địa điểm từ chỉ mục riêng, bên cạnh kết quả của TREK',
+  'admin.plugins.perm.hook:poi-category-provider':
+    'Thêm các danh mục địa điểm riêng vào “Khám phá các địa điểm trên bản đồ”; khi bạn chọn một danh mục, plugin sẽ nhận vùng bản đồ bạn đang xem',
   'admin.plugins.perm.hook:trip-warning-provider':
     'Đưa ra cảnh báo xác thực trên một chuyến đi (hiển thị trong trình lập kế hoạch)',
   'admin.plugins.perm.hook:table-contributor':
@@ -336,6 +531,7 @@ const admin: TranslationStrings = {
   'admin.plugins.mcpToolsTitle': 'Công cụ AI được xuất bản',
   'admin.plugins.mcpToolsHint':
     'Trợ lý có thể chạy chúng thay cho người dùng. Mỗi công cụ hoạt động với quyền được cấp ở trên.',
+  'admin.plugins.poiCategoriesTitle': 'Danh mục bản đồ mà plugin thêm vào',
   'admin.plugins.perm.mcp:tools':
     'Xuất bản các công cụ mà trợ lý AI có thể chạy thay bạn (nó hoạt động với quyền bạn cấp cho tiện ích tại đây, không phải quyền của trợ lý)',
   'admin.plugins.perm.geolocation:read':
@@ -351,6 +547,8 @@ const admin: TranslationStrings = {
   'admin.plugins.perm.hook:notification-channel': 'Gửi thông báo của bạn qua một kênh bổ sung',
   'admin.plugins.perm.events:subscribe':
     'Phản hồi các sự kiện hoạt động cốt lõi (chỉ tên sự kiện + chuyến đi, không bao giờ là nội dung)',
+  'admin.plugins.perm.jobs:run':
+    'Chạy các tác vụ nền đã khai báo theo lịch (không có ngữ cảnh người dùng, không thể đọc dữ liệu người dùng)',
   'admin.plugins.perm.http:outbound': 'Gửi yêu cầu ra ngoài đến các máy chủ đã khai báo',
   'admin.plugins.perm.db:read:collab':
     'Đọc ghi chú, bình chọn và tin nhắn trò chuyện của các chuyến đi mà người dùng hiện tại có quyền truy cập (cần add-on Collab)',
@@ -478,6 +676,8 @@ const admin: TranslationStrings = {
   'admin.plugins.cap.photos': 'Cung cấp ảnh',
   'admin.plugins.cap.calendar': 'Cung cấp sự kiện lịch',
   'admin.plugins.cap.placeDetails': 'Làm phong phú địa điểm',
+  'admin.plugins.cap.search': 'Trả lời tìm kiếm',
+  'admin.plugins.cap.poiCategories': 'Thêm danh mục bản đồ',
   'admin.plugins.cap.warnings': 'Gắn cờ vấn đề',
   'admin.plugins.cap.mapLayers': 'Vẽ trên bản đồ',
   'admin.plugins.cap.routing': 'Cung cấp định tuyến',
@@ -512,7 +712,17 @@ const admin: TranslationStrings = {
     '“{name}” không khai báo hỗ trợ phiên bản TREK nào; máy chủ này đang chạy {host}. TREK chỉ cho phép vì TREK_PLUGINS_IGNORE_TREK_RANGE đã được đặt. Không có dấu hiệu nào cho thấy tác giả đã thử nghiệm trên TREK này, nên không có gì đảm bảo nó hoạt động — và trong một số ít trường hợp, plugin không tương thích có thể làm hỏng dữ liệu TREK. Chỉ tiếp tục nếu bạn chấp nhận rủi ro đó.',
   'admin.plugins.dep.trekBypassed': 'Ngoài phạm vi TREK của nó ({range}) — đã tắt kiểm tra phiên bản',
   'admin.plugins.dep.trekBypassedUnknown': 'Không khai báo phạm vi TREK — đã tắt kiểm tra phiên bản',
-  'admin.plugins.incompatible': 'Không tương thích',
+  'admin.plugins.rangeBypass.titleAdmin': 'Chưa thử trên TREK này',
+  'admin.plugins.rangeBypass.bodyAdmin':
+    'Theo tác giả, “{name}” hỗ trợ TREK {range}, còn máy chủ này chạy {host}. Tác giả chưa xác nhận nó cho TREK này, nên nó có thể không hoạt động, và trong vài trường hợp hiếm, một plugin không phù hợp có thể làm hỏng dữ liệu TREK. Bạn vẫn có thể dùng nó: lựa chọn của bạn chỉ áp dụng cho plugin này ở phiên bản này, và TREK sẽ hỏi lại sau khi cập nhật.',
+  'admin.plugins.rangeBypass.bodyAdminUnknown':
+    '“{name}” không cho biết hỗ trợ những phiên bản TREK nào, còn máy chủ này chạy {host}. Không có dấu hiệu nào cho thấy nó đã được thử trên TREK này, nên nó có thể không hoạt động, và trong vài trường hợp hiếm, một plugin không phù hợp có thể làm hỏng dữ liệu TREK. Bạn vẫn có thể dùng nó: lựa chọn của bạn chỉ áp dụng cho plugin này ở phiên bản này, và TREK sẽ hỏi lại sau khi cập nhật.',
+  'admin.plugins.dep.trekAccepted': 'Làm cho TREK {range}, chạy với rủi ro của bạn',
+  'admin.plugins.dep.trekAcceptedUnknown': 'Không ghi phiên bản TREK, chạy với rủi ro của bạn',
+  'admin.plugins.activateAnyway': 'Vẫn kích hoạt',
+  'admin.plugins.untestedChip': 'Chưa được xác nhận cho TREK {host}',
+  'admin.plugins.filters': 'Lọc',
+  'admin.plugins.security.short': 'Cách plugin được bảo vệ',
   'admin.plugins.accessTitle': 'Những gì có thể truy cập',
   'admin.plugins.connectsTitle': 'Kết nối tới',
   'admin.plugins.detailsTitle': 'Chi tiết',
@@ -536,19 +746,35 @@ const admin: TranslationStrings = {
   'admin.addons.catalog.atlas.description': 'Bản đồ thế giới với các quốc gia đã ghé thăm và số liệu thống kê du lịch',
   'admin.addons.catalog.collab.name': 'Cộng tác',
   'admin.addons.catalog.collab.description': 'Ghi chú, bình chọn, trò chuyện và gợi ý để cùng lên kế hoạch',
+  'admin.addons.catalog.roadtrip.name': 'Chuyến đi đường bộ',
+  'admin.addons.catalog.roadtrip.description': 'Lên kế hoạch lái xe có điểm dừng; thời gian lái và giờ đến tự tính lại',
+  'admin.addons.catalog.tours.name': 'Chuyến tham quan',
+  'admin.addons.catalog.tours.description': 'Đi bộ đường dài, đạp xe và các chuyến đi theo lộ trình',
   'admin.addons.catalog.memories.name': 'Hình ảnh (Immich)',
   'admin.addons.catalog.memories.description': 'Chia sẻ ảnh chuyến đi qua phiên bản Immich của bạn',
   'admin.addons.catalog.mcp.name': 'MCP',
   'admin.addons.catalog.mcp.description': 'Giao thức ngữ cảnh mẫu để tích hợp trợ lý AI',
   'admin.addons.subtitleBefore': 'Bật hoặc tắt các tính năng để tùy chỉnh',
   'admin.addons.subtitleAfter': 'kinh nghiệm.',
-  'admin.addons.catalog.naver_list_import.name': 'Naver List Import',
+  'admin.addons.catalog.naver_list_import.name': 'Nhập danh sách Naver',
   'admin.addons.catalog.naver_list_import.description': 'Nhập địa điểm từ danh sách Naver Maps được chia sẻ',
   'admin.addons.catalog.airtrail.name': 'AirTrail',
   'admin.addons.catalog.airtrail.description': 'Đồng bộ chuyến bay từ máy chủ AirTrail của bạn',
+  'admin.addons.catalog.dawarich.name': 'Dawarich',
+  'admin.addons.catalog.dawarich.description':
+    'Đọc các điểm lưu trú và lộ trình đã ghi từ phiên bản Dawarich mà mỗi người tự kết nối',
   'admin.addons.catalog.llm_parsing.name': 'Phân tích bằng AI',
   'admin.addons.catalog.llm_parsing.description':
     'Đọc các đặt chỗ mà bộ phân tích tích hợp không hiểu, bằng mô hình AI bạn chọn',
+  'admin.addons.catalog.ai_assistant.name': 'Trợ lý AI',
+  'admin.addons.catalog.ai_assistant.description':
+    'Trò chuyện trong mỗi chuyến đi, trả lời câu hỏi và đề xuất thay đổi để bạn xác nhận',
+  'admin.addons.llm.vision.auto': 'Tự động',
+  'admin.addons.llm.vision.on': 'Có',
+  'admin.addons.llm.vision.off': 'Không',
+  'admin.addons.llm.vision.hintLocal': 'Tự động sẽ hỏi máy chủ Ollama xem mô hình này có đọc được hình ảnh không.',
+  'admin.addons.llm.vision.hintCloud':
+    'Với mô hình đám mây, Tự động nghĩa là không. Chọn Có nếu mô hình này đọc được hình ảnh.',
   'admin.addons.enabled': 'Đã bật',
   'admin.addons.disabled': 'Tắt',
   'admin.addons.type.trip': 'Chuyến đi',
@@ -560,6 +786,18 @@ const admin: TranslationStrings = {
   'admin.addons.toast.updated': 'Đã cập nhật tiện ích bổ sung',
   'admin.addons.toast.error': 'Không thể cập nhật tiện ích bổ sung',
   'admin.addons.group.count': '{enabled} trên {total} đã bật',
+  'admin.toursWanderer.title': 'wanderer',
+  'admin.toursWanderer.subtitle':
+    'Người dùng có thể kết nối máy chủ wanderer riêng và nhập các cung đường của máy chủ đó thành chuyến tham quan',
+  'admin.toursHikingMap.title': 'Bản đồ đi bộ đường dài (OpenHikingMap)',
+  'admin.toursHikingMap.subtitle':
+    'Cung cấp OpenHikingMap làm bản đồ nền trong trình lập kế hoạch chuyến đi. Miễn phí cho các bản cài đặt phi thương mại đến 500.000 ô bản đồ mỗi tháng; bản cài đặt thương mại hoặc lớn hơn cần thỏa thuận với openmaps.fr trước',
+  'admin.toursCycleMap.title': 'Bản đồ xe đạp (CyclOSM)',
+  'admin.toursCycleMap.subtitle':
+    'Cung cấp CyclOSM làm bản đồ nền cho chuyến đạp xe trong trình lập kế hoạch. OpenStreetMap France phục vụ nó cho mức dùng vừa phải; bản cài đặt dùng nhiều hoặc thương mại cần tắt nó hoặc thỏa thuận trước với nhà vận hành',
+  'admin.toursSkiRouting.title': 'Bộ định tuyến đường trượt',
+  'admin.toursSkiRouting.subtitle':
+    'Lên kế hoạch chuyến trượt tuyết theo đường trượt, cáp treo và đường mòn với dữ liệu đường trượt của máy chủ Places. Khi tắt, các chặng của chuyến trượt tuyết được vẽ thẳng',
   'admin.addons.noAddons': 'Không có tiện ích bổ sung nào',
   'admin.weather.title': 'Dữ liệu thời tiết',
   'admin.weather.badge': 'Kể từ ngày 24 tháng 3 năm 2026',
@@ -573,7 +811,7 @@ const admin: TranslationStrings = {
   'admin.weather.requestsDesc': 'Miễn phí, không cần khóa API',
   'admin.weather.locationHint':
     'Thời tiết dựa trên địa điểm đầu tiên có tọa độ mỗi ngày. Nếu không có địa điểm nào được chỉ định cho một ngày thì bất kỳ địa điểm nào trong danh sách địa điểm đều được sử dụng làm tham chiếu.',
-  'admin.tabs.mcpTokens': 'MCP Truy cập',
+  'admin.tabs.mcpTokens': 'MCP',
   'admin.mcpTokens.title': 'MCP Truy cập',
   'admin.mcpTokens.subtitle': 'Quản lý phiên OAuth và mã thông báo API trên tất cả người dùng',
   'admin.mcpTokens.sectionTitle': 'API Mã thông báo',
@@ -590,7 +828,7 @@ const admin: TranslationStrings = {
   'admin.mcpTokens.deleteError': 'Không xóa được mã thông báo',
   'admin.mcpTokens.loadError': 'Không thể tải mã thông báo',
   'admin.oauthSessions.sectionTitle': 'OAuth Phiên',
-  'admin.oauthSessions.clientName': 'Client',
+  'admin.oauthSessions.clientName': 'Ứng dụng khách',
   'admin.oauthSessions.owner': 'Người sở hữu',
   'admin.oauthSessions.scopes': 'Phạm vi',
   'admin.oauthSessions.created': 'Tạo',
@@ -606,7 +844,7 @@ const admin: TranslationStrings = {
   'admin.audit.empty': 'Chưa có mục kiểm toán nào.',
   'admin.audit.refresh': 'Làm mới',
   'admin.audit.loadMore': 'Tải thêm',
-  'admin.audit.showing': '{count} đã tải · tổng cộng {total}',
+  'admin.audit.showing': '{count} đã tải, tổng cộng {total}',
   'admin.audit.col.time': 'Thời gian',
   'admin.audit.col.user': 'người dùng',
   'admin.audit.col.action': 'Hoạt động',
@@ -624,6 +862,7 @@ const admin: TranslationStrings = {
   'admin.github.error': 'Không tải được bản phát hành',
   'admin.github.by': 'qua',
   'admin.github.support': 'Giúp tôi tiếp tục xây dựng TREK',
+  'admin.github.supportMonthly': 'Ủng hộ TREK mỗi tháng',
   'admin.update.available': 'Đã có bản cập nhật',
   'admin.update.text': 'TREK {version} có sẵn. Bạn đang chạy {current}.',
   'admin.update.button': 'Xem trên GitHub',
@@ -651,8 +890,9 @@ const admin: TranslationStrings = {
   'admin.addons.catalog.journey.name': 'Hành trình',
   'admin.addons.catalog.journey.description':
     'Theo dõi chuyến đi & nhật ký du lịch với nhận phòng, ảnh và câu chuyện hàng ngày',
-  'admin.addons.catalog.collections.name': 'Bộ sưu tập',
-  'admin.addons.catalog.collections.description': 'Gom địa điểm từ mọi chuyến đi vào danh sách có tên và dùng lại',
+  'admin.addons.catalog.collections.name': 'Địa điểm của tôi',
+  'admin.addons.catalog.collections.description':
+    'Mọi địa điểm từ các chuyến đi và danh sách của bạn trong một chế độ xem, kèm danh sách đặt tên để thu thập và dùng lại',
   'admin.passkey.title': 'Đăng nhập bằng mật mã',
   'admin.passkey.cardHint': 'Cho phép người dùng đăng nhập bằng mật mã (WebAuthn). Tắt theo mặc định.',
   'admin.passkey.login': 'Kích hoạt đăng nhập bằng mật mã',
@@ -673,11 +913,228 @@ const admin: TranslationStrings = {
   'admin.passkey.resetDone': 'Đã xóa {count} mật mã',
   'admin.group.users': 'Người dùng',
   'admin.group.config': 'Cấu hình',
-  'admin.group.integration': 'Tích hợp',
   'admin.group.maintenance': 'Bảo trì',
   'admin.invite.tripLabel': 'Thêm vào chuyến đi (tùy chọn)',
   'admin.invite.tripNone': 'Không có chuyến đi',
   'admin.invite.tripHint': 'Người dùng mới sẽ tự động được thêm vào chuyến đi này khi họ đăng ký qua liên kết.',
   'admin.invite.boundTo': 'thêm vào {trip}',
+  'admin.placesUsageTitle': 'Khóa được dùng cho việc gì',
+  'admin.mapsKeyHintShort': 'Thêm ảnh, đánh giá và giờ mở cửa. Mọi tra cứu khi đó sẽ đi qua Google.',
+  'admin.amapKeyHintShort':
+    'Cho tìm kiếm địa điểm tại Trung Quốc đại lục. Cần khóa dịch vụ web, không phải khóa JS API.',
+  'admin.collab.links.subtitle': 'Liên kết chia sẻ và dấu trang',
+  'admin.paddleRegions.title': 'Dữ liệu mặt nước cho chèo thuyền',
+  'admin.paddleRegions.hint':
+    'Đập tràn, âu thuyền và quy định chèo thuyền từ OpenStreetMap, được đọc theo từng vùng và đọc lại mỗi tháng.',
+  'admin.paddleRegions.search': 'Thêm vùng',
+  'admin.paddleRegions.searchPlaceholder': 'Tìm trên Geofabrik, ví dụ Oberpfalz',
+  'admin.paddleRegions.noHits': 'Không có vùng nào có tên này',
+  'admin.paddleRegions.added': 'Đã thêm',
+  'admin.paddleRegions.empty':
+    'Chưa có vùng nào. Khi đó, các chuyến chèo thuyền sẽ cho biết chưa có dữ liệu chướng ngại vật nào.',
+  'admin.paddleRegions.status.queued': 'Đang chờ',
+  'admin.paddleRegions.status.importing': 'Đang đọc',
+  'admin.paddleRegions.status.ready': 'Sẵn sàng',
+  'admin.paddleRegions.status.failed': 'Thất bại',
+  'admin.paddleRegions.phase.download': 'Đang tải xuống',
+  'admin.paddleRegions.phase.read': 'Đang đọc',
+  'admin.paddleRegions.objects': '{count} đối tượng',
+  'admin.paddleRegions.asOf': 'Tính đến {date}',
+  'admin.paddleRegions.keptData': 'Dữ liệu đã đọc trước đó vẫn được sử dụng.',
+  'admin.paddleRegions.refresh': 'Đọc lại',
+  'admin.paddleRegions.remove': 'Xóa vùng',
+  'admin.paddleRegions.removeMessage':
+    '{name} và dữ liệu chướng ngại vật của vùng này sẽ bị xóa. Khi đó, các chuyến chèo thuyền ở đó sẽ không có dữ liệu.',
+  'admin.paddleRegions.retry': 'Thử lại',
+  'admin.paddleRegions.offline': 'Chỉ có thể quản lý các vùng khi có kết nối.',
+  'admin.paddleRegions.catalogUnavailable': 'Hiện không kết nối được Geofabrik. Hãy thử lại sau.',
+  'admin.paddleRegions.attribution':
+    'Dữ liệu © những người đóng góp OpenStreetMap (ODbL), bản trích xuất theo vùng của Geofabrik. Được đọc lại vào ngày 3 hằng tháng.',
+  'admin.paddleRegions.toast.added': 'Đã thêm vùng. TREK đang đọc vùng này trong nền.',
+  'admin.paddleRegions.toast.removed': 'Đã xóa vùng',
+  'admin.paddleRegions.phase.build': 'Đang xây dựng mạng lưới mặt nước',
+  'admin.paddleRegions.network.km': '{km} km mặt nước',
+  'admin.paddleRegions.network.lakes': '{count} hồ',
+  'admin.paddleRegions.network.portages': '{count} chỗ khiêng thuyền đã lập bản đồ',
+  'admin.paddleRegions.network.inferred': '{count} lần khiêng thuyền giả định',
+  'admin.paddleRegions.network.locks': '{count} âu thuyền',
+  'admin.paddleRegions.network.gaps': '{count} khoảng trống được nối',
+  'admin.paddleRegions.network.missing': 'Không có mạng lưới mặt nước',
+  'admin.paddleRegions.network.missingHint': 'Đọc lại vùng để xây dựng mạng lưới mà tuyến chèo thuyền đi theo.',
+  'admin.paddleRegions.auto.title': 'Tự động tải vùng',
+  'admin.paddleRegions.auto.mode.auto': 'Tự động',
+  'admin.paddleRegions.auto.mode.ask': 'Theo yêu cầu',
+  'admin.paddleRegions.auto.mode.off': 'Tắt',
+  'admin.paddleRegions.auto.modeHint.auto':
+    'Khi ai đó lên kế hoạch chèo thuyền ở nơi chưa có dữ liệu nước, TREK tải ngay vùng nhỏ nhất phù hợp, trong giới hạn kích thước và chỉ vài vùng mỗi ngày. Vùng lớn hơn sẽ chờ ở đây dưới dạng yêu cầu. Chỉ tên vùng được gửi tới Geofabrik, không bao giờ là vị trí.',
+  'admin.paddleRegions.auto.modeHint.ask':
+    'Mỗi vùng mới chờ ở đây cho đến khi quản trị viên cho phép. Khi quản trị viên tự lên kế hoạch, vùng được tải ngay.',
+  'admin.paddleRegions.auto.modeHint.off':
+    'TREK không tự tải gì và không yêu cầu gì. Hãy thêm vùng ở đây theo cách thủ công.',
+  'admin.paddleRegions.auto.maxSize': 'Vùng lớn nhất được tải tự động',
+  'admin.paddleRegions.auto.maxSizeHint':
+    'Vùng lớn hơn chờ ở đây dưới dạng yêu cầu. Đọc một vùng mất vài phút và dùng bộ nhớ trong lúc đó.',
+  'admin.paddleRegions.requests.title': 'Được yêu cầu',
+  'admin.paddleRegions.requests.reason.ask': 'Theo yêu cầu',
+  'admin.paddleRegions.requests.reason.too_large': 'Quá lớn',
+  'admin.paddleRegions.requests.reason.limit': 'Giới hạn ngày',
+  'admin.paddleRegions.requests.declined': 'Đã từ chối',
+  'admin.paddleRegions.requests.by': 'bởi {user}',
+  'admin.paddleRegions.requests.approve': 'Tải',
+  'admin.paddleRegions.requests.decline': 'Từ chối',
+  'admin.paddleRegions.origin.auto': 'Tự động',
+  'admin.paddleRegions.origin.autoHint': 'TREK đã tự tải vùng này cho một chuyến chèo thuyền được lên kế hoạch ở đó.',
+  'admin.mfa.reset': 'Đặt lại 2FA',
+  'admin.mfa.resetHint':
+    'Tắt xác thực hai yếu tố của người dùng này, ví dụ khi mất điện thoại. Họ bị đăng xuất ở mọi nơi và có thể thiết lập lại sau khi đăng nhập bằng mật khẩu.',
+  'admin.mfa.resetConfirm': 'Tắt xác thực hai yếu tố của {name}?',
+  'admin.mfa.resetDone': 'Đã đặt lại xác thực hai yếu tố',
+  'admin.sso.unlink': 'Gỡ liên kết SSO',
+  'admin.sso.unlinkHint':
+    'Quên lần đăng nhập nào ở nhà cung cấp SSO thuộc về tài khoản này, ví dụ sau khi nhà cung cấp thay đổi ID người dùng. Lần đăng nhập SSO tiếp theo bằng địa chỉ email đã xác nhận sẽ liên kết lại tài khoản.',
+  'admin.sso.unlinkConfirm': 'Gỡ liên kết SSO của {name}?',
+  'admin.sso.unlinkDone': 'Đã gỡ liên kết SSO',
+  'admin.danger.title': 'Vùng nguy hiểm',
+  'admin.rotateJwt.title': 'Xoay vòng khóa bí mật JWT',
+  'admin.rotateJwt.hint': 'Tạo khóa bí mật ký JWT mới. Tất cả phiên đang hoạt động sẽ bị vô hiệu hóa ngay lập tức.',
+  'admin.rotateJwt.confirm': 'Xoay vòng và đăng xuất',
+  'admin.rotateJwt.warning': 'Cảnh báo: thao tác này sẽ vô hiệu hóa mọi phiên và đăng xuất cả bạn.',
+  'admin.rotateJwt.body':
+    'Khóa bí mật JWT mới sẽ được tạo ngay. Mọi người dùng đang đăng nhập, kể cả bạn, sẽ bị đăng xuất và phải đăng nhập lại.',
+  'admin.oidcDisplayNamePlaceholder': 'ví dụ: Google, Authentik, Keycloak',
+  'admin.oidcDiscoveryUrl': 'Discovery URL (tùy chọn)',
+  'admin.oidcDiscoveryUrlHint':
+    'Ghi đè discovery URL được tạo tự động. Cần cho các nhà cung cấp như Authentik, nơi endpoint không nằm ở {path}.',
+  'admin.smtp.skipTls': 'Bỏ qua kiểm tra chứng chỉ TLS',
+  'admin.smtp.skipTlsHint': 'Bật khi máy chủ thư cục bộ dùng chứng chỉ tự ký',
+  'admin.demoBaseline.title': 'Mốc gốc của bản demo',
+  'admin.demoBaseline.hint':
+    'Lưu trạng thái hiện tại làm điểm đặt lại hằng giờ. Mọi chuyến đi và cài đặt của quản trị viên sẽ được giữ lại.',
+  'admin.demoBaseline.button': 'Lưu mốc gốc',
+  'admin.demoBaseline.saved': 'Đã lưu mốc gốc! Các lần đặt lại sẽ khôi phục về trạng thái này.',
+  'admin.demoBaseline.failed': 'Không thể lưu mốc gốc',
+  'admin.invite.deleteTitle': 'Xóa liên kết mời',
+  'admin.invite.deleteConfirm': 'Xóa liên kết mời này? Ai chưa dùng sẽ không thể đăng ký bằng liên kết này nữa.',
+  'admin.packingTemplates.deleteTemplateTitle': 'Xóa mẫu',
+  'admin.packingTemplates.deleteTemplateConfirm': 'Xóa mẫu "{name}" cùng tất cả danh mục và mục trong đó?',
+  'admin.packingTemplates.deleteCategoryTitle': 'Xóa danh mục',
+  'admin.packingTemplates.deleteCategoryConfirm': 'Xóa danh mục "{name}" và tất cả mục trong đó?',
+  'admin.rotateJwt.button': 'Quay',
+  'admin.addons.ai.name': 'AI', // same-as-en
+  'admin.addons.ai.description':
+    'Một kết nối cho trợ lý và việc nhập đặt chỗ. MCP cho phép các ứng dụng AI khác dùng TREK.',
+  'admin.addons.ai.setup': 'Thiết lập AI',
+  'admin.addons.ai.tab.connection': 'Kết nối',
+  'admin.addons.ai.parsing.readsWith': 'Đọc đặt chỗ bằng',
+  'admin.addons.ai.parsing.own': 'Kết nối riêng',
+  'admin.addons.ai.parsing.ownHint': 'Được dùng thay cho kết nối dùng chung.',
+  'admin.addons.ai.parsing.useShared': 'Dùng kết nối dùng chung',
+  'admin.addons.ai.parsing.sharedTag': 'Dùng chung',
+  'admin.addons.ai.parsing.perUser': 'Mỗi người đọc bằng kết nối riêng trong phần cài đặt của mình.',
+  'admin.addons.ai.parsing.none':
+    'Chưa có kết nối. Thiết lập một kết nối cho mọi người, hoặc cho phân tích bằng AI một kết nối riêng.',
+  'admin.addons.ai.parsing.setupOwn': 'Dùng kết nối khác',
+  'admin.addons.ai.parsing.installed': 'Đã cài trên máy chủ',
+  'admin.addons.ai.parsing.refresh': 'Làm mới',
+  'admin.addons.ai.parsing.noModels': 'Chưa có mô hình nào. Tải một mô hình bên dưới.',
+  'admin.addons.ai.parsing.pullTitle': 'Tải mô hình được đề xuất',
+  'admin.addons.ai.parsing.pull': 'Tải',
+  'admin.addons.ai.parsing.pulling': 'Đang tải…',
+  'admin.addons.ai.parsing.use': 'Dùng',
+  'admin.addons.ai.parsing.selected': 'Đã chọn',
+  'admin.addons.ai.parsing.pulled': 'Đã tải mô hình',
+  'admin.addons.ai.parsing.pullFailed': 'Không thể tải mô hình',
+  'admin.addons.ai.parsing.unreachable': 'Không kết nối được máy chủ cục bộ',
+  'admin.addons.ai.parsing.apiKeyOptional': 'Thường không cần',
+  'admin.contribute.title': 'Chia sẻ chi tiết địa điểm',
+  'admin.contribute.status.active': 'Đang chia sẻ',
+  'admin.contribute.status.paused': 'Đã tạm dừng',
+  'admin.contribute.status.off': 'Tắt',
+  'admin.contribute.status.unavailable': 'Không khả dụng',
+  'admin.contribute.noteActive':
+    'Những gì người dùng của bạn nhập về địa điểm sẽ đến với mọi TREK sau khi được kiểm tra. Cảm ơn bạn đã giúp đỡ.',
+  'admin.contribute.noteOff':
+    'Hãy để những gì người dùng của bạn nhập về địa điểm giúp TREK Places API tốt hơn cho tất cả mọi người.',
+  'admin.contribute.ineligible.env_off': 'Đã tắt cho bản cài đặt này bởi TREK_PLACES_CONTRIBUTE.',
+  'admin.contribute.ineligible.not_production': 'Chỉ bản cài đặt chạy thật mới có thể chia sẻ chi tiết địa điểm.',
+  'admin.contribute.ineligible.demo': 'Bản cài đặt demo không chia sẻ chi tiết địa điểm.',
+  'admin.contribute.ineligible.index_off': 'Chia sẻ cần chỉ mục TREK làm nguồn địa điểm.',
+  'admin.contribute.ineligible.custom_places_url':
+    'Bản cài đặt này dùng Places API riêng, nên không có nơi nào để chia sẻ.',
+  'admin.contribute.ineligible.services_off': 'Các dịch vụ TREK đã bị tắt cho bản cài đặt này.',
+  'admin.contribute.ineligible.no_key': 'Bản cài đặt này chưa có khóa dịch vụ. Khóa được yêu cầu tự động.',
+  'admin.contribute.pause.key_invalid': 'Đã tạm dừng: dịch vụ không chấp nhận khóa của bản cài đặt này.',
+  'admin.contribute.pause.key_refused':
+    'Đã tạm dừng: dịch vụ đã từ chối khóa của bản cài đặt này. Khóa mới sẽ tiếp tục việc chia sẻ.',
+  'admin.contribute.pause.not_accepting':
+    'Đã tạm dừng: hiện dịch vụ không nhận đóng góp. Các giá trị đang chờ sẽ được gửi sau.',
+  'admin.contribute.field.website': 'Trang web',
+  'admin.contribute.field.phone': 'Điện thoại',
+  'admin.contribute.field.email': 'Email', // same-as-en
+  'admin.contribute.field.opening_hours': 'Giờ mở cửa',
+  'admin.contribute.field.description': 'Mô tả',
+  'admin.contribute.field.image': 'Ảnh',
+  'admin.contribute.figure.accepted': 'Đã chấp nhận',
+  'admin.contribute.figure.acceptedInfo': 'Các giá trị dịch vụ đã nhận trong 30 ngày qua.',
+  'admin.contribute.figure.queue': 'Đang chờ',
+  'admin.contribute.figure.queueFull': 'Hàng đợi đã đầy. Các giá trị mới sẽ chờ đến khi có chỗ trống.',
+  'admin.contribute.figure.last': 'Chấp nhận gần nhất',
+  'admin.contribute.never': 'chưa bao giờ',
+  'admin.contribute.log.title': 'Nhật ký truyền',
+  'admin.contribute.log.result': 'Kết quả',
+  'admin.contribute.log.field': 'Trường',
+  'admin.contribute.log.allResults': 'Tất cả kết quả',
+  'admin.contribute.log.allFields': 'Tất cả trường',
+  'admin.contribute.log.empty': 'Chưa gửi gì cả.',
+  'admin.contribute.log.failed': 'Không thể tải nhật ký.',
+  'admin.contribute.log.previous': 'Trang trước',
+  'admin.contribute.log.next': 'Trang sau',
+  'admin.contribute.result.accepted': 'Đã chấp nhận',
+  'admin.contribute.result.duplicate': 'Đã biết',
+  'admin.contribute.result.rejected': 'Bị từ chối',
+  'admin.contribute.result.withheld': 'Chưa gửi',
+  'admin.contribute.result.retracted': 'Đã rút lại',
+  'admin.contribute.withdraw': 'Rút lại mọi thứ đã gửi',
+  'admin.contribute.withdrawTitle': 'Rút lại tất cả?',
+  'admin.contribute.withdrawMessage':
+    'Mọi giá trị mà bản cài đặt này đã gửi sẽ bị xóa khỏi TREK Places API, và các giá trị đang chờ sẽ bị bỏ. Các địa điểm vẫn giữ chi tiết ở đây.',
+  'admin.contribute.withdrawn': 'Đã rút khỏi chỉ mục: {total}',
+  'admin.contribute.offTitle': 'Dừng chia sẻ?',
+  'admin.contribute.offMessage':
+    'Sẽ không gửi thêm gì nữa và các giá trị đang chờ sẽ bị bỏ. Những gì đã được chấp nhận vẫn ở trong chỉ mục trừ khi bạn rút lại.',
+  'admin.contribute.offConfirm': 'Dừng chia sẻ',
+  'admin.contribute.refused.terms_outdated': 'Điều khoản đã thay đổi trong lúc này. Vui lòng xem lại.',
+  'admin.contribute.refused.no_field': 'Hãy chọn ít nhất một trường để chia sẻ.',
+  'admin.contribute.prompt.title': 'Giúp mọi TREK hiểu địa điểm tốt hơn',
+  'admin.contribute.prompt.lead':
+    'Khi ai đó ở đây thêm trang web, số điện thoại, giờ mở cửa hoặc mô tả cho một địa điểm, TREK có thể chuyển tiếp thông tin đó. Sau khi kiểm tra, mọi bản cài đặt TREK sẽ hiển thị nó, và bản của bạn cũng nhận lại những gì người khác đã thêm.',
+  'admin.contribute.prompt.why':
+    'TREK Places API miễn phí và không cần khóa Google vì được xây dựng từ dữ liệu mở. Mỗi chi tiết bạn chia sẻ giúp nó tốt hơn cho hàng nghìn du khách. Cảm ơn bạn đã cùng tham gia.',
+  'admin.contribute.prompt.whatLabel': 'Những gì được chia sẻ',
+  'admin.contribute.prompt.imageNote':
+    'Ảnh được xem xét thủ công trước khi bất kỳ ai khác nhìn thấy. Bạn có thể đổi từng công tắc sau này.',
+  'admin.contribute.prompt.neverLabel': 'Không bao giờ chia sẻ',
+  'admin.contribute.never.notes': 'Ghi chú',
+  'admin.contribute.never.files': 'Tệp và tệp đính kèm',
+  'admin.contribute.never.trips': 'Chuyến đi, ngày và đặt chỗ',
+  'admin.contribute.never.people': 'Tên, email và tài khoản',
+  'admin.contribute.never.providers': 'Chi tiết do Google hoặc nhà cung cấp khác điền',
+  'admin.contribute.prompt.how':
+    'Chỉ những gì người dùng của bạn tự nhập, và chỉ cho các địa điểm mà chỉ mục biết. Không có người dùng, chuyến đi hay tài khoản nào đi kèm. Nhật ký cho thấy mọi lần truyền, và bạn có thể tắt từng trường hoặc rút lại tất cả bất cứ lúc nào.',
+  'admin.contribute.prompt.past': 'Các thông tin người dùng của bạn đã nhập từ TREK 5.1 cũng được chia sẻ, dần dần.',
+  'admin.contribute.prompt.openRegistration':
+    'Bản cài đặt này đang mở đăng ký, nên bất kỳ ai có tài khoản đều có thể nhập chi tiết. Mọi giá trị đều được kiểm tra trước khi xuất bản.',
+  'admin.contribute.prompt.footnote':
+    'Bạn quyết định việc này cho toàn bộ bản cài đặt. Người dùng của bạn không được hỏi.',
+  'admin.contribute.prompt.agree': 'Đồng ý và chia sẻ',
+  'admin.contribute.prompt.snooze': 'Để sau',
+  'admin.contribute.prompt.decline': 'Không, cảm ơn',
+  'admin.contribute.prompt.thanks': 'Cảm ơn bạn. Chi tiết địa điểm hiện đã được chia sẻ.',
+  'admin.servicesCard.title': 'Tìm kiếm địa điểm và chỉ đường',
+  'admin.servicesCard.hint':
+    'Các dịch vụ riêng của TREK, nhà cung cấp trả lời tìm kiếm và giao thông công cộng, và nhật ký tìm kiếm.',
+  'admin.atlasCompare.subtitle':
+    'Du khách trên phiên bản này thấy bảng xếp hạng Atlas và huy hiệu của nhau. Mỗi người dùng vẫn có thể tự ẩn mình.',
+  'admin.atlasCompare.title': 'Xếp hạng và hồ sơ',
 };
 export default admin;

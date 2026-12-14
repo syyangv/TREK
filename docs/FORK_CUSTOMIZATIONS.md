@@ -26,6 +26,75 @@ Compose validation, and Helm lint passed for the PR. Production deployment and
 private-instance acceptance remain deliberately unchecked until the PR is
 merged and released.
 
+## v5.3.0 sync preservation record
+
+Integrates upstream tag `v5.3.0` (`b97d3b490`) — the release that replaced the
+positional `db/migrations.ts` / `db/schema.ts` / `db/seeds.ts` runner with
+MikroORM 7 migrations, entities, repositories and a Postgres-capable engine.
+The fork's patch set was replayed on top; the three legacy modules stay deleted.
+
+### Database and migrations
+
+- The fork's three vertical slices are now MikroORM migrations appended after
+  upstream's last one, and they carry no legacy step:
+  `Migration20200101046690_todo_items_add_start_date`,
+  `Migration20200101046700_journey_entries_add_location_type`,
+  `Migration20200101046710_a_booking_links_the_day_stop_it_creates`.
+  The last one ports `backfillBookingPlaceStops` +
+  `synchronizeBookingPlaceAssignments`: it clears cross-trip links, normalizes
+  a link that disagrees with its stop, then reuses or appends the same-day stop
+  of every dated, non-hotel booking. Undated bookings and hotels are untouched.
+- `todo_items.start_date` and `journey_entries.location_type` are also carried
+  through the entity map, the generated Kysely types, the repositories and the
+  plugin output contract, so a plugin reads the same row the app does.
+- **Resolved policy change — the boot drift gate now warns, it does not refuse.**
+  Upstream v5 replaced the fork's `schema-drift.ts` (which exited when the live
+  schema lacked a table/column the migrations create) with `schema-gaps.ts`,
+  which names the missing tables/columns and continues. The fork adopts that:
+  a refusal cannot add a column, and on a diverged legacy install it would brick
+  the upgrade. The fork-only columns are in the entity map, so they are covered
+  by the same warning.
+- **Resolved policy change — a diverged fork history may skip a data
+  migration.** The fork's old `schema_version` counted its own list, so upstream
+  step numbers above ~204 name migrations the fork never ran; a handful read
+  tables that install then lacks (`roadtrip_vias` among them). On SQLite only,
+  and only while baselining a legacy install, such a migration is skipped,
+  recorded, and named in a warning; `schema-gaps.ts` lists the missing tables at
+  the end of the boot. Every other engine and every other failure still refuses
+  the boot. `tests/integration/legacy-upgrade-v209.test.ts` proves a disposable
+  v4.2.1 database (schema_version 209) boots and keeps its start date, place
+  type and booking stops (`tests/fixtures/legacy/legacy-v209.sql`).
+
+### Integrations
+
+- **Google Calendar** moved onto the v5 data layer: `GoogleCalendarRepository`
+  owns its raw statements (the module builds it over the request-scoped
+  `EntityManager`, like `MaintenanceModule`), and the service is fully async.
+  Non-blocking, fail-closed semantics are unchanged; reservation create/update/
+  delete still mirror to the configured calendar.
+- **Vacay / Obsidian** reads its vault path from `app-config`
+  (`OBSIDIAN_VAULT_PATH`, `OBSIDIAN_DAILY_NOTES_FOLDER`,
+  `OBSIDIAN_DAILY_NOTES_FORMAT`, `OBSIDIAN_VAULT_WRITE_ENABLED`) instead of the
+  retired `src/config` constants. The daily-note `假期` authority,
+  `请假计划.md` plan import, PTO/公共假期/病假 colours, the beside-year count
+  excluding 病假, `plan_full` (409 / MCP message), and the database-only
+  `getEntries` read are unchanged; reconciliation still runs only through
+  `POST /api/addons/vacay/entries/sync-obsidian/:year`.
+
+### UX and policy choices resolved in this sync
+
+| Area | Choice |
+| --- | --- |
+| PWA updates | Keep `registerType: 'prompt'`, the Workbox `UpdateBanner` and upstream's `NewVersionNotice` side by side, both above `OfflineBanner`. App-config version handling stores the marker but never reloads, unregisters a worker or clears a cache (upstream's `reconcileAppVersion` is deliberately not called). |
+| Places content | `mapsApi` forces `lang=en` at the client boundary (`MAPS_CONTENT_LANGUAGE`), so location names/details do not follow the UI language, while plugin search still receives the English locale. |
+| Packing default view | Every entry point starts in `personal` (upstream defaults to `common`); solo gating: only a *resolved* solo roster hides the view pills, per-item sharing, contributor badges and category sharing/assignee controls. An unresolved roster keeps the shared UI. |
+| Packing templates | The fork's scope tiers + 409 `TEMPLATE_EXISTS` + confirmed overwrite survive on upstream's name dialog: the header saves what the view shows, a category's menu saves that one list, and "replace" reuses the template's id inside one transaction. |
+| Mobile plan times | Rows and the up-next card show the complete start/end range. An explicit planned slot wins; without one, a reservation-linked stop borrows that booking's range (`getAssignmentTimeRange`, now also used by `findUpNext`). The row clock opens the shared `TimeSlotModal`; saves go through the assignment-time endpoint and refresh the day. |
+| Solo trip | `rosterState` (`loading` / `solo` / `collaborative`) is derived in the planner and published on the trip; an unresolved roster is loading, collaboration tab/traveler filters only appear for a resolved collaborative roster, and a saved `collab` tab is evicted to `plan` once solo resolves. |
+| i18n | Fifteen fork-only strings (update banner, time slot, memories scopes, template replacement, English-only Places hint, day-stop checkbox, todo start date, vacay PTO/sick/plan-full) ship with English fallbacks in every locale, held at `shared/scripts/i18n-untranslated-baseline.json`. `packing.viewPersonal` / `packing.cloneToMine` keep the fork's 个人清单 / 复制到个人清单 wording; parity stays strict. |
+| Design tokens / RTL | Fork surfaces enter upstream's new `theme:lint` and `lint:rtl` ratchets clean instead of raising them: the Vacay page is upstream's token-based composition (`ConfirmDialog`, `FusionRequestDialog`, `HelpAnchor`, legend marks) with only the fork's beside-the-year plan count and the per-note Obsidian legend entries re-added, and calendar fills, booking time slots and the PWA update banner use token utilities, logical sides and the layering steps. The three fixed Obsidian category colours (PTO / 公共假期 / 病假) are the only `theme-lint-disable` markers, since the note name is their identity; the entry is recorded in `theme-disable-baseline.json`. |
+| Workflows | The fork release pipeline is retained wholesale (syyangv/TREK guards, `thvysy44/trek-fork`, candidate digest, immutable release + promotion). Upstream's `test.yml` / `lint-prettier.yml` stay deleted in favour of `ci.yml`; upstream's native-app and registration-dialect workflows are kept, guarded to upstream's repository. |
+
 ## v4.2.1 Phase 1 sync preservation record
 
 Integrates upstream tag `v4.2.1` (`515398f8e`) on top of the existing

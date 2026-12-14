@@ -1,4 +1,4 @@
-// FE-PLANNER-BOOKIMP-001 to FE-PLANNER-BOOKIMP-014
+// FE-PLANNER-BOOKIMP-001 to FE-PLANNER-BOOKIMP-021
 import { render, screen, fireEvent, waitFor } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -8,6 +8,7 @@ import { useBackgroundTasksStore } from '../../store/backgroundTasksStore';
 import { resetAllStores } from '../../../tests/helpers/store';
 import { saveImportFiles } from '../../db/offlineDb';
 import BookingImportModal from './BookingImportModal';
+import MBookingImportSheet from '../../mobile/screens/trip/sheets/MBookingImportSheet';
 
 vi.mock('../../db/offlineDb', () => ({ saveImportFiles: vi.fn(async () => {}) }));
 
@@ -36,6 +37,32 @@ beforeEach(() => {
 });
 
 describe('BookingImportModal', () => {
+  it('uploads the selected mobile PDF once and keeps it for the booking review', async () => {
+    const onClose = vi.fn();
+    const pdf = new File(['%PDF-1.4'], 'booking.pdf', { type: 'application/pdf' });
+    const upload = vi.fn(() => HttpResponse.json({ jobId: 'mobile-pdf' }));
+    server.use(http.post('/api/trips/4/reservations/import/booking/async', upload));
+    render(<MBookingImportSheet {...defaultProps} kind="bookings" onClose={onClose} />);
+    expect(screen.getByRole('dialog', { name: 'Import from file' })).toBeInTheDocument();
+    await userEvent.upload(fileInput(), [pdf, eml()]);
+    await userEvent.click(screen.getByRole('button', { name: 'Remove: booking.eml' }));
+    const submit = screen.getByRole('button', { name: 'Import' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await userEvent.click(submit);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(upload).toHaveBeenCalledOnce();
+    expect(saveImportFiles).toHaveBeenCalledWith('mobile-pdf', [pdf]);
+    expect(useBackgroundTasksStore.getState().tasks.find(task => task.id === 'mobile-pdf'))
+      .toMatchObject({ kind: 'bookings', total: 1 });
+  });
+
+  it('opens the mobile dialog with an explanation if the server has no parser', async () => {
+    server.use(http.get('/api/health/features', () => HttpResponse.json({ bookingImport: false, aiParsing: false })));
+    render(<MBookingImportSheet {...defaultProps} />);
+    expect(await screen.findByText(/import is not available on this server/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument();
+  });
+
   it('FE-PLANNER-BOOKIMP-001: renders nothing while closed', () => {
     render(<BookingImportModal {...defaultProps} isOpen={false} />);
     expect(screen.queryByText('Import booking confirmations')).not.toBeInTheDocument();
@@ -184,8 +211,8 @@ describe('BookingImportModal', () => {
   it('FE-PLANNER-BOOKIMP-015: a backdrop press-and-release closes, a press inside does not', () => {
     const onClose = vi.fn();
     render(<BookingImportModal {...defaultProps} onClose={onClose} />);
-    const backdrop = document.querySelector('[style*="z-index: 99999"]') as HTMLElement;
-    const card = screen.getByText('Import booking confirmations').closest('div')!.parentElement!;
+    const card = screen.getByRole('dialog', { name: 'Import booking confirmations' });
+    const backdrop = card.parentElement!;
 
     // A drag that starts inside the dialog and ends on the backdrop must not close it.
     fireEvent.mouseDown(card);
@@ -195,5 +222,40 @@ describe('BookingImportModal', () => {
     fireEvent.mouseDown(backdrop);
     fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('BookingImportModal with a model that reads images', () => {
+  const jpg = () => new File(['jpeg'], 'ticket.jpg', { type: 'image/jpeg' });
+
+  it('FE-PLANNER-BOOKIMP-020: offers photos, and imports one with AI, when the model reads images', async () => {
+    let mode: string | null = null;
+    server.use(
+      http.get('/api/health/features', () => HttpResponse.json({ bookingImport: true, aiParsing: true })),
+      http.get('/api/llm/capabilities', () => HttpResponse.json({ images: true })),
+      http.post('/api/trips/4/reservations/import/booking/async', async ({ request }) => {
+        mode = (await readMultipart(request)).fields.mode ?? null;
+        return HttpResponse.json({ jobId: 'job-2' });
+      }),
+    );
+    render(<BookingImportModal {...defaultProps} kind="transports" />);
+
+    expect(await screen.findByText(/Photos \(JPG, PNG, WEBP\) are read by the AI model\./)).toBeInTheDocument();
+    expect(fileInput().accept).toContain('.jpg');
+    fireEvent.change(fileInput(), { target: { files: [jpg()] } });
+    expect(screen.getByText('ticket.jpg')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Import' }));
+    await waitFor(() => expect(useBackgroundTasksStore.getState().tasks.find(t => t.id === 'job-2')).toMatchObject({ kind: 'transports' }));
+    expect(mode).toBe('fallback-on-empty');
+  });
+
+  it('FE-PLANNER-BOOKIMP-021: refuses a photo while the model reads no images', async () => {
+    server.use(http.get('/api/llm/capabilities', () => HttpResponse.json({ images: false })));
+    render(<BookingImportModal {...defaultProps} />);
+    await waitFor(() => expect(fileInput().accept).not.toContain('.jpg'));
+    fireEvent.change(fileInput(), { target: { files: [jpg()] } });
+    expect(screen.getByText('Unsupported file format. Use EML, PDF, PKPass, HTML, or TXT.')).toBeInTheDocument();
+    expect(screen.queryByText(/Photos \(JPG/)).not.toBeInTheDocument();
   });
 });

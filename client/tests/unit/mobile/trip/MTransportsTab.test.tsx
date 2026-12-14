@@ -1,18 +1,33 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MTransportsTab from '../../../../src/mobile/screens/trip/tabs/MTransportsTab'
 import type { MTripShellApi, TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { openFile } from '../../../../src/utils/fileDownload'
+import { formatMoney } from '../../../../src/utils/formatters'
 import type { Day, Reservation, TripFile } from '../../../../src/types'
+import { usePluginStore } from '../../../../src/store/pluginStore'
 import { buildSettings } from '../../../helpers/factories'
 import { buildPlanner, buildShell } from '../../../helpers/mobileTrip'
 import { fireEvent, render, screen, waitFor, within } from '../../../helpers/render'
+import { seedStore } from '../../../helpers/store'
 
-// FE-MOB-TRTAB-001 to FE-MOB-TRTAB-022
+// FE-MOB-TRTAB-001 to FE-MOB-TRTAB-028
+
+// A card shows a price the way formatMoney writes it; getByText collapses the
+// no-break space Intl puts between amount and symbol, so the expectation does too.
+const money = (amount: number, currency: string) => formatMoney(amount, currency, 'en').replace(/\s/g, ' ')
 
 vi.mock('../../../../src/utils/fileDownload', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../../src/utils/fileDownload')>()),
-  openFile: vi.fn(),
+  openFile: vi.fn(() => Promise.resolve()),
 }))
+
+vi.mock('../../../../src/components/Plugins/PluginFrame', () => ({
+  default: ({ pluginId, tripId, reservationId, surface }: { pluginId: string; tripId: string | null; reservationId?: string | null; surface?: string }) => (
+    <div data-testid="plugin-frame" data-plugin={pluginId} data-trip={String(tripId)} data-reservation={String(reservationId)} data-surface={surface} />
+  ),
+}))
+
+const FLIGHT_TRACKER = { id: 'flight-tracker', name: 'Flight Tracker', type: 'widget', icon: null, slot: 'reservation-detail' } as const
 
 const DAYS = [
   { id: 1, trip_id: 7, day_number: 1, date: '2026-05-01', title: null },
@@ -98,9 +113,20 @@ function cardOf(title: string): HTMLElement {
   return el
 }
 
+function chooseCardAction(title: string, label: string) {
+  fireEvent.click(within(cardOf(title)).getByRole('button', { name: 'mobileNav.more' }))
+  fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: label }))
+}
+
 describe('MTransportsTab', () => {
   beforeEach(() => {
     vi.mocked(openFile).mockClear()
+    seedStore(usePluginStore, { plugins: [] })
+    // The day before the trip, so no booking here counts as past (#3156).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 3, 30, 12, 0) })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('FE-MOB-TRTAB-001: groups the transport reservations and leaves bookings out', () => {
@@ -181,11 +207,11 @@ describe('MTransportsTab', () => {
     expect(within(card).getByText('reservations.needsReview')).toBeInTheDocument()
   })
 
-  it('FE-MOB-TRTAB-011: appends the currency to the price cell', () => {
+  it('FE-MOB-TRTAB-011: formats the price cell as money in its own currency', () => {
     renderTab()
     const card = cardOf('Airport shuttle')
     expect(within(card).getByText('reservations.price')).toBeInTheDocument()
-    expect(within(card).getByText('25 CHF')).toBeInTheDocument()
+    expect(within(card).getByText(money(25, 'CHF'))).toBeInTheDocument()
   })
 
   it('FE-MOB-TRTAB-012: uses the airport meta cells when no endpoints are stored', () => {
@@ -220,25 +246,34 @@ describe('MTransportsTab', () => {
     expect(shell.openSheet).toHaveBeenCalledWith('transport', { reservationId: 101 })
   })
 
-  it('FE-MOB-TRTAB-016: toggles the reservation status from the dot', async () => {
+  it('FE-MOB-TRTAB-016: toggles the reservation status from the overflow menu', async () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('HND to ITM')).getByRole('button', { name: 'reservations.pending' }))
+    chooseCardAction('HND to ITM', 'reservations.bookingStatus: reservations.pending')
     await waitFor(() => expect(p.tripActions.toggleReservationStatus).toHaveBeenCalledWith(7, 101))
+  })
+
+  it('FE-MOB-TRTAB-029: the header has one menu and a decorative category icon', () => {
+    renderTab(planner())
+    const header = within(cardOf('HND to ITM'))
+    expect(header.getByRole('button', { name: 'mobileNav.more' })).toBeVisible()
+    expect(header.queryByRole('button', { name: 'reservations.pending' })).not.toBeInTheDocument()
+    expect(cardOf('HND to ITM').querySelector('.lucide-plane')).toBeInTheDocument()
+    expect(header.getByText('reservations.type.flight')).toHaveClass('sr-only')
   })
 
   it('FE-MOB-TRTAB-017: toasts when the status toggle fails', async () => {
     const p = planner()
     vi.mocked(p.tripActions.toggleReservationStatus).mockRejectedValueOnce(new Error('offline'))
     renderTab(p)
-    fireEvent.click(within(cardOf('HND to ITM')).getByRole('button', { name: 'reservations.pending' }))
+    chooseCardAction('HND to ITM', 'reservations.bookingStatus: reservations.pending')
     await waitFor(() => expect(p.toast.error).toHaveBeenCalledWith('reservations.toast.updateError'))
   })
 
   it('FE-MOB-TRTAB-018: opens the transport editor with the row and its day', () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('Shinkansen Nozomi')).getByRole('button', { name: 'common.edit' }))
+    chooseCardAction('Shinkansen Nozomi', 'common.edit')
     expect(p.setEditingTransport).toHaveBeenCalledWith(expect.objectContaining({ id: 102 }))
     expect(p.setTransportModalDayId).toHaveBeenCalledWith(1)
     expect(p.setShowTransportModal).toHaveBeenCalledWith(true)
@@ -247,7 +282,7 @@ describe('MTransportsTab', () => {
   it('FE-MOB-TRTAB-019: deletes after confirming and toasts on failure', async () => {
     const p = planner({ handleDeleteReservation: vi.fn(() => Promise.reject(new Error('boom'))) as unknown as TripPlanner['handleDeleteReservation'] })
     renderTab(p)
-    fireEvent.click(within(cardOf('HND to ITM')).getByRole('button', { name: 'common.delete' }))
+    chooseCardAction('HND to ITM', 'common.delete')
     const dialog = screen.getByRole('dialog', { name: 'reservations.confirm.deleteTitle' })
     expect(within(dialog).getByText('reservations.confirm.deleteBody:HND to ITM')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByText('common.delete'))
@@ -273,6 +308,7 @@ describe('MTransportsTab', () => {
   it('FE-MOB-TRTAB-022: filters by assigned traveler and shows the avatars on the card', () => {
     renderTab()
     expect(within(cardOf('HND to ITM')).getByText('reservations.travelers.label')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'reservations.travelers.label' }))
     const ada = screen.getByTitle('Ada')
     fireEvent.click(ada)
     expect(screen.getByText('HND to ITM')).toBeInTheDocument()
@@ -290,7 +326,7 @@ describe('MTransportsTab', () => {
   it('FE-MOB-TRTAB-024: cancelling the confirm keeps the transport', () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('HND to ITM')).getByRole('button', { name: 'common.delete' }))
+    chooseCardAction('HND to ITM', 'common.delete')
     fireEvent.click(within(screen.getByRole('dialog')).getByText('common.cancel'))
     expect(p.handleDeleteReservation).not.toHaveBeenCalled()
     expect(screen.getByText('HND to ITM')).toBeInTheDocument()
@@ -299,7 +335,7 @@ describe('MTransportsTab', () => {
   it('FE-MOB-TRTAB-025: opens the editor without a day for an unassigned transport', () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('Airport shuttle')).getByRole('button', { name: 'common.edit' }))
+    chooseCardAction('Airport shuttle', 'common.edit')
     expect(p.setTransportModalDayId).toHaveBeenCalledWith(null)
   })
 
@@ -316,10 +352,51 @@ describe('MTransportsTab', () => {
     }))
     const card = cardOf('Heli transfer')
     expect(within(card).getByText('reservations.type.helicopter')).toBeInTheDocument()
-    // seat without a class and a price without a currency stay bare
+    // a seat without a class stays bare; a price without a currency is in the trip's (EUR)
     expect(within(card).getByText('3B')).toBeInTheDocument()
-    expect(within(card).getByText('99')).toBeInTheDocument()
+    expect(within(card).getByText(money(99, 'EUR'))).toBeInTheDocument()
     // nobody is assigned, so the traveler filter row stays away
     expect(screen.queryByTitle('Ada')).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-TRTAB-027: mounts a reservation-detail plugin on every card, scoped to that reservation (#2440)', () => {
+    seedStore(usePluginStore, {
+      plugins: [
+        FLIGHT_TRACKER,
+        { id: 'dash-widget', name: 'Dash', type: 'widget', icon: null, slot: 'hero' },
+        { id: 'seat-map', name: 'Seat Map', type: 'widget', icon: null, slot: 'place-detail' },
+      ],
+    })
+    const { shell } = renderTab()
+    const frame = within(cardOf('HND to ITM')).getByTestId('plugin-frame')
+    expect(frame).toHaveAttribute('data-plugin', 'flight-tracker')
+    expect(frame).toHaveAttribute('data-trip', '7')
+    expect(frame).toHaveAttribute('data-reservation', '101')
+    expect(frame).toHaveAttribute('data-surface', 'detail-slot')
+    // the slot sits outside the card's body button: a tap in it opens no sheet
+    fireEvent.click(frame)
+    expect(shell.openSheet).not.toHaveBeenCalled()
+    expect(within(cardOf('Metro to hotel')).getByTestId('plugin-frame')).toHaveAttribute('data-reservation', '104')
+    // one frame per transport card, and only for the reservation-detail slot
+    expect(screen.getAllByTestId('plugin-frame')).toHaveLength(5)
+    expect(document.querySelector('[data-plugin="dash-widget"]')).toBeNull()
+    expect(document.querySelector('[data-plugin="seat-map"]')).toBeNull()
+  })
+
+  it('FE-MOB-TRTAB-028: compact mode drops the plugin frames with the rest of the body', () => {
+    seedStore(usePluginStore, { plugins: [FLIGHT_TRACKER] })
+    renderTab(planner(), buildShell({ transportsCompact: true }))
+    expect(screen.getByText('HND to ITM')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-frame')).not.toBeInTheDocument()
+  })
+
+  it('finds flight numbers but excludes protected booking codes from search', () => {
+    renderTab(planner({ settings: buildSettings({ time_format: '24h', blur_booking_codes: true }) }))
+    const search = screen.getByRole('searchbox', { name: 'reservations.searchPlaceholder' })
+    fireEvent.change(search, { target: { value: 'abc123' } })
+    expect(screen.getByRole('status')).toHaveTextContent('reservations.noMatches')
+    fireEvent.change(search, { target: { value: 'nh203' } })
+    expect(screen.getByText('HND to ITM')).toBeInTheDocument()
+    expect(screen.queryByText('Airport shuttle')).not.toBeInTheDocument()
   })
 })

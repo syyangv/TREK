@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'No list',
   'todo.namePlaceholder': 'Task name',
   'todo.descriptionPlaceholder': 'Description (optional)',
+  'todo.editDescription': 'Click to edit, links open directly',
   'todo.unassigned': 'Unassigned',
   'todo.noCategory': 'No list',
   'todo.hasDescription': 'Has description',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Task',
   'todo.detail.description': 'Description',
   'todo.detail.category': 'List',
-  'todo.detail.startDate': 'Start date',
   'todo.detail.dueDate': 'Due date',
   'todo.detail.assignedTo': 'Assigned to',
   'todo.detail.delete': 'Delete',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Priority',
   'todo.detail.noPriority': 'None',
   'todo.detail.create': 'Create task',
+  'todo.progressCount': '{done} of {total} done',
+  'todo.allDone': 'All done!',
+  'todo.filter.myShort': 'Mine',
+  'todo.detail.startDate': 'Start date',
 };
 export default todo;

@@ -2,80 +2,67 @@
  * Budget Planner integration tests.
  * Covers BUDGET-001 to BUDGET-010.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
-import request from 'supertest';
-import type { Application } from 'express';
+import { buildApp } from '../../src/bootstrap';
+import { AppSettings } from '../../src/db/entities/AppSettings.entity';
+import { BudgetItems } from '../../src/db/entities/BudgetItems.entity';
+import { Reservations } from '../../src/db/entities/Reservations.entity';
+import { authCookie } from '../helpers/auth';
+import { makeBudgetItem } from '../helpers/factories/budget';
+import { makeReservation } from '../helpers/factories/reservations';
+import { deleteRows, findRow, insertRow } from '../helpers/factories/rows';
+import { setAppSetting } from '../helpers/factories/settings';
+import { addTripMember, makeTrip } from '../helpers/factories/trips';
+import { makeUser } from '../helpers/factories/users';
+import { resetDatabase } from '../helpers/reset-database';
+import { resetRateLimits } from '../helpers/test-db';
+import { MikroORM } from '@mikro-orm/core';
 import type { INestApplication } from '@nestjs/common';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: (placeId: number) => {
-      const place: any = db.prepare(`SELECT p.*, c.name as category_name, c.color as category_color, c.icon as category_icon FROM places p LEFT JOIN categories c ON p.category_id = c.id WHERE p.id = ?`).get(placeId);
-      if (!place) return null;
-      const tags = db.prepare(`SELECT t.* FROM tags t JOIN place_tags pt ON t.id = pt.tag_id WHERE pt.place_id = ?`).all(placeId);
-      return { ...place, category: place.category_id ? { id: place.category_id, name: place.category_name, color: place.category_color, icon: place.category_icon } : null, tags };
-    },
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
-});
-
-vi.mock('../../src/db/database', () => dbMock);
-vi.mock('../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-  SESSION_DURATION: '24h',
-  SESSION_DURATION_MS: 86400000,
-  SESSION_DURATION_SECONDS: 86400,
-  DEFAULT_LANGUAGE: 'en',
-}));
-vi.mock('../../src/websocket', () => ({ broadcast: vi.fn(), broadcastToUser: vi.fn() }));
-
-import { buildApp } from '../../src/bootstrap';
-import { createTables } from '../../src/db/schema';
-import { runMigrations } from '../../src/db/migrations';
-import { resetTestDb, resetRateLimits } from '../helpers/test-db';
-import { createUser, createTrip, createBudgetItem, addTripMember, createReservation } from '../helpers/factories';
-import { authCookie } from '../helpers/auth';
+import type { Application } from 'express';
+import request from 'supertest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 
 let nestApp: INestApplication;
 let app: Application;
+let orm: MikroORM;
 
 beforeAll(async () => {
-  createTables(testDb);
-  runMigrations(testDb);
   nestApp = await buildApp();
   app = nestApp.getHttpAdapter().getInstance();
+  orm = nestApp.get(MikroORM);
 });
 
-beforeEach(() => {
-  resetTestDb(testDb);
-  resetRateLimits(nestApp);
+/** A hotel expense linked to the booking. */
+function seedBookedExpense(tripId: number, reservationId: number, totalPrice: number): Promise<number> {
+  return insertRow(orm, BudgetItems, {
+    trip: tripId,
+    name: 'Hotel Cost',
+    category: 'Accommodation',
+    total_price: totalPrice,
+    reservation: reservationId,
+  });
+}
+
+beforeEach(async () => {
+  await resetDatabase(orm);
+  await resetRateLimits(nestApp);
   // GET /budget/settlement reaches ExchangeRatesService.getRates unconditionally
   // (budget.service.ts settlement()), and that is a real fetch to
   // api.frankfurter.dev with a 10 s abort. Without this stub the suite talks to
   // the internet: slow, offline-dependent, and it makes the run take minutes
   // longer on a machine that cannot reach it. Fail closed — every assertion here
   // is single-currency, so rates never enter the arithmetic.
-  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      throw new Error('offline');
+    }),
+  );
 });
 
 afterAll(async () => {
   vi.unstubAllGlobals();
   await nestApp.close();
-  testDb.close();
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -84,8 +71,8 @@ afterAll(async () => {
 
 describe('Create budget item', () => {
   it('BUDGET-001 — POST creates budget item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
 
     const res = await request(app)
       .post(`/api/trips/${trip.id}/budget`)
@@ -97,8 +84,8 @@ describe('Create budget item', () => {
   });
 
   it('BUDGET-001 — POST without name returns 400', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
 
     const res = await request(app)
       .post(`/api/trips/${trip.id}/budget`)
@@ -108,9 +95,9 @@ describe('Create budget item', () => {
   });
 
   it('BUDGET-010 — non-member cannot create budget item', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
+    const { user: owner } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
 
     const res = await request(app)
       .post(`/api/trips/${trip.id}/budget`)
@@ -126,28 +113,24 @@ describe('Create budget item', () => {
 
 describe('List budget items', () => {
   it('BUDGET-002 — GET /api/trips/:tripId/budget returns all items', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    createBudgetItem(testDb, trip.id, { name: 'Flight', total_price: 300 });
-    createBudgetItem(testDb, trip.id, { name: 'Hotel', total_price: 500 });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await makeBudgetItem(orm, trip.id, { name: 'Flight', total_price: 300 });
+    await makeBudgetItem(orm, trip.id, { name: 'Hotel', total_price: 500 });
 
-    const res = await request(app)
-      .get(`/api/trips/${trip.id}/budget`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/trips/${trip.id}/budget`).set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
     expect(res.body.items).toHaveLength(2);
   });
 
   it('BUDGET-002 — member can list budget items', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
-    createBudgetItem(testDb, trip.id, { name: 'Rental', total_price: 200 });
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
+    await makeBudgetItem(orm, trip.id, { name: 'Rental', total_price: 200 });
 
-    const res = await request(app)
-      .get(`/api/trips/${trip.id}/budget`)
-      .set('Cookie', authCookie(member.id));
+    const res = await request(app).get(`/api/trips/${trip.id}/budget`).set('Cookie', authCookie(member.id));
     expect(res.status).toBe(200);
     expect(res.body.items).toHaveLength(1);
   });
@@ -159,9 +142,9 @@ describe('List budget items', () => {
 
 describe('Update budget item', () => {
   it('BUDGET-003 — PUT updates budget item fields', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id, { name: 'Old Name', total_price: 100 });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id, { name: 'Old Name', total_price: 100 });
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/${item.id}`)
@@ -173,8 +156,8 @@ describe('Update budget item', () => {
   });
 
   it('BUDGET-003 — PUT non-existent item returns 404', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/99999`)
@@ -190,39 +173,30 @@ describe('Update budget item', () => {
 
 describe('Delete budget item', () => {
   it('BUDGET-004 — DELETE removes item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
-    const del = await request(app)
-      .delete(`/api/trips/${trip.id}/budget/${item.id}`)
-      .set('Cookie', authCookie(user.id));
+    const del = await request(app).delete(`/api/trips/${trip.id}/budget/${item.id}`).set('Cookie', authCookie(user.id));
     expect(del.status).toBe(200);
     expect(del.body.success).toBe(true);
 
-    const list = await request(app)
-      .get(`/api/trips/${trip.id}/budget`)
-      .set('Cookie', authCookie(user.id));
+    const list = await request(app).get(`/api/trips/${trip.id}/budget`).set('Cookie', authCookie(user.id));
     expect(list.body.items).toHaveLength(0);
   });
 
   it('BUDGET-004b — DELETE budget item does NOT delete its linked reservation', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const reservation = createReservation(testDb, trip.id, { title: 'Hotel Booking', type: 'hotel' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const reservation = await makeReservation(orm, trip.id, { title: 'Hotel Booking', type: 'hotel' });
 
-    const result = testDb.prepare(
-      'INSERT INTO budget_items (trip_id, name, category, total_price, reservation_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(trip.id, 'Hotel Cost', 'Accommodation', 250, reservation.id);
-    const itemId = result.lastInsertRowid as number;
+    const itemId = await seedBookedExpense(trip.id, reservation.id, 250);
 
-    const del = await request(app)
-      .delete(`/api/trips/${trip.id}/budget/${itemId}`)
-      .set('Cookie', authCookie(user.id));
+    const del = await request(app).delete(`/api/trips/${trip.id}/budget/${itemId}`).set('Cookie', authCookie(user.id));
     expect(del.status).toBe(200);
 
-    const reservationAfter = testDb.prepare('SELECT id FROM reservations WHERE id = ?').get(reservation.id);
-    expect(reservationAfter).toBeDefined();
+    const reservationAfter = await findRow(orm, Reservations, { id: reservation.id });
+    expect(reservationAfter).not.toBeNull();
   });
 });
 
@@ -232,11 +206,11 @@ describe('Delete budget item', () => {
 
 describe('Budget item members', () => {
   it('BUDGET-005 — PUT /members assigns members to budget item', async () => {
-    const { user } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, member.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, member.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/${item.id}/members`)
@@ -246,9 +220,7 @@ describe('Budget item members', () => {
     expect(res.body.members).toBeDefined();
 
     // After assigning members, list items should include them (covers loadBudgetItems member loop)
-    const listRes = await request(app)
-      .get(`/api/trips/${trip.id}/budget`)
-      .set('Cookie', authCookie(user.id));
+    const listRes = await request(app).get(`/api/trips/${trip.id}/budget`).set('Cookie', authCookie(user.id));
     expect(listRes.status).toBe(200);
     const foundItem = (listRes.body.items as any[]).find((i: any) => i.id === item.id);
     expect(foundItem).toBeDefined();
@@ -256,9 +228,9 @@ describe('Budget item members', () => {
   });
 
   it('BUDGET-005b — PUT /members with empty user_ids clears members', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     // First assign a member
     await request(app)
@@ -276,9 +248,9 @@ describe('Budget item members', () => {
   });
 
   it('BUDGET-005 — PUT /members with non-array user_ids returns 400', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/${item.id}/members`)
@@ -288,9 +260,9 @@ describe('Budget item members', () => {
   });
 
   it('BUDGET-006 — PUT /members/:userId/paid toggles paid status', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     // Assign user as member first
     await request(app)
@@ -323,9 +295,9 @@ describe('Budget item members', () => {
 
 describe('Budget summary and settlement', () => {
   it('BUDGET-007 — GET /summary/per-person returns per-person breakdown', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createBudgetItem(testDb, trip.id, { name: 'Dinner', total_price: 60 });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makeBudgetItem(orm, trip.id, { name: 'Dinner', total_price: 60 });
 
     await request(app)
       .put(`/api/trips/${trip.id}/budget/${item.id}/members`)
@@ -348,11 +320,11 @@ describe('Budget summary and settlement', () => {
   });
 
   it('BUDGET-008 — GET /settlement returns settlement transactions', async () => {
-    const { user } = createUser(testDb);
-    const { user: user2 } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, user2.id);
-    const item = createBudgetItem(testDb, trip.id, { name: 'Dinner', total_price: 60 });
+    const { user } = await makeUser(orm);
+    const { user: user2 } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, user2.id);
+    const item = await makeBudgetItem(orm, trip.id, { name: 'Dinner', total_price: 60 });
 
     await request(app)
       .put(`/api/trips/${trip.id}/budget/${item.id}/members`)
@@ -365,9 +337,7 @@ describe('Budget summary and settlement', () => {
       .set('Cookie', authCookie(user.id))
       .send({ payers: [{ user_id: user.id, amount: 60 }] });
 
-    const res = await request(app)
-      .get(`/api/trips/${trip.id}/budget/settlement`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/trips/${trip.id}/budget/settlement`).set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.balances)).toBe(true);
     expect(Array.isArray(res.body.flows)).toBe(true);
@@ -384,16 +354,17 @@ describe('Budget summary and settlement', () => {
   });
 
   it('BUDGET-009 — settlement with no payers returns empty transactions', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    createBudgetItem(testDb, trip.id, { name: 'Train', total_price: 40 });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await makeBudgetItem(orm, trip.id, { name: 'Train', total_price: 40 });
 
-    const res = await request(app)
-      .get(`/api/trips/${trip.id}/budget/settlement`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/trips/${trip.id}/budget/settlement`).set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
     expect(res.body.balances).toEqual([]);
     expect(res.body.flows).toEqual([]);
+    // Additive since the VND/AUD report: what the amounts are in, and what was left out.
+    expect(res.body.currency).toBe('EUR');
+    expect(res.body.unconverted).toEqual({ item_ids: [], settlement_ids: [], currencies: [] });
   });
 });
 
@@ -403,10 +374,10 @@ describe('Budget summary and settlement', () => {
 
 describe('Reorder budget items', () => {
   it('BUDGET-011 — non-member gets 404 on PUT /reorder/items', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user: owner } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/items`)
@@ -416,16 +387,16 @@ describe('Reorder budget items', () => {
   });
 
   it('BUDGET-012 — member without permission gets 403 on PUT /reorder/items', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
-    const item = createBudgetItem(testDb, trip.id);
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
+    const item = await makeBudgetItem(orm, trip.id);
 
     // Restrict budget_edit to trip_owner only
-    testDb.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('perm_budget_edit', 'trip_owner')").run();
+    await setAppSetting(orm, 'perm_budget_edit', 'trip_owner');
     const { invalidatePermissionsCache } = await import('../../src/nest/permissions/permissions-cache');
-    invalidatePermissionsCache();
+    await invalidatePermissionsCache();
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/items`)
@@ -434,15 +405,15 @@ describe('Reorder budget items', () => {
     expect(res.status).toBe(403);
 
     // Restore default
-    testDb.prepare("DELETE FROM app_settings WHERE key = 'perm_budget_edit'").run();
-    invalidatePermissionsCache();
+    await deleteRows(orm, AppSettings, { key: 'perm_budget_edit' });
+    await invalidatePermissionsCache();
   });
 
   it('BUDGET-013 — owner can reorder budget items — returns 200', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item1 = createBudgetItem(testDb, trip.id, { name: 'First' });
-    const item2 = createBudgetItem(testDb, trip.id, { name: 'Second' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item1 = await makeBudgetItem(orm, trip.id, { name: 'First' });
+    const item2 = await makeBudgetItem(orm, trip.id, { name: 'Second' });
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/items`)
@@ -459,9 +430,9 @@ describe('Reorder budget items', () => {
 
 describe('Reorder budget categories', () => {
   it('BUDGET-014 — non-member gets 404 on PUT /reorder/categories', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
+    const { user: owner } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/categories`)
@@ -471,10 +442,10 @@ describe('Reorder budget categories', () => {
   });
 
   it('BUDGET-015 — owner can reorder categories — returns 200', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    createBudgetItem(testDb, trip.id, { name: 'Flight', category: 'Transport' });
-    createBudgetItem(testDb, trip.id, { name: 'Hotel', category: 'Accommodation' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await makeBudgetItem(orm, trip.id, { name: 'Flight', category: 'Transport' });
+    await makeBudgetItem(orm, trip.id, { name: 'Hotel', category: 'Accommodation' });
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/categories`)
@@ -491,15 +462,12 @@ describe('Reorder budget categories', () => {
 
 describe('Reservation price sync on budget item update', () => {
   it('BUDGET-016 — updating total_price syncs to linked reservation metadata', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const reservation = createReservation(testDb, trip.id, { title: 'Hotel Booking', type: 'hotel' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const reservation = await makeReservation(orm, trip.id, { title: 'Hotel Booking', type: 'hotel' });
 
     // Create a budget item linked to the reservation
-    const result = testDb.prepare(
-      'INSERT INTO budget_items (trip_id, name, category, total_price, reservation_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(trip.id, 'Hotel Cost', 'Accommodation', 200, reservation.id);
-    const itemId = result.lastInsertRowid as number;
+    const itemId = await seedBookedExpense(trip.id, reservation.id, 200);
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/${itemId}`)
@@ -509,8 +477,8 @@ describe('Reservation price sync on budget item update', () => {
     expect(res.body.item.total_price).toBe(350);
 
     // Verify reservation metadata was synced
-    const updatedReservation = testDb.prepare('SELECT metadata FROM reservations WHERE id = ?').get(reservation.id) as { metadata: string | null } | undefined;
-    expect(updatedReservation).toBeDefined();
+    const updatedReservation = await findRow(orm, Reservations, { id: reservation.id });
+    expect(updatedReservation).not.toBeNull();
     const meta = JSON.parse(updatedReservation!.metadata || '{}');
     expect(meta.price).toBe('350');
   });
@@ -522,14 +490,14 @@ describe('Reservation price sync on budget item update', () => {
 
 describe('Budget edit permission enforcement', () => {
   it('BUDGET-017 — member cannot create item when budget_edit is restricted to trip_owner', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
 
     const { invalidatePermissionsCache } = await import('../../src/nest/permissions/permissions-cache');
-    testDb.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('perm_budget_edit', 'trip_owner')").run();
-    invalidatePermissionsCache();
+    await setAppSetting(orm, 'perm_budget_edit', 'trip_owner');
+    await invalidatePermissionsCache();
 
     const res = await request(app)
       .post(`/api/trips/${trip.id}/budget`)
@@ -537,20 +505,20 @@ describe('Budget edit permission enforcement', () => {
       .send({ name: 'Sneaky Expense', total_price: 100 });
     expect(res.status).toBe(403);
 
-    testDb.prepare("DELETE FROM app_settings WHERE key = 'perm_budget_edit'").run();
-    invalidatePermissionsCache();
+    await deleteRows(orm, AppSettings, { key: 'perm_budget_edit' });
+    await invalidatePermissionsCache();
   });
 
   it('BUDGET-018 — member cannot reorder categories when budget_edit is restricted to trip_owner', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
-    createBudgetItem(testDb, trip.id, { name: 'Item', category: 'Transport' });
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
+    await makeBudgetItem(orm, trip.id, { name: 'Item', category: 'Transport' });
 
     const { invalidatePermissionsCache } = await import('../../src/nest/permissions/permissions-cache');
-    testDb.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('perm_budget_edit', 'trip_owner')").run();
-    invalidatePermissionsCache();
+    await setAppSetting(orm, 'perm_budget_edit', 'trip_owner');
+    await invalidatePermissionsCache();
 
     const res = await request(app)
       .put(`/api/trips/${trip.id}/budget/reorder/categories`)
@@ -558,7 +526,7 @@ describe('Budget edit permission enforcement', () => {
       .send({ orderedCategories: ['Transport'] });
     expect(res.status).toBe(403);
 
-    testDb.prepare("DELETE FROM app_settings WHERE key = 'perm_budget_edit'").run();
-    invalidatePermissionsCache();
+    await deleteRows(orm, AppSettings, { key: 'perm_budget_edit' });
+    await invalidatePermissionsCache();
   });
 });

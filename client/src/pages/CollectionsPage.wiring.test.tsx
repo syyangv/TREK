@@ -3,8 +3,7 @@
 // renders, which affordances a role gets, and that every child callback is wired
 // to the hook. The page follows the Page pattern, so useCollections is mocked and
 // each child is stubbed with a prop-driven button.
-import React from 'react'
-import { render, screen, fireEvent } from '../../tests/helpers/render'
+import { render, screen, fireEvent, cleanup } from '../../tests/helpers/render'
 import CollectionsPage from './CollectionsPage'
 
 vi.mock('../components/Layout/Navbar', () => ({ default: () => <nav data-testid="navbar" /> }))
@@ -59,8 +58,10 @@ vi.mock('../components/Collections/CollectionFilterBar', () => ({
 }))
 
 vi.mock('../components/Collections/CollectionMapPanel', () => ({
-  default: (p: { overlay: boolean; places: { id: number }[]; onSelect: (id: number) => void; onDeselect: () => void; onToggleView: () => void; onSearch: (v: string) => void; onLabelFilter?: (ids: number[]) => void; onManageLabels?: () => void }) => (
+  default: (p: { overlay: boolean; places: { id: number }[]; onSelect: (id: number) => void; onDeselect: () => void; onToggleView: () => void; onSearch: (v: string) => void; onLabelFilter?: (ids: number[]) => void; onManageLabels?: () => void; mapLocked?: boolean; onToggleMapLocked?: () => void }) => (
     <div data-testid={p.overlay ? 'map-overlay' : 'map-plain'}>
+      <span data-testid="map-locked">{String(p.mapLocked)}</span>
+      {p.onToggleMapLocked && <button type="button" onClick={p.onToggleMapLocked}>map-lock</button>}
       <span data-testid="map-count">{p.places.length}</span>
       <span data-testid="map-has-labels">{String(p.onLabelFilter != null)}</span>
       {p.onManageLabels && <button type="button" onClick={p.onManageLabels}>map-labels</button>}
@@ -101,7 +102,7 @@ vi.mock('../components/Collections/AddPlaceToCollectionModal', () => ({
 vi.mock('../components/Collections/CollectionPlaceDetail', () => ({
   default: (p: {
     place: { id: number }
-    anchorRect: { left: number; width: number } | null
+    blocked?: boolean
     onClose: () => void
     onSetStatus: (s: string) => void
     onSave: (patch: Record<string, unknown>) => void
@@ -111,7 +112,7 @@ vi.mock('../components/Collections/CollectionPlaceDetail', () => ({
     onRate: (r: number) => void
   }) => (
     <div data-testid="detail">
-      <span data-testid="detail-anchored">{p.anchorRect ? 'docked' : 'sheet'}</span>
+      <span data-testid="detail-blocked">{p.blocked ? 'held' : 'free'}</span>
       <button type="button" onClick={p.onClose}>detail-close</button>
       <button type="button" onClick={() => p.onSetStatus('visited')}>detail-status</button>
       <button type="button" onClick={() => p.onSave({ notes: 'hi' })}>detail-save</button>
@@ -158,14 +159,14 @@ vi.mock('../components/Collections/BulkAssignLabelModal', () => ({
     ) : null,
 }))
 
-vi.mock('../components/shared/Modal', () => ({
-  default: (p: { isOpen: boolean; title: string; onClose: () => void; children: React.ReactNode; footer: React.ReactNode }) =>
+vi.mock('../components/shared/ConfirmDialog', () => ({
+  default: (p: { isOpen: boolean; title?: string; message?: string; confirmLabel?: string; cancelLabel?: string; onConfirm: () => void; onClose: () => void }) =>
     p.isOpen ? (
       <div data-testid="confirm-modal">
         <span>{p.title}</span>
-        <button type="button" onClick={p.onClose}>modal-dismiss</button>
-        {p.children}
-        {p.footer}
+        <p>{p.message}</p>
+        <button type="button" onClick={p.onClose}>{p.cancelLabel}</button>
+        <button type="button" onClick={p.onConfirm}>{p.confirmLabel}</button>
       </div>
     ) : null,
 }))
@@ -192,9 +193,14 @@ function makeHook(overrides: Hook = {}): Hook {
     heroHeight: 240,
     listColRef: () => {},
     listColRect: { left: 10, width: 400 },
+    mapColRef: () => {},
+    mapColRect: { left: 500, width: 900 },
+    mapLocked: false,
+    toggleMapLocked: vi.fn(),
     categories: [],
     collections: [list],
     ownedLists: [list, { id: 4, name: 'Other', is_owner: true }],
+    writableLists: [list, { id: 4, name: 'Other', is_owner: true }],
     sharedLists: [],
     activeCollection: list,
     isAllSaved: false,
@@ -211,7 +217,9 @@ function makeHook(overrides: Hook = {}): Hook {
     hasMappable: true,
     members: [],
     incomingInvites: [],
-    counts: { all: 1, idea: 0, want: 1, visited: 0 },
+    orderedInvites: [],
+    routeInvite: null,
+    counts: { all: 1, idea: 0, want: 1, visited: 0, revisit: 0 },
     view: 'list',
     statusFilter: 'all',
     categoryFilter: 'all',
@@ -290,9 +298,25 @@ function makeHook(overrides: Hook = {}): Hook {
   }
 }
 
+/** The place view's props as the hook builds them, from the fixture's own handlers. */
+function withPlaceDetailProps(hook: Hook): Hook {
+  const call = (key: string, ...args: unknown[]) => (hook[key] as (...a: unknown[]) => unknown)(...args)
+  const id = () => (hook.selectedPlace as { id: number } | null)?.id
+  hook.placeDetailProps = {
+    onClose: hook.handleCloseDetail,
+    onSetStatus: hook.handleDetailStatus,
+    onSave: (patch: unknown) => call('updatePlace', id(), patch),
+    onUploadImage: (file: unknown) => call('uploadPlaceImage', id(), file),
+    onCopyToTrip: hook.openCopyForSelectedPlace,
+    onRemove: hook.handleDetailRemove,
+    onRate: (rating: unknown) => call('handleRatePlace', id(), rating),
+  }
+  return hook
+}
+
 /** Render the page for a hook fixture and hand the fixture back for assertions. */
 function renderPage(overrides: Hook = {}): Hook {
-  const hook = makeHook(overrides)
+  const hook = withPlaceDetailProps(makeHook(overrides))
   mockUseCollections.mockReturnValue(hook)
   render(<CollectionsPage />)
   return hook
@@ -479,6 +503,15 @@ describe('CollectionsPage — select mode', () => {
     expect(screen.getByRole('button', { name: /collections.copyToTrip/ })).toBeInTheDocument()
   })
 
+  it('FE-PAGE-COLLPAGE-021b: an editor keeps the edit actions but cannot move places out of the list', () => {
+    renderPage({ ...selecting, canEdit: true, canDelete: false })
+    expect(screen.queryByRole('button', { name: /collections.moveToList/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /common.delete/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /collections.labels.assign/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /collections.duplicateToList/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /collections.copyToTrip/ })).toBeInTheDocument()
+  })
+
   it('FE-PAGE-COLLPAGE-022: bulk buttons are disabled while nothing is selected', () => {
     renderPage({ selectMode: true, selectedIds: [] })
     expect(screen.getByRole('button', { name: /collections.moveToList/ })).toBeDisabled()
@@ -544,11 +577,18 @@ describe('CollectionsPage — child wiring', () => {
     expect(hook.setView).toHaveBeenCalledWith('map')
   })
 
-  it('FE-PAGE-COLLPAGE-028: from the map view a marker click drops back into the split', () => {
+  it('FE-PAGE-COLLPAGE-028: on the full map a marker click shows the place and the map stays', () => {
     const hook = renderPage({ view: 'map' })
     fireEvent.click(screen.getByText('map-select'))
     expect(hook.setSelectedPlaceId).toHaveBeenCalledWith(10)
-    expect(hook.setView).toHaveBeenCalledWith('list')
+    expect(hook.setView).not.toHaveBeenCalled()
+  })
+
+  it('FE-PAGE-COLLPAGE-028b: the map carries the trip map\'s padlock, remembered by the page', () => {
+    const hook = renderPage({ mapLocked: true })
+    expect(screen.getByTestId('map-locked')).toHaveTextContent('true')
+    fireEvent.click(screen.getByText('map-lock'))
+    expect(hook.toggleMapLocked).toHaveBeenCalledTimes(1)
   })
 
   it('FE-PAGE-COLLPAGE-029: the map view toggle returns to the list without clearing the selection', () => {
@@ -594,9 +634,9 @@ describe('CollectionsPage — child wiring', () => {
 describe('CollectionsPage — detail sheet and modals', () => {
   const withPlace = { selectedPlace: { id: 10, name: 'Bar' }, selectedPlaceId: 10 }
 
-  it('FE-PAGE-COLLPAGE-032: the detail sheet docks over the list column on the split', () => {
+  it('FE-PAGE-COLLPAGE-032: the detail dialog is wired to the selected place', () => {
     const hook = renderPage(withPlace)
-    expect(screen.getByTestId('detail-anchored')).toHaveTextContent('docked')
+    expect(screen.getByTestId('detail-blocked')).toHaveTextContent('free')
 
     fireEvent.click(screen.getByText('detail-close'))
     expect(hook.handleCloseDetail).toHaveBeenCalled()
@@ -620,14 +660,17 @@ describe('CollectionsPage — detail sheet and modals', () => {
     expect(hook.handleRatePlace).toHaveBeenCalledWith(10, 4)
   })
 
-  it('FE-PAGE-COLLPAGE-033: without a split the detail is a full-width sheet', () => {
+  it('FE-PAGE-COLLPAGE-033: the detail is one dialog wherever it opens, also without a split or on the map alone', () => {
     renderPage({ ...withPlace, isWide: false })
-    expect(screen.getByTestId('detail-anchored')).toHaveTextContent('sheet')
+    expect(screen.getByTestId('detail')).toBeInTheDocument()
+    cleanup()
+    renderPage({ ...withPlace, view: 'map' })
+    expect(screen.getByTestId('detail-blocked')).toHaveTextContent('free')
   })
 
-  it('FE-PAGE-COLLPAGE-034: the full-map view hides the detail sheet', () => {
-    renderPage({ ...withPlace, view: 'map', isWide: false })
-    expect(screen.queryByTestId('detail')).toBeNull()
+  it('FE-PAGE-COLLPAGE-034: while the copy dialog is open over it the detail holds still', () => {
+    renderPage({ ...withPlace, copyIds: [10] })
+    expect(screen.getByTestId('detail-blocked')).toHaveTextContent('held')
   })
 
   it('FE-PAGE-COLLPAGE-035: the add-place modal is bound to the active list', () => {
@@ -742,12 +785,11 @@ describe('CollectionsPage — detail sheet and modals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
     expect(hook.handleDeleteList).toHaveBeenCalled()
 
+    // ConfirmDialog sends Cancel, the backdrop and Escape through the one onClose,
+    // so this also covers dismissing the question: the pending id is cleared.
     fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
     expect(hook.setConfirmDeleteList).toHaveBeenCalledWith(null)
-
-    // Dismissing the modal itself (backdrop / escape) clears the pending id too.
-    fireEvent.click(screen.getByText('modal-dismiss'))
-    expect(hook.setConfirmDeleteList).toHaveBeenCalledTimes(2)
+    expect(hook.setConfirmDeleteList).toHaveBeenCalledTimes(1)
   })
 
   it('FE-PAGE-COLLPAGE-047: no confirmation is rendered without a pending delete', () => {

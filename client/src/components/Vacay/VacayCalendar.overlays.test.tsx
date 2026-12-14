@@ -1,7 +1,6 @@
 // FE-COMP-VCYCAL-001 to FE-COMP-VCYCAL-010
 // Covers what the mocked month card in VacayCalendar.test.tsx cannot reach: the
 // trip overlay, the per-day maps handed down to the cards, and the hover tooltip.
-import React from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { render, screen, fireEvent, waitFor, within } from '../../../tests/helpers/render'
@@ -171,7 +170,7 @@ describe('VacayCalendar overlays', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Company Holiday' }))
     fireEvent.click(screen.getByText('company-5'))
 
-    await waitFor(() => expect(toggleCompanyHoliday).toHaveBeenCalledWith('2026-12-24'))
+    await waitFor(() => expect(toggleCompanyHoliday.mock.calls[0]?.[0]).toBe('2026-12-24'))
   })
 
   it('FE-COMP-VCYCAL-007b: company mode left over from an enabled plan stops logging', async () => {

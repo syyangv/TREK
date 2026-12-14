@@ -1,49 +1,47 @@
-// FE-COMP-PLACEFORM-001 to FE-COMP-PLACEFORM-036, FE-PLANNER-PLACEFORM-016 to FE-PLANNER-PLACEFORM-067, plus FE-PLANNER-PLACEFORM-068 to -072
-import { render, screen, waitFor, fireEvent, within } from '../../../tests/helpers/render';
+// FE-COMP-PLACEFORM-001 to FE-COMP-PLACEFORM-036, FE-PLANNER-PLACEFORM-016 to FE-PLANNER-PLACEFORM-067, plus FE-PLANNER-PLACEFORM-068 to -124
+import { render, screen, waitFor, fireEvent, within, act } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../../tests/helpers/msw/server';
+import { collectionsApi } from '../../api/collections';
 import { useAuthStore } from '../../store/authStore';
 import { useTripStore } from '../../store/tripStore';
 import { useAddonStore } from '../../store/addonStore';
 import { usePermissionsStore } from '../../store/permissionsStore';
+import { usePluginStore } from '../../store/pluginStore';
 import { resetAllStores, seedStore } from '../../../tests/helpers/store';
 import { buildUser, buildTrip, buildPlace, buildCategory, buildAssignment } from '../../../tests/helpers/factories';
+import { placeFormProps, seedPlaceFormStores } from '../../../tests/helpers/placeFormSetup';
 import PlaceFormModal from './PlaceFormModal';
 
-// Mock CustomTimePicker so we get a simple text input instead of the portal-heavy UI
-vi.mock('../shared/CustomTimePicker', () => ({
-  default: ({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) => (
-    <input
-      data-testid="time-picker"
-      type="text"
-      value={value}
-      onChange={e => onChange(e.target.value)}
-      placeholder={placeholder ?? '00:00'}
-    />
-  ),
+// CustomTimePicker as a plain text input, see TimePickerStub.
+vi.mock('../shared/CustomTimePicker', async () => ({
+  default: (await import('../../../tests/helpers/placeForm')).TimePickerStub,
 }));
 
-const defaultProps = {
-  isOpen: true,
-  onClose: vi.fn(),
-  onSave: vi.fn(),
-  place: null,
-  prefillCoords: null,
-  tripId: 1,
-  categories: [],
-  onCategoryCreated: vi.fn(),
-  assignmentId: null,
-  dayAssignments: [],
-};
+const defaultProps = placeFormProps;
 
 beforeEach(() => {
   resetAllStores();
-  seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: false });
-  seedStore(useTripStore, { trip: buildTrip({ id: 1 }) });
+  seedPlaceFormStores();
 });
 
 describe('PlaceFormModal', () => {
+  it('FE-COMP-PLACEFORM-2472: an empty search offers adding the place by hand and takes the query as the name', async () => {
+    const user = userEvent.setup();
+    server.use(http.post('/api/maps/search', () => HttpResponse.json({ places: [], source: 'osm' })));
+    render(<PlaceFormModal {...defaultProps} />);
+    const search = screen.getByPlaceholderText(/Search places/i);
+    await user.type(search, 'Tiny Garage Cafe');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText('Nothing found for “Tiny Garage Cafe”')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add by hand' }));
+    expect(screen.queryByText('Nothing found for “Tiny Garage Cafe”')).not.toBeInTheDocument();
+    // The search field keeps the query and the name field now holds it too.
+    expect(screen.getAllByDisplayValue('Tiny Garage Cafe')).toHaveLength(2);
+    expect(screen.getByLabelText('Phone')).toBeInTheDocument();
+  });
+
   it('FE-COMP-PLACEFORM-001: renders modal when isOpen is true', () => {
     render(<PlaceFormModal {...defaultProps} />);
     expect(document.body).toBeInTheDocument();
@@ -68,7 +66,7 @@ describe('PlaceFormModal', () => {
 
   it('FE-COMP-PLACEFORM-005: shows Description field', () => {
     render(<PlaceFormModal {...defaultProps} />);
-    expect(screen.getByPlaceholderText(/Short description/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Description')).toBeInTheDocument();
   });
 
   it('FE-COMP-PLACEFORM-006: shows Address field', () => {
@@ -135,8 +133,8 @@ describe('PlaceFormModal', () => {
   it('FE-COMP-PLACEFORM-015: categories appear in category selector', () => {
     const cats = [buildCategory({ name: 'Museum' }), buildCategory({ name: 'Park' })];
     render(<PlaceFormModal {...defaultProps} categories={cats} />);
-    // Category label is present
-    expect(screen.getByText('Category')).toBeInTheDocument();
+    // The category is a pill on the head band, named by what it picks.
+    expect(screen.getByRole('button', { name: /^Category:/ })).toBeInTheDocument();
   });
 
   // ── Form initialization ──────────────────────────────────────────────────────
@@ -153,6 +151,37 @@ describe('PlaceFormModal', () => {
     expect(screen.getByDisplayValue('Paris')).toBeInTheDocument();
   });
 
+  it('FE-PLANNER-PLACEFORM-092: a plugin POI prefill asks the details column about its plugin id and saves it as the osm id', async () => {
+    const asked: unknown[] = [];
+    server.use(
+      http.post('/api/maps/enrichment', async ({ request }) => {
+        asked.push(await request.json());
+        return HttpResponse.json({ photos: [], description: null, facts: [], rating: null, hours: null });
+      }),
+    );
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PlaceFormModal
+        {...defaultProps}
+        onSave={onSave}
+        prefillCoords={{
+          lat: 47.1, lng: 11.2, name: 'Trailhead', address: 'Hut 1',
+          website: 'https://trails.example/th-092', osm_id: 'plugin:trail-finder:th-092',
+        }}
+      />,
+    );
+    expect(screen.getByDisplayValue('Trailhead')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('https://trails.example/th-092')).toBeInTheDocument();
+    // The server picks the provider by this id and never takes a `plugin:` one for Google's.
+    await waitFor(() => expect(asked).toEqual([expect.objectContaining({ placeId: 'plugin:trail-finder:th-092' })]));
+
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: 'Trailhead', osm_id: 'plugin:trail-finder:th-092' }));
+    expect(onSave).not.toHaveBeenCalledWith(expect.objectContaining({ google_place_id: expect.anything() }));
+  });
+
   it('FE-PLANNER-PLACEFORM-017: form resets when isOpen changes from place to null', () => {
     const place = buildPlace({ name: 'Old Place' });
     const { rerender } = render(<PlaceFormModal {...defaultProps} place={place} isOpen={true} />);
@@ -160,6 +189,88 @@ describe('PlaceFormModal', () => {
 
     rerender(<PlaceFormModal {...defaultProps} place={null} isOpen={false} />);
     expect(screen.queryByDisplayValue('Old Place')).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-088: closing the dialog clears the search field', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<PlaceFormModal {...defaultProps} isOpen />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Eiffel Tower');
+
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} />);
+    rerender(<PlaceFormModal {...defaultProps} isOpen />);
+
+    expect(screen.getByPlaceholderText('Search places...')).toHaveValue('');
+  });
+
+  it('FE-PLANNER-PLACEFORM-089: closing the dialog drops the result list and its Google line', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true });
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' }),
+      ),
+    );
+    const { rerender } = render(<PlaceFormModal {...defaultProps} isOpen />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Search Google instead/ })).toBeInTheDocument();
+
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} />);
+    rerender(<PlaceFormModal {...defaultProps} isOpen />);
+
+    expect(screen.getByPlaceholderText('Search places...')).toHaveValue('');
+    expect(screen.queryByText('Weigh station')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Search Google instead/ })).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-090: suggestions still on their way when the dialog closes never open over the next one', async () => {
+    const user = userEvent.setup();
+    const gate: { started: boolean; release?: () => void } = { started: false };
+    server.use(
+      http.post('/api/maps/autocomplete', async () => {
+        gate.started = true;
+        await new Promise<void>(res => { gate.release = res; });
+        return HttpResponse.json({ suggestions: [{ placeId: 'late-1', mainText: 'Late Suggestion', secondaryText: 'Nowhere' }], source: 'trek-places' });
+      }),
+    );
+    const { rerender } = render(<PlaceFormModal {...defaultProps} isOpen />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Late');
+    await waitFor(() => expect(gate.started).toBe(true));
+
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} />);
+    gate.release?.();
+    await act(async () => { await new Promise(res => setTimeout(res, 100)); });
+    rerender(<PlaceFormModal {...defaultProps} isOpen />);
+
+    expect(screen.queryByText('Late Suggestion')).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-091: a search that answers after the dialog closed leaves the next opening empty', async () => {
+    const user = userEvent.setup();
+    const gate: { started: boolean; release?: () => void } = { started: false };
+    server.use(
+      http.post('/api/maps/search', async () => {
+        gate.started = true;
+        await new Promise<void>(res => { gate.release = res; });
+        return HttpResponse.json({ places: [{ name: 'Late Result', address: 'Nowhere', lat: '1', lng: '2' }] });
+      }),
+    );
+    const { rerender } = render(<PlaceFormModal {...defaultProps} isOpen />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Late');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    await waitFor(() => expect(gate.started).toBe(true));
+
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} />);
+    gate.release?.();
+    await act(async () => { await new Promise(res => setTimeout(res, 100)); });
+    rerender(<PlaceFormModal {...defaultProps} isOpen />);
+
+    expect(screen.queryByText('Late Result')).toBeNull();
+    // The button is back to its icon rather than the "..." of a search in flight.
+    expect(within(screen.getByPlaceholderText('Search places...').closest('.flex') as HTMLElement).getByRole('button')).not.toHaveTextContent('...');
   });
 
   // ── Maps search ──────────────────────────────────────────────────────────────
@@ -184,6 +295,160 @@ describe('PlaceFormModal', () => {
     await user.click(searchBtn);
 
     expect(await screen.findByText('Eiffel Tower')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018c: a pin lists the places around it, nearest first with their distance, and one pick fills the form', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true });
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/maps/nearby', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({
+          places: [{ name: 'Café am Tor', address: 'Pariser Platz 1', lat: 52.5163, lng: 13.378, distance_m: 40 }],
+          source: 'trek-places',
+        });
+      }),
+    );
+
+    render(<PlaceFormModal {...defaultProps} prefillCoords={{ lat: 52.5163, lng: 13.3777 }} />);
+    await user.click(screen.getByRole('button', { name: 'Places near this pin' }));
+
+    expect(bodies).toEqual([{ lat: 52.5163, lng: 13.3777 }]);
+    expect(await screen.findByText('Café am Tor')).toBeInTheDocument();
+    expect(screen.getByText('40 m')).toBeInTheDocument();
+    // No typed query, so nothing to send to Google instead.
+    expect(screen.queryByText('Not the right place? Search Google instead')).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('Café am Tor'));
+    expect(screen.getByDisplayValue('Pariser Platz 1')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018d: without a pin there is nothing to look around', () => {
+    render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.queryByRole('button', { name: 'Places near this pin' })).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018b: a list the index answered offers Google instead, and the link sends the same query there alone', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true });
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/maps/search', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        return body.provider === 'google'
+          ? HttpResponse.json({ places: [{ name: 'Tokyo Station', address: 'Chiyoda', lat: '35.68', lng: '139.77' }], source: 'google' })
+          : HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' });
+      }),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    const searchRow = searchInput.closest('.flex') as HTMLElement;
+    await user.click(within(searchRow).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+
+    // The quiet line under the list, only because the instance has a key and
+    // this list did not come from Google.
+    const retry = screen.getByRole('button', { name: /Search Google instead/ });
+    await user.click(retry);
+    expect(await screen.findByText('Tokyo Station')).toBeInTheDocument();
+    expect(bodies[0]).not.toHaveProperty('provider');
+    expect(bodies[1]).toMatchObject({ query: 'Tokyo Station', provider: 'google' });
+    // A list Google produced has nowhere further to go.
+    expect(screen.queryByRole('button', { name: /Search Google instead/ })).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018c: without a Google key the list offers nothing', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' }),
+      ),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Search Google instead/ })).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018d: a key alone is not enough: with Amap or OpenStreetMap picked the list offers nothing', async () => {
+    // The server only honours the request while Google holds the keyed slot;
+    // under another provider the link would re-run the same search and stay.
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true, placesProvider: 'openstreetmap' });
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' }),
+      ),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Search Google instead/ })).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-018e: the link sends the query the list came from, not what the field holds by then', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true });
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/maps/autocomplete', () => HttpResponse.json({ suggestions: [], source: 'trek-places' })),
+      http.post('/api/maps/search', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        return body.provider === 'google'
+          ? HttpResponse.json({ places: [{ name: 'Tokyo Station', address: 'Chiyoda', lat: '35.68', lng: '139.77' }], source: 'google' })
+          : HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' });
+      }),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+
+    // The list stays while the field is retyped; the line still means this list.
+    await user.clear(searchInput);
+    await user.type(searchInput, 'Kyoto');
+    await user.click(screen.getByRole('button', { name: /Search Google instead/ }));
+    expect(await screen.findByText('Tokyo Station')).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ query: 'Tokyo Station', provider: 'google' });
+  });
+
+  it('FE-PLANNER-PLACEFORM-018f: the link still works after the field was cleared', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, hasMapsKey: true });
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/maps/search', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        return body.provider === 'google'
+          ? HttpResponse.json({ places: [{ name: 'Tokyo Station', address: 'Chiyoda', lat: '35.68', lng: '139.77' }], source: 'google' })
+          : HttpResponse.json({ places: [{ name: 'Weigh station', address: 'Ritzville', lat: '47.1', lng: '-118.4' }], source: 'trek-places+openstreetmap' });
+      }),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    const searchInput = screen.getByPlaceholderText('Search places...');
+    await user.type(searchInput, 'Tokyo Station');
+    await user.click(within(searchInput.closest('.flex') as HTMLElement).getByRole('button'));
+    expect(await screen.findByText('Weigh station')).toBeInTheDocument();
+
+    // An empty field used to make the click a silent no-op.
+    await user.clear(searchInput);
+    await user.click(screen.getByRole('button', { name: /Search Google instead/ }));
+    expect(await screen.findByText('Tokyo Station')).toBeInTheDocument();
+    expect(bodies[1]).toMatchObject({ query: 'Tokyo Station', provider: 'google' });
   });
 
   it('FE-PLANNER-PLACEFORM-019: pressing Enter in search input triggers search', async () => {
@@ -299,6 +564,43 @@ describe('PlaceFormModal', () => {
     delete window.__addToast;
   });
 
+  it('FE-PLANNER-PLACEFORM-021e: an OpenStreetMap suggestion keeps its own coordinates instead of searching for its label', async () => {
+    // The layer's second line is the name written on the building, not an
+    // address. Joining the two and searching for it asks a question nobody
+    // typed, and whatever came back first was taken as the place the user had
+    // already picked. The row carries coordinates, so the fallback uses those.
+    const user = userEvent.setup();
+    let searched = 0;
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({
+          suggestions: [{
+            placeId: 'node:9712313',
+            mainText: 'Tokio Hauptbahnhof',
+            secondaryText: '東京駅丸の内駅舎',
+            source: 'openstreetmap',
+            lat: 35.6811816,
+            lng: 139.76598265,
+          }],
+          source: 'trek-places',
+        }),
+      ),
+      http.get('/api/maps/details/:placeId', () => HttpResponse.json({ place: null, disabled: true })),
+      http.post('/api/maps/search', () => {
+        searched += 1;
+        return HttpResponse.json({ places: [{ name: 'Etwas ganz anderes', lat: '1', lng: '1' }], source: 'trek-places' });
+      }),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Tokio');
+    await user.click(await screen.findByText('Tokio Hauptbahnhof'));
+
+    expect(await screen.findByDisplayValue('35.6811816')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('139.76598265')).toBeInTheDocument();
+    expect(searched).toBe(0);
+  });
+
   it('FE-PLANNER-PLACEFORM-021c: suggestion click falls back when details is disabled (place: null)', async () => {
     const user = userEvent.setup();
     server.use(
@@ -349,10 +651,110 @@ describe('PlaceFormModal', () => {
     delete window.__addToast;
   });
 
-  it('FE-PLANNER-PLACEFORM-022: hasMapsKey=false shows OSM active message', () => {
-    // hasMapsKey is false by default in beforeEach
+  it('FE-PLANNER-PLACEFORM-022: no standing notice about which index is in use', () => {
+    // It used to say "Using OpenStreetMap" above the box whenever no Google key
+    // was set, which was a sentence about configuration in the middle of a form
+    // about a place. Each result names its own source now, which is the question
+    // people actually had.
     render(<PlaceFormModal {...defaultProps} />);
-    expect(screen.getByText(/OpenStreetMap/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Using OpenStreetMap/i)).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-022b: a suggestion says which index answered', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({
+          suggestions: [{ placeId: 'gers:abc', mainText: 'Eiffel Tower', secondaryText: 'Paris, France' }],
+          source: 'trek-places',
+        }),
+      ),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Eiffel');
+
+    expect(await screen.findByText('TREK')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-022d: the typed-ahead list marks the OpenStreetMap rows as such', async () => {
+    // The keystroke path asks both indexes at once, so the name the response
+    // carries for the whole list ('trek-places') is true of the call and wrong
+    // for half the rows. Marking every suggestion TREK is how a list that did
+    // contain OpenStreetMap places read as if it never had.
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({
+          suggestions: [
+            { placeId: 'gers:abc', mainText: 'Tokyo Station Beer Stand', secondaryText: 'Chiyoda', source: 'trek-places' },
+            { placeId: 'node:9712313', mainText: 'Tokio Hauptbahnhof', secondaryText: '東京駅', source: 'openstreetmap' },
+          ],
+          source: 'trek-places',
+        }),
+      ),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Tokyo Station');
+
+    expect(await screen.findByText('TREK')).toBeInTheDocument();
+    expect(await screen.findByText('OpenStreetMap')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-022c: an interleaved result list marks each row with its own index', async () => {
+    // The whole point of putting it on the row: with both indexes answering,
+    // a label above the list could only name one of them. The index marks its
+    // own rows, so the unmarked one is OpenStreetMap by elimination.
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({
+          places: [
+            { name: 'Eiffel Tower', address: 'Paris', lat: '48.85', lng: '2.29', source: 'trek-places' },
+            { name: 'Champ de Mars', address: 'Paris', lat: '48.85', lng: '2.29' },
+          ],
+          source: 'trek-places+openstreetmap',
+        }),
+      ),
+    );
+
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Eiffel');
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByText('TREK')).toBeInTheDocument();
+    expect(await screen.findByText('OpenStreetMap')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-022d: an Amap list marks its rows, and a pick keeps the Amap id', async () => {
+    // Amap answers from the slot Google otherwise holds, so its rows get the
+    // same mark the other sources get. The id travels with the place: it is
+    // what lets the saved place keep opening against Amap after the admin
+    // switches providers.
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({
+          places: [
+            { name: '天安门', address: '北京市东城区', lat: '39.9087', lng: '116.3975', amap_poi_id: 'amap:B000A7BD6C', source: 'amap' },
+          ],
+          source: 'amap',
+        }),
+      ),
+    );
+
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Tiananmen');
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByText('Amap')).toBeInTheDocument();
+    await user.click(screen.getByText('天安门'));
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].amap_poi_id).toBe('amap:B000A7BD6C');
   });
 
   // ── Category ─────────────────────────────────────────────────────────────────
@@ -448,6 +850,20 @@ describe('PlaceFormModal', () => {
     expect(screen.getByDisplayValue('20:34')).toBeInTheDocument();
   });
 
+  it('FE-PLANNER-PLACEFORM-086: on a road trip the End says the drive leaves at it', () => {
+    const place = buildPlace({ name: 'Test', place_time: '09:00', end_time: '14:00' });
+    const assignment = buildAssignment({ id: 10, day_id: 5, place });
+    render(<PlaceFormModal {...defaultProps} place={place} assignmentId={10} dayAssignments={[assignment]} roadtripActive />);
+    expect(screen.getByText('On the road trip, the drive leaves at this time.')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-087: in Days the End stays a plain label', () => {
+    const place = buildPlace({ name: 'Test', place_time: '09:00', end_time: '14:00' });
+    const assignment = buildAssignment({ id: 10, day_id: 5, place });
+    render(<PlaceFormModal {...defaultProps} place={place} assignmentId={10} dayAssignments={[assignment]} />);
+    expect(screen.queryByText('On the road trip, the drive leaves at this time.')).not.toBeInTheDocument();
+  });
+
   it('FE-PLANNER-PLACEFORM-027: end-before-start error disables submit', () => {
     // Build an assignment whose place has end_time before place_time
     const place = buildPlace({ name: 'Test', place_time: '14:00', end_time: '13:00' });
@@ -497,7 +913,7 @@ describe('PlaceFormModal', () => {
 
   it('FE-PLANNER-PLACEFORM-031: pending files list shows file names after adding', async () => {
     render(<PlaceFormModal {...defaultProps} />);
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
     expect(fileInput).toBeTruthy();
 
     const file = new File(['x'], 'photo.jpg', { type: 'image/jpeg' });
@@ -509,7 +925,7 @@ describe('PlaceFormModal', () => {
   it('FE-PLANNER-PLACEFORM-032: removing a pending file removes it from the list', async () => {
     const user = userEvent.setup();
     render(<PlaceFormModal {...defaultProps} />);
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
 
     const file = new File(['x'], 'remove-me.jpg', { type: 'image/jpeg' });
     fireEvent.change(fileInput, { target: { files: [file] } });
@@ -1054,7 +1470,7 @@ describe('PlaceFormModal', () => {
   it('FE-PLANNER-PLACEFORM-057: the Attach button opens the hidden file input', async () => {
     const user = userEvent.setup();
     render(<PlaceFormModal {...defaultProps} />);
-    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fileInput = document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
     const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
     await user.click(screen.getByRole('button', { name: /Attach/i }));
     expect(clickSpy).toHaveBeenCalled();
@@ -1070,8 +1486,9 @@ describe('PlaceFormModal', () => {
 
     render(<PlaceFormModal {...defaultProps} onSave={onSave} categories={[cat]} />);
     await user.type(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), 'Louvre');
-    await user.type(screen.getByPlaceholderText(/Short description/i), 'Glass pyramid');
-    await user.type(screen.getByPlaceholderText(/Personal notes/i), 'Book ahead');
+    await user.type(screen.getByLabelText('Description'), 'Glass pyramid');
+    await user.click(within(screen.getByRole('group', { name: 'Text to edit' })).getByRole('button', { name: 'Notes' }));
+    await user.type(screen.getByLabelText('Notes'), 'Book ahead');
     await user.type(screen.getByPlaceholderText(/Street, City, Country/i), 'Rue de Rivoli');
     await user.type(screen.getByPlaceholderText(/Longitude/i), '2.3376');
     await user.type(screen.getByPlaceholderText('https://...'), 'https://louvre.fr');
@@ -1388,7 +1805,7 @@ describe('PlaceFormModal remaining branches', () => {
       await user.clear(searchInput);
       await user.type(searchInput, String(place.name));
       const searchRow = searchInput.closest('.flex') as HTMLElement;
-      await user.click(within(searchRow).getByRole('button'));
+      await user.click(within(searchRow).getByRole('button', { name: 'Search' }));
       await user.click(await screen.findByText(String(place.name)));
     };
 
@@ -1533,7 +1950,7 @@ describe('PlaceFormModal remaining branches', () => {
       expect(onOpenExpense).not.toHaveBeenCalled();
     });
 
-    it('FE-PLANNER-PLACEFORM-071: an already-linked expense is shown with its amount instead of the button', () => {
+    it('FE-PLANNER-PLACEFORM-071: an already-linked expense is listed with its amount, and another can still be created', () => {
       withBudget();
       seedStore(useTripStore, {
         trip: buildTrip({ id: 1 }),
@@ -1542,7 +1959,11 @@ describe('PlaceFormModal remaining branches', () => {
       render(<PlaceFormModal {...defaultProps} place={{ id: 7, name: 'Louvre' } as never} />);
 
       expect(screen.getByText('Louvre tickets')).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /Create expense/i })).not.toBeInTheDocument();
+      expect(screen.getByText('Linked expenses')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Unlink, keep the expense' })).toBeInTheDocument();
+      // A place can carry several expenses (#2084), so the create button stays and the hint goes.
+      expect(screen.getByRole('button', { name: /Create expense/i })).toBeInTheDocument();
+      expect(screen.queryByText('Saves the place, then opens the Costs editor.')).not.toBeInTheDocument();
     });
 
     it('FE-PLANNER-PLACEFORM-072: an expense linked to another place is not claimed', () => {
@@ -1556,5 +1977,789 @@ describe('PlaceFormModal remaining branches', () => {
       expect(screen.queryByText('Orsay tickets')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: /Create expense/i })).toBeInTheDocument();
     });
+  });
+});
+
+// ── The road trip's own use of this form: a service stop added by hand ────────
+
+/**
+ * FE-PLANNER-PLACEFORM-073 to -080.
+ *
+ * The corridor search reads OpenStreetMap and misses a good share of the chargers
+ * actually standing at a junction, so "add manually" opens THIS form rather than a
+ * bespoke one: its typed-ahead search is the one the rest of TREK uses. Three things
+ * change and nothing else does, which is what the first two tests here pin.
+ *
+ * Where the stop goes cannot be decided when the dialog opens, because nothing has been
+ * chosen yet. It is worked out at the save, from the coordinates being saved.
+ */
+describe('PlaceFormModal as a road trip service stop', () => {
+  type Mode = NonNullable<React.ComponentProps<typeof PlaceFormModal>['serviceStop']>;
+
+  const serviceStop = (over: Partial<Mode> = {}): Mode => ({
+    days: [
+      { dayId: 5, dayNumber: 1, stops: ['Hamburg', 'Bremen', 'Berlin'] },
+      { dayId: 6, dayNumber: 2, stops: ['Berlin', 'Dresden'] },
+    ],
+    appendDay: { dayId: 5, dayNumber: 1, position: 3 },
+    // Everything east of the twelfth meridian falls on the second day's leg here; the
+    // real projection is the planner's and has its own suite.
+    targetFor: (_lat: number, lng: number) =>
+      lng > 12 ? { dayId: 6, position: 1, offRouteKm: 0.4 } : { dayId: 5, position: 1, offRouteKm: 0.2 },
+    ...over,
+  });
+
+  const withBudgetAddon = () => seedStore(useAddonStore, {
+    addons: [{ id: 'budget', name: 'Budget', type: 'budget', icon: '', enabled: true }],
+    loaded: true,
+  });
+
+  const typeCoords = (lat: string, lng: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/Latitude/i), { target: { value: lat } });
+    fireEvent.change(screen.getByPlaceholderText(/Longitude/i), { target: { value: lng } });
+  };
+
+  const named = (name: string) => {
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), { target: { value: name } });
+  };
+
+  it('FE-PLANNER-PLACEFORM-073: the ordinary add place keeps its category and its costs', () => {
+    withBudgetAddon();
+    render(<PlaceFormModal {...defaultProps} />);
+
+    expect(screen.getByRole('button', { name: /^Category:/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create expense/i })).toBeInTheDocument();
+    expect(screen.queryByText('Kind of stop')).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-074: a service stop swaps the category for the kind and drops the costs', () => {
+    withBudgetAddon();
+    render(<PlaceFormModal {...defaultProps} serviceStop={serviceStop()} />);
+
+    expect(screen.getByText('Kind of stop')).toBeInTheDocument();
+    expect(screen.getByText('Time at this stop')).toBeInTheDocument();
+    // Nothing has been chosen yet, so the row that asks where on the drive it goes says
+    // what it needs first. It turns into the list of legs the moment a place arrives.
+    expect(screen.getByTestId('service-stop-needs-point')).toBeInTheDocument();
+    // A petrol stop is not an activity with a budget line, and it is not a taste either.
+    expect(screen.queryByRole('button', { name: /^Category:/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New category' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Create expense/i })).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-075: it opens on a kind rather than on none, and says which dialog it is', () => {
+    render(<PlaceFormModal {...defaultProps} serviceStop={serviceStop()} />);
+
+    // A stop left without a kind is a numbered destination that counts in every total,
+    // which is the very thing this path exists to avoid.
+    expect(screen.getByRole('button', { name: 'Fuel' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /10 min/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByText('Add as a stop').length).toBeGreaterThan(0);
+  });
+
+  it('FE-PLANNER-PLACEFORM-085: it opens on the kind the corridor was looking for, dwell and all', () => {
+    // The panel seeds itself to charging on an electric car, and a form opening on a
+    // fuel pump under a picker that says Charging is the fault this carries the answer to.
+    render(<PlaceFormModal {...defaultProps} serviceStop={serviceStop({ defaultKind: 'charging' })} />);
+
+    expect(screen.getByRole('button', { name: 'Charging' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /30 min/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Fuel' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('FE-PLANNER-PLACEFORM-076: picking a kind also picks how long that kind takes', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    named('Supercharger');
+    fireEvent.click(screen.getByRole('button', { name: 'Charging' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      stop_type: 'charging',
+      duration_minutes: 30,
+      category_id: null,
+    }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-077: where it goes is worked out from the coordinates that are saved', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    // The form opened on nothing at all. These coordinates arrive afterwards, and they
+    // are what the position has to follow.
+    named('Supercharger');
+    typeCoords('51.05', '13.73');
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      _serviceStop: { dayId: 6, position: 1, offRouteKm: 0.4 },
+    }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-078: the leg the traveller overrules is the one that lands', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    named('Supercharger');
+    typeCoords('51.05', '13.73');
+    fireEvent.click(screen.getByRole('button', { name: /Berlin\s+Dresden/ }));
+    fireEvent.click(screen.getByText(/Bremen\s+Berlin/));
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      // Overruled onto another stretch, so the projection's distance does not come
+      // along: it was measured against the leg the drive guessed, not this one.
+      _serviceStop: { dayId: 5, position: 2, offRouteKm: null },
+    }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-079: a place far off the drawn line is noted, never refused', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    const far = serviceStop({ targetFor: () => ({ dayId: 5, position: 2, offRouteKm: 18.3 }) });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={far} />);
+
+    named('Supercharger');
+    typeCoords('41.9', '12.5');
+    expect(screen.getByText(/check which leg it belongs on/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      _serviceStop: { dayId: 5, position: 2, offRouteKm: 18.3 },
+    }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-081: a stop with no coordinates is not filed onto a leg by guesswork', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    // The premise case: the charger is in no index, so the traveller types the name. It
+    // cannot be measured onto a road, and picking a leg for it anyway used to file it as
+    // the first stop of the trip's first day without a word.
+    named('Supercharger Dammer Berge');
+    expect(screen.getByTestId('service-stop-needs-point')).toBeInTheDocument();
+    expect(screen.queryByText('Add between')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ _serviceStop: null }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-082: a second stop of the same brand saves on the first press', async () => {
+    // Four hundred kilometres apart and both called Aral, which on a motorway is the
+    // normal case and is exactly what this path is for. The name check used to refuse
+    // the first press and demand a second.
+    seedStore(useTripStore, {
+      trip: buildTrip({ id: 1 }),
+      places: [buildPlace({ id: 3, name: 'Aral', lat: 53.1, lng: 8.8 })],
+    });
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    named('Aral');
+    typeCoords('51.05', '13.73');
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: /Add anyway/i })).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-083: the same pump twice over is noted beside the name, not refused', async () => {
+    seedStore(useTripStore, {
+      trip: buildTrip({ id: 1 }),
+      places: [buildPlace({ id: 3, name: 'Aral Dammer Berge', lat: 52.5, lng: 8.2 })],
+    });
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={serviceStop()} />);
+
+    named('Tankstelle');
+    typeCoords('52.5', '8.2');
+
+    // The same place standing at the same coordinates is worth saying. It is a note
+    // while the form is being filled, and the press that saves still saves.
+    expect(screen.getByText(/is already on this trip/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  });
+
+  it('FE-PLANNER-PLACEFORM-084: an expense intent left over from a refused save never reaches this form', async () => {
+    withBudgetAddon();
+    const refused = vi.fn().mockRejectedValue(new Error('Server error'));
+    const onOpenExpense = vi.fn();
+    const { rerender } = render(
+      <PlaceFormModal {...defaultProps} onSave={refused} onOpenExpense={onOpenExpense} />,
+    );
+
+    // An ordinary add place, asked for an expense, that the server refuses.
+    named('Louvre');
+    fireEvent.click(screen.getByRole('button', { name: /Create expense/i }));
+    await waitFor(() => expect(refused).toHaveBeenCalled());
+    expect(onOpenExpense).not.toHaveBeenCalled();
+
+    const saved = vi.fn().mockResolvedValue({ id: 9 });
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} onSave={saved} onOpenExpense={onOpenExpense} />);
+    rerender(
+      <PlaceFormModal
+        {...defaultProps}
+        onSave={saved}
+        onOpenExpense={onOpenExpense}
+        serviceStop={serviceStop()}
+      />,
+    );
+
+    named('Supercharger');
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    // The one mode whose contract is that costs are gone: an editor opening here would
+    // file a petrol stop as an activity nobody asked to pay for.
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    expect(onOpenExpense).not.toHaveBeenCalled();
+  });
+
+  it('FE-PLANNER-PLACEFORM-080: with nothing routed it appends to the day the panel is on', async () => {
+    const onSave = vi.fn().mockResolvedValue({ id: 9 });
+    const unrouted = serviceStop({ days: [], appendDay: { dayId: 5, dayNumber: 1, position: 2 } });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} serviceStop={unrouted} />);
+
+    named('Supercharger');
+    typeCoords('53.55', '9.99');
+    expect(screen.getByText(/it goes at the end of day 1/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      _serviceStop: { dayId: 5, position: 2, offRouteKm: 0 },
+    }));
+  });
+});
+
+describe('PlaceFormModal plugin search (#2221)', () => {
+  const ATP = { id: 'all-the-places', name: 'All the Places', type: 'integration' as const, icon: null };
+  const hit = {
+    osm_id: 'plugin:all-the-places:ichiran-ueno', name: 'Ichiran Ueno', address: 'Ueno 6-11-12, Taito',
+    lat: 35.7101, lng: 139.7745, rating: 4.3, website: 'https://ichiran.com/shop/ueno', phone: '+81 3 5818 3531',
+    category: 'restaurant', description: null, source: 'plugin:all-the-places', pluginId: 'all-the-places',
+  };
+
+  afterEach(() => {
+    usePluginStore.setState({ plugins: [] });
+  });
+
+  it('FE-PLANNER-PLACEFORM-093: a search plugin that answers as you type lists its places under the core ones, marked with its name', async () => {
+    usePluginStore.setState({ plugins: [{ ...ATP, searchProvider: true }] });
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({ suggestions: [{ placeId: 'gers:1', mainText: 'Ichiran Shibuya', secondaryText: 'Jinnan', source: 'trek-places' }], source: 'trek-places' })),
+      http.get('/api/plugin-search/suggest', () => HttpResponse.json({ places: [hit] })),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Ichiran');
+
+    const pluginRow = (await screen.findByText('Ichiran Ueno')).closest('button')!;
+    const coreRow = screen.getByText('Ichiran Shibuya').closest('button')!;
+    expect(within(pluginRow).getByText('All the Places')).toBeInTheDocument();
+    expect(within(coreRow).getByText('TREK')).toBeInTheDocument();
+    // Appended, never ahead of the ranked core list.
+    expect(coreRow.compareDocumentPosition(pluginRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('FE-PLANNER-PLACEFORM-094: picking a plugin row takes its place as it is, with no details lookup and no search', async () => {
+    usePluginStore.setState({ plugins: [{ ...ATP, searchProvider: true }] });
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const detour = vi.fn();
+    server.use(
+      http.post('/api/maps/autocomplete', () => HttpResponse.json({ suggestions: [], source: 'trek-places' })),
+      http.get('/api/plugin-search/suggest', () => HttpResponse.json({ places: [hit] })),
+      http.get('/api/maps/details/:placeId', () => { detour(); return HttpResponse.json({ place: null }); }),
+      http.post('/api/maps/search', () => { detour(); return HttpResponse.json({ places: [], source: 'trek-places' }); }),
+    );
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Ichiran');
+    await user.click(await screen.findByText('Ichiran Ueno'));
+
+    expect(await screen.findByDisplayValue('35.7101')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('139.7745')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('https://ichiran.com/shop/ueno')).toBeInTheDocument();
+    expect(detour).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Ichiran Ueno', address: 'Ueno 6-11-12, Taito', osm_id: 'plugin:all-the-places:ichiran-ueno',
+    }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-095: without a search plugin nothing is asked per keystroke, and a searched plugin row still names its plugin', async () => {
+    usePluginStore.setState({ plugins: [ATP] });
+    const user = userEvent.setup();
+    const perKeystroke = vi.fn();
+    server.use(
+      http.post('/api/maps/autocomplete', () => HttpResponse.json({ suggestions: [], source: 'trek-places' })),
+      http.get('/api/plugin-search/suggest', () => { perKeystroke(); return HttpResponse.json({ places: [] }); }),
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({ places: [{ name: 'Ichiran Shibuya', address: 'Jinnan', lat: 35.66, lng: 139.7, source: 'trek-places' }], source: 'trek-places' })),
+      http.get('/api/plugin-search', () => HttpResponse.json({ places: [hit] })),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Ichiran{Enter}');
+
+    const pluginRow = (await screen.findByText('Ichiran Ueno')).closest('button')!;
+    expect(within(pluginRow).getByText('All the Places')).toBeInTheDocument();
+    expect(perKeystroke).not.toHaveBeenCalled();
+  });
+});
+
+// ── The dialog frame: keys, focus, paste and the columns beside the form ──────
+
+describe('PlaceFormModal on the dialog frame', () => {
+  const withCollections = () => {
+    seedStore(useAddonStore, {
+      addons: [{ id: 'collections', name: 'Collections', type: 'collections', icon: '', enabled: true }],
+      loaded: true,
+    });
+    vi.spyOn(collectionsApi, 'list').mockResolvedValue({
+      collections: [{ id: 1, owner_id: 1, name: 'Tokyo 2026', color: '#ec4899' }],
+      incomingInvites: [],
+    });
+    vi.spyOn(collectionsApi, 'get').mockResolvedValue({
+      collection: { id: 1, owner_id: 1, name: 'Tokyo 2026', color: '#ec4899' },
+      places: [{ id: 10, collection_id: 1, name: 'Zebra Cafe', status: 'idea' }],
+    });
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('FE-PLANNER-PLACEFORM-096: the dialog is named by its title', () => {
+    render(<PlaceFormModal {...defaultProps} place={buildPlace({ name: 'Louvre' })} />);
+    expect(screen.getByRole('dialog', { name: 'Edit Place' })).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-097: Escape in the suggestion list closes the list, and only the next one closes the dialog', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({ suggestions: [{ placeId: 'node:1', mainText: 'Eiffel Tower', secondaryText: 'Paris, France' }] }),
+      ),
+    );
+    render(<PlaceFormModal {...defaultProps} onClose={onClose} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Eiffel');
+    await screen.findByText('Paris, France');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('Paris, France')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-PLANNER-PLACEFORM-098: Escape in a saved-places filter closes the filter, not the dialog', async () => {
+    withCollections();
+    const onClose = vi.fn();
+    render(<PlaceFormModal {...defaultProps} onClose={onClose} />);
+    await screen.findByText('Zebra Cafe');
+
+    const trigger = screen.getByRole('button', { name: /All lists/ });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('FE-PLANNER-PLACEFORM-099: Escape with nothing open closes the dialog', () => {
+    const onClose = vi.fn();
+    render(<PlaceFormModal {...defaultProps} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-PLANNER-PLACEFORM-100: a new place opens with the search focused; an edit and a place from the map do not', () => {
+    const { unmount } = render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.getByPlaceholderText('Search places...')).toHaveFocus();
+    unmount();
+
+    const edit = render(<PlaceFormModal {...defaultProps} place={buildPlace({ name: 'Louvre' })} />);
+    expect(screen.getByPlaceholderText('Search places...')).not.toHaveFocus();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    edit.unmount();
+
+    render(<PlaceFormModal {...defaultProps} prefillCoords={{ lat: 48.85, lng: 2.35, name: 'Pin' }} />);
+    expect(screen.getByPlaceholderText('Search places...')).not.toHaveFocus();
+  });
+
+  it('FE-PLANNER-PLACEFORM-101: Enter in a field never saves; only the footer button does', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} />);
+    await user.type(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), 'Louvre{Enter}');
+    await user.type(screen.getByPlaceholderText('https://...'), 'https://louvre.fr{Enter}');
+    expect(onSave).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  });
+
+  it('FE-PLANNER-PLACEFORM-102: an image pasted anywhere in the dialog, head band included, is attached', () => {
+    render(<PlaceFormModal {...defaultProps} />);
+    fireEvent.paste(screen.getByText('Add Place/Activity'), {
+      clipboardData: { items: [{ type: 'image/png', getAsFile: () => new File(['x'], 'from-header.png', { type: 'image/png' }) }] },
+    });
+    expect(within(screen.getByTestId('pending-files')).getByText('from-header.png')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-103: a pending file is removed by its named button', async () => {
+    const user = userEvent.setup();
+    render(<PlaceFormModal {...defaultProps} />);
+    fireEvent.change(document.querySelector('input[type="file"][multiple]') as HTMLInputElement, {
+      target: { files: [new File(['x'], 'ticket.pdf', { type: 'application/pdf' })] },
+    });
+    await user.click(within(screen.getByTestId('pending-files')).getByRole('button', { name: 'Delete' }));
+    expect(screen.queryByTestId('pending-files')).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-104: every field is labelled, the coordinates as one group', () => {
+    const place = buildPlace({ name: 'Louvre' });
+    const assignment = buildAssignment({ id: 10, day_id: 5, place });
+    render(<PlaceFormModal {...defaultProps} place={place} assignmentId={10} dayAssignments={[assignment]} />);
+
+    expect(screen.getByRole('textbox', { name: 'Search' })).toBe(screen.getByPlaceholderText('Search places...'));
+    // The icon button beside it carries the same name.
+    expect(within(screen.getByPlaceholderText('Search places...').closest('.flex') as HTMLElement).getByRole('button', { name: 'Search' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Name *')).toHaveValue('Louvre');
+    expect(screen.getByLabelText('Address')).toBe(screen.getByPlaceholderText(/Street, City, Country/i));
+    expect(screen.getByLabelText('Notes for this day')).toBeInTheDocument();
+    expect(screen.getByLabelText('Website')).toBe(screen.getByPlaceholderText('https://...'));
+    const coords = screen.getByRole('group', { name: 'Coordinates' });
+    expect(within(coords).getByPlaceholderText(/Latitude/i)).toBeInTheDocument();
+    expect(within(coords).getByPlaceholderText(/Longitude/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('toolbar', { hidden: true })).toHaveLength(2);
+  });
+
+  it('FE-PLANNER-PLACEFORM-105: the new category field takes the focus when it opens', async () => {
+    const user = userEvent.setup();
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.click(screen.getByRole('button', { name: 'New category' }));
+    expect(screen.getByPlaceholderText('Category name')).toHaveFocus();
+  });
+
+  it('FE-PLANNER-PLACEFORM-106: the dialog widens with the columns beside the form', async () => {
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, placesEnrichEnabled: false });
+    const alone = render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.getByRole('dialog')).toHaveClass('max-w-[600px]');
+    alone.unmount();
+
+    seedStore(useAuthStore, { placesEnrichEnabled: true });
+    const withDetails = render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.getByRole('dialog')).toHaveClass('max-w-[960px]');
+    withDetails.unmount();
+
+    withCollections();
+    render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.getByRole('dialog')).toHaveClass('max-w-[1280px]');
+    // Details on the left, the form, saved places on the right.
+    const [details, form, saved] = Array.from(document.querySelector('form')!.parentElement!.children);
+    expect(details).toHaveTextContent('Place details');
+    expect(form.tagName).toBe('FORM');
+    expect(saved).toContainElement(screen.getByPlaceholderText(/Search your saved places/i));
+    await screen.findByText('Zebra Cafe');
+  });
+});
+
+// ── The head band and the panels: the booking editors' look ──────────────────
+
+describe('PlaceFormModal in the look of the booking editors', () => {
+  const header = () => screen.getByRole('dialog').querySelector('header') as HTMLElement;
+
+  it('FE-PLANNER-PLACEFORM-107: the name is typed in the head band, under the title as its eyebrow', async () => {
+    const user = userEvent.setup();
+    render(<PlaceFormModal {...defaultProps} />);
+
+    const name = screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i);
+    expect(header()).toContainElement(name);
+    expect(within(header()).getByRole('heading', { name: 'Add Place/Activity' })).toBeInTheDocument();
+    expect(name).toHaveAccessibleName('Name *');
+    expect(name).toBeRequired();
+
+    await user.type(name, 'Louvre');
+    expect(name).toHaveValue('Louvre');
+  });
+
+  it('FE-PLANNER-PLACEFORM-108: the category pill picks a category and clears it again', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const cat = buildCategory({ name: 'Museums' });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} categories={[cat]} />);
+
+    await user.click(screen.getByRole('button', { name: /^Category:/ }));
+    await user.click(screen.getByRole('button', { name: 'Museums' }));
+    expect(within(header()).getByText('Museums')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Category:/ }));
+    await user.click(screen.getByRole('button', { name: 'No Category' }));
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), { target: { value: 'Louvre' } });
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0].category_id).toBeNull();
+  });
+
+  it('FE-PLANNER-PLACEFORM-109: Enter in the new category field creates it, and never saves the place', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    const onCategoryCreated = vi.fn().mockResolvedValue({ id: 99, name: 'Beaches', color: '#6366f1', icon: 'MapPin' });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} onCategoryCreated={onCategoryCreated} />);
+
+    await user.click(screen.getByRole('button', { name: 'New category' }));
+    // The field takes the pill's place on the band, OK and Cancel beside it.
+    expect(header()).toContainElement(screen.getByPlaceholderText('Category name'));
+    await user.type(screen.getByPlaceholderText('Category name'), 'Beaches{Enter}');
+
+    expect(onCategoryCreated).toHaveBeenCalledWith({ name: 'Beaches', color: '#6366f1', icon: 'MapPin' });
+    await waitFor(() => expect(screen.queryByPlaceholderText('Category name')).not.toBeInTheDocument());
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('FE-PLANNER-PLACEFORM-110: a picked result names its index in the band until the dialog reopens', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({ places: [{ name: 'Louvre', address: 'Paris', lat: '48.86', lng: '2.33' }], source: 'openstreetmap' }),
+      ),
+    );
+    const { rerender } = render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Louvre{Enter}');
+    await user.click(await screen.findByText('Louvre'));
+
+    expect(within(header()).getByText('OpenStreetMap')).toBeInTheDocument();
+
+    rerender(<PlaceFormModal {...defaultProps} isOpen={false} />);
+    rerender(<PlaceFormModal {...defaultProps} />);
+    expect(within(header()).queryByText('OpenStreetMap')).not.toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-111: a picked suggestion is named after the row that was clicked', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/maps/autocomplete', () =>
+        HttpResponse.json({ suggestions: [{ placeId: 'gers:abc', mainText: 'Eiffel Tower', secondaryText: 'Paris, France' }], source: 'trek-places' }),
+      ),
+      http.get('/api/maps/details/:placeId', () =>
+        HttpResponse.json({ place: { name: 'Eiffel Tower', address: 'Paris', lat: 48.858, lng: 2.294 } }),
+      ),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Eiffel');
+    fireEvent.mouseDown(await screen.findByText('Paris, France'));
+
+    expect(await screen.findByDisplayValue('48.858')).toBeInTheDocument();
+    expect(within(header()).getByText('TREK')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-112: a lookup in flight shows as a status pill in the band', async () => {
+    const user = userEvent.setup();
+    let answer: () => void = () => {};
+    server.use(
+      http.post('/api/maps/search', async () => {
+        await new Promise<void>(resolve => { answer = resolve; });
+        return HttpResponse.json({ places: [], source: 'openstreetmap' });
+      }),
+    );
+    render(<PlaceFormModal {...defaultProps} />);
+    await user.type(screen.getByPlaceholderText('Search places...'), 'Louvre{Enter}');
+
+    const busy = await screen.findByRole('status', { name: 'Loading place details…' });
+    expect(header()).toContainElement(busy);
+    answer();
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading place details…' })).not.toBeInTheDocument());
+  });
+
+  it('FE-PLANNER-PLACEFORM-113: each coordinate has its own label, and the pair stays one group', () => {
+    render(<PlaceFormModal {...defaultProps} />);
+    const coords = screen.getByRole('group', { name: 'Coordinates' });
+    expect(within(coords).getByLabelText('Latitude')).toBe(screen.getByPlaceholderText(/Latitude/i));
+    expect(within(coords).getByLabelText('Longitude')).toBe(screen.getByPlaceholderText(/Longitude/i));
+  });
+
+  it('FE-PLANNER-PLACEFORM-114: the actions in the body are white, not grey', () => {
+    seedStore(useAddonStore, {
+      addons: [{ id: 'budget', name: 'Budget', type: 'budget', icon: '', enabled: true }],
+      loaded: true,
+    });
+    render(<PlaceFormModal {...defaultProps} />);
+    expect(screen.getByRole('button', { name: /Attach/i })).toHaveClass('bg-surface-input');
+    expect(screen.getByRole('button', { name: /Create expense/i })).toHaveClass('bg-surface-card');
+  });
+
+  it('FE-PLANNER-PLACEFORM-115: a stop on a drive shows its kind in the band, and a double as the line under the name', () => {
+    seedStore(useTripStore, {
+      trip: buildTrip({ id: 1 }),
+      places: [buildPlace({ id: 3, name: 'Aral Dammer Berge', lat: 52.5, lng: 8.2 })],
+    });
+    render(
+      <PlaceFormModal
+        {...defaultProps}
+        serviceStop={{
+          days: [{ dayId: 5, dayNumber: 1, stops: ['Hamburg', 'Bremen'] }],
+          appendDay: { dayId: 5, dayNumber: 1, position: 2 },
+          targetFor: () => ({ dayId: 5, position: 1, offRouteKm: 0.2 }),
+        }}
+      />,
+    );
+    expect(within(header()).getByText('Fuel')).toBeInTheDocument();
+    expect(within(header()).queryByRole('button', { name: /^Category:/ })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), { target: { value: 'Tankstelle' } });
+    fireEvent.change(screen.getByPlaceholderText(/Latitude/i), { target: { value: '52.5' } });
+    fireEvent.change(screen.getByPlaceholderText(/Longitude/i), { target: { value: '8.2' } });
+    expect(header()).toContainElement(screen.getByText(/is already on this trip/));
+  });
+
+  it('FE-PLANNER-PLACEFORM-116: the details column waits with a quiet hint, not the mascot', () => {
+    seedStore(useAuthStore, { placesEnrichEnabled: true });
+    render(<PlaceFormModal {...defaultProps} />);
+    const column = screen.getByText('Place details', { exact: true }).closest('aside') as HTMLElement;
+    expect(within(column).getByText('Pick a result to see more')).toBeInTheDocument();
+  });
+
+  it('FE-PLANNER-PLACEFORM-117: Escape closes only the new category field, and the focus goes back to its +', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<PlaceFormModal {...defaultProps} onClose={onClose} />);
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i), { target: { value: 'Louvre' } });
+
+    await user.click(screen.getByRole('button', { name: 'New category' }));
+    await user.type(screen.getByPlaceholderText('Category name'), 'Beaches');
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByPlaceholderText('Category name')).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText(/e\.g\. Eiffel Tower/i)).toHaveValue('Louvre');
+    expect(screen.getByRole('button', { name: 'New category' })).toHaveFocus();
+  });
+
+  it('FE-PLANNER-PLACEFORM-118: Cancel and OK hand the focus back to the + as well', async () => {
+    const user = userEvent.setup();
+    const onCategoryCreated = vi.fn().mockResolvedValue({ id: 99, name: 'Beaches', color: '#6366f1', icon: 'MapPin' });
+    render(<PlaceFormModal {...defaultProps} onCategoryCreated={onCategoryCreated} />);
+
+    await user.click(screen.getByRole('button', { name: 'New category' }));
+    await user.click(within(header()).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'New category' })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'New category' }));
+    await user.type(screen.getByPlaceholderText('Category name'), 'Beaches');
+    await user.click(within(header()).getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New category' })).toHaveFocus());
+  });
+
+  it('FE-PLANNER-PLACEFORM-119: the time fields carry their names, and End says when it is wrong', () => {
+    const place = buildPlace({ name: 'Test', place_time: '14:00', end_time: '13:00' });
+    const assignment = buildAssignment({ id: 11, day_id: 5, place });
+    render(<PlaceFormModal {...defaultProps} place={place} assignmentId={11} dayAssignments={[assignment]} />);
+
+    expect(screen.getByRole('textbox', { name: 'Start' })).not.toHaveAttribute('aria-invalid', 'true');
+    const end = screen.getByRole('textbox', { name: 'End' });
+    expect(end).toHaveAttribute('aria-invalid', 'true');
+    expect(end).toHaveAccessibleDescription('End time is before start time');
+  });
+
+  it('FE-PLANNER-PLACEFORM-120: the formatting bars show their names in the shared tooltip, never the native one', async () => {
+    const user = userEvent.setup();
+    render(<PlaceFormModal {...defaultProps} />);
+    const bars = screen.getAllByRole('toolbar', { hidden: true });
+    expect(bars).toHaveLength(2);
+    for (const bar of bars) {
+      for (const b of within(bar).getAllByRole('button', { hidden: true })) expect(b).not.toHaveAttribute('title');
+    }
+    await user.hover(within(bars[0]).getByRole('button', { name: 'Bold' }));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Bold');
+  });
+
+  it('FE-PLANNER-PLACEFORM-121: stacked in a narrow window, the details column takes the full width', () => {
+    seedStore(useAuthStore, { placesEnrichEnabled: true });
+    const { unmount } = render(<PlaceFormModal {...defaultProps} isMobile />);
+    const stacked = screen.getByText('Place details', { exact: true }).closest('aside') as HTMLElement;
+    expect(stacked).not.toHaveClass('sm:w-80');
+    unmount();
+
+    render(<PlaceFormModal {...defaultProps} />);
+    const beside = screen.getByText('Place details', { exact: true }).closest('aside') as HTMLElement;
+    expect(beside).toHaveClass('sm:w-80');
+  });
+});
+
+describe('PlaceFormModal and the columns beside it', () => {
+  it('FE-PLANNER-PLACEFORM-122: a picture picked and a description adopted in the details column are saved with the place', async () => {
+    seedStore(useAuthStore, { placesEnrichEnabled: true });
+    const photoUrl = '/api/maps/place-photo/way%3A122~p0/bytes';
+    server.use(
+      http.post('/api/maps/enrichment', () => HttpResponse.json({
+        photos: [{ key: 'way:122~p0', url: photoUrl, attribution: 'Alice', license: 'CC BY 4.0', licenseUrl: null, sourceUrl: null, source: 'wikimedia' }],
+        facts: [],
+        description: { text: 'A museum by the river.', source: 'wikipedia', sourceUrl: null, license: 'CC BY-SA 4.0' },
+        rating: null,
+        hours: null,
+      })),
+    );
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} prefillCoords={{ lat: 50.9, lng: 6.96, name: 'Museum 122', osm_id: 'way:122' }} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Use this text' }));
+    expect(screen.getByLabelText('Description')).toHaveValue('A museum by the river.');
+    // With a description in place, the column asks for it to be cleared first.
+    expect(screen.getByRole('button', { name: 'Use this text' })).toBeDisabled();
+
+    const tile = screen.getByRole('button', { name: /^Pick a picture/ });
+    await user.click(tile);
+    expect(tile).toHaveAttribute('aria-pressed', 'true');
+    await user.click(tile);
+    expect(tile).toHaveAttribute('aria-pressed', 'false');
+    await user.click(tile);
+
+    await user.click(screen.getByRole('button', { name: /^Add$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ image_url: photoUrl, description: 'A museum by the river.' }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-123: the notes for this day are saved when they changed', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const place = buildPlace({ name: 'Cafe 123' });
+    const assignment = buildAssignment({ id: 123, day_id: 5, place, notes: 'Old note' });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} place={place} assignmentId={123} dayAssignments={[assignment]} />);
+
+    await user.click(within(screen.getByRole('group', { name: 'Text to edit' })).getByRole('button', { name: /day/i }));
+    const notes = screen.getByRole('textbox', { name: 'Notes for this day' });
+    expect(notes).toHaveValue('Old note');
+    await user.clear(notes);
+    await user.type(notes, 'Book a table by the window');
+    await user.click(screen.getByRole('button', { name: /^Update$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ assignment_notes: 'Book a table by the window' }));
+  });
+
+  it('FE-PLANNER-PLACEFORM-124: unchanged notes for the day are left out of the save', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const place = buildPlace({ name: 'Cafe 124' });
+    const assignment = buildAssignment({ id: 124, day_id: 5, place, notes: 'Keep me' });
+    render(<PlaceFormModal {...defaultProps} onSave={onSave} place={place} assignmentId={124} dayAssignments={[assignment]} />);
+    await user.click(screen.getByRole('button', { name: /^Update$/i }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('assignment_notes');
   });
 });

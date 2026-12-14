@@ -1,123 +1,174 @@
-import { useEffect, useMemo, useState, useRef } from 'react'
-import { localIsoDate } from '../../utils/localDate'
-import { X, Plus, Image, Minus, Check, MapPin, Locate, Camera } from 'lucide-react'
-import { normalizeImageFiles } from '../../utils/convertHeic'
+import { useEffect, useId, useState, useRef, type SyntheticEvent } from 'react'
+import { ListChecks, Tags, Briefcase, X, Plus, Image, Minus, Check, MapPin, Locate, Camera, Play, Loader2, NotebookPen, ImagePlus, CalendarClock, Smile, CloudSun, FilePen, Route } from 'lucide-react'
+import { isVideoFile } from '../../utils/videoPoster'
 import { type ResilientResult, type UploadProgress } from '../../utils/uploadQueue'
 import { useTranslation } from '../../i18n'
-import { journeyApi, mapsApi, addonsApi, memoriesApi } from '../../api/client'
-import { useToast } from '../shared/Toast'
-import { getCurrentPositionOnce } from '../../hooks/useGeolocation'
-import { getApiErrorMessage } from '../../types'
+import { addonsApi, memoriesApi } from '../../api/client'
 import type { JourneyEntry, JourneyPhoto, GalleryPhoto, JourneyTrip } from '../../store/journeyStore'
 import { MOOD_CONFIG, WEATHER_CONFIG } from '../../pages/journeyDetail/JourneyDetailPage.constants'
-import { photoUrl, isValidGeoPoint, geoOnceErrorKey } from '../../pages/journeyDetail/JourneyDetailPage.helpers'
+import { photoUrl, posterlessVideo } from '../../pages/journeyDetail/JourneyDetailPage.helpers'
 import MarkdownToolbar from './MarkdownToolbar'
 import { DatePicker } from './JourneyDetailPageDatePicker'
 import CustomTimePicker from '../shared/CustomTimePicker'
 import ToggleSwitch from '../Settings/ToggleSwitch'
-import { ProviderPicker, type ProviderPhotoGroup } from './JourneyDetailPageProviderPicker'
+import { ProviderPicker } from './JourneyDetailPageProviderPicker'
+import ConfirmDialog from '../shared/ConfirmDialog'
+import { DialogButton, DialogFooter, DialogHeader, DialogSection, DialogShell, DialogTile, FooterSpacer, NEUTRAL_TINT, fs } from '../shared/DialogShell'
+import { AddRowButton, INPUT } from '../shared/dialogParts'
+import { Tooltip } from '../shared/Tooltip'
+import { useJourneyEntryForm, type PendingProviderGroup } from './useJourneyEntryForm'
+import { useAddonStore } from '../../store/addonStore'
 
-type LocationSearchResult = {
-  name: string
-  address?: string
-  lat: number
-  lng: number
-  location_type: string | null
-}
+/** A chip of the mood and weather rows, as in the collection dialogs' category row. */
+const CHIP = 'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition-colors'
+const CHIP_OFF = 'border-edge-faint bg-surface-card text-content-muted hover:text-content'
+/** The buttons that bring photos in: dashed while shut, framed solid while their panel is open. */
+const SOURCE = 'flex min-w-0 items-center gap-2.5 rounded-[14px] border p-2 pe-3 text-start font-semibold text-content transition-colors disabled:cursor-default disabled:opacity-50'
+const SOURCE_OFF = 'border-edge-faint bg-surface-secondary hover:bg-surface-tertiary'
+const SOURCE_ON = 'border-accent bg-surface-secondary ring-1 ring-accent'
+/** The source's icon on its own card tile, as the dialog sections carry theirs. */
+const SOURCE_TILE = 'grid h-9 w-9 flex-none place-items-center rounded-[10px] bg-surface-card text-content-muted shadow-sm'
+/** The gallery grid under the source buttons. */
+const PHOTO_PANEL = 'mt-2 rounded-[12px] border border-edge-faint bg-surface-secondary'
+/** A control laid over a photo tile, raised on the card colour so it reads on any picture. */
+const ON_PHOTO = 'bg-surface-card text-content shadow-sm'
+/** A tile control shown on hover, on keyboard focus, and always where there is no hover (#2593). */
+const ON_TILE_HOVER = 'opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
+const PHOTO_REMOVE = `absolute end-1 top-1 grid h-5 w-5 place-items-center rounded-full ${ON_TILE_HOVER} ${ON_PHOTO}`
+/** What hangs under the location field: the search results, or the note that a search is running. */
+const DROPDOWN = 'absolute inset-x-0 top-full z-[100] mt-1 rounded-[12px] border border-edge-faint bg-surface-card shadow-dropdown'
 
-function mapLocationType(place: Record<string, unknown>): string | null {
-  if (typeof place.location_type === 'string' && place.location_type.trim()) return place.location_type.trim()
-  if (typeof place.primaryType === 'string' && place.primaryType.trim()) return place.primaryType.trim()
-  if (Array.isArray(place.types)) {
-    const firstType = place.types.find((type): type is string => typeof type === 'string' && type.trim().length > 0)
-    return firstType?.trim() || null
+const VERDICT_TONES = {
+  pros: { Icon: Check, text: 'text-success', soft: 'bg-success-soft', dot: 'bg-success' },
+  cons: { Icon: Minus, text: 'text-danger', soft: 'bg-danger-soft', dot: 'bg-danger' },
+} as const
+
+// A photo whose thumbnail is missing can still be drawn from its original. A
+// clip's original is the video file, which no <img> can show, so a clip gets
+// no fallback (#2341).
+function thumbnailFallback(p: { photo_id: number; media_type?: string | null }) {
+  if (p.media_type === 'video') return undefined
+  return (e: SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget
+    if (!img.src.includes('/original')) img.src = photoUrl(p, 'original')
   }
-  return null
 }
 
-type PendingProviderGroup = ProviderPhotoGroup & { provider: string }
+// No poster to show and falling back to /original would hand an <img> the clip
+// itself, so this tile stays a play badge.
+function ClipTile() {
+  return (
+    <div className="absolute inset-0 flex items-center justify-center bg-surface-tertiary text-content-muted">
+      <Play size={18} className="ml-0.5" fill="currentColor" />
+    </div>
+  )
+}
 
-export function EntryEditor({ entry, journeyId, tripDates, galleryPhotos, trips, userId = 0, onClose, onSave, onUploadPhotos, onAddProviderPhotos, onDone }: {
+/**
+ * One side of the verdict: a row per item and the button that adds one at the
+ * end. Enter in a row opens the next one below it (see `addVerdictRow`).
+ */
+function VerdictColumn({ list, label, placeholder, removeLabel, addLabel, items, rowRef, onChange, onAddRow, onRemove }: {
+  list: 'pros' | 'cons'
+  label: string
+  placeholder: string
+  removeLabel: string
+  addLabel: string
+  items: string[]
+  rowRef: (key: string) => (el: HTMLInputElement | null) => void
+  onChange: (index: number, value: string) => void
+  onAddRow: (index: number) => void
+  onRemove: (index: number) => void
+}) {
+  const tone = VERDICT_TONES[list]
+  return (
+    <div className="min-w-0">
+      <div className="mb-2 flex items-center gap-[7px]">
+        <span className={`grid h-4 w-4 place-items-center rounded-full ${tone.soft}`}>
+          <tone.Icon size={9} strokeWidth={3.5} className={tone.text} />
+        </span>
+        <span className={`font-semibold ${tone.text}`} style={fs(12, 'body')}>{label}</span>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {items.map((value, i) => (
+          <div key={i} className="flex h-9 items-center gap-2 rounded-[10px] border border-edge bg-surface-input px-3 trek-field-focus">
+            <span className={`h-[5px] w-[5px] flex-none rounded-full ${tone.dot}`} />
+            <input
+              ref={rowRef(`${list}-${i}`)}
+              value={value}
+              onChange={e => onChange(i, e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onAddRow(i) } }}
+              placeholder={placeholder}
+              className="min-w-0 flex-1 border-none bg-transparent text-content outline-none placeholder:text-content-faint dark:bg-transparent"
+              style={fs(13, 'body')}
+            />
+            {items.length > 1 && (
+              <Tooltip label={removeLabel}>
+                <button type="button" onClick={() => onRemove(i)} aria-label={removeLabel}
+                  className="flex-none rounded-[6px] p-1 text-content-faint hover:text-danger">
+                  <X size={13} strokeWidth={2.5} />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        ))}
+        <AddRowButton raised onClick={() => onAddRow(items.length - 1)}>{addLabel}</AddRowButton>
+      </div>
+    </div>
+  )
+}
+
+export function EntryEditor({ entry, journeyId, tripDates, galleryPhotos, trips, userId = 0, showVerdict = true, showMood = true, showWeather = true, onClose, onSave, onUploadPhotos, onAddProviderPhotos, onDone }: {
   entry: JourneyEntry
   journeyId: number
   tripDates: Set<string>
   galleryPhotos: GalleryPhoto[]
   trips: JourneyTrip[]
   userId?: number
+  /**
+   * The optional fields this journey still keeps (discussion #2299).
+   *
+   * A field switched off disappears from the form but keeps whatever an entry
+   * already holds: the value is not cleared, and switching it back on brings it
+   * into view again. Nobody loses a verdict they wrote by tidying a form.
+   */
+  showVerdict?: boolean
+  showMood?: boolean
+  showWeather?: boolean
   onClose: () => void
   onSave: (data: Record<string, unknown>, existingEntryId?: number) => Promise<number>
   onUploadPhotos: (entryId: number, files: File[], cbs?: { onProgress?: (p: UploadProgress) => void }) => Promise<ResilientResult<JourneyPhoto>>
   onAddProviderPhotos?: (entryId: number, group: PendingProviderGroup) => Promise<void>
   onDone: () => void
 }) {
-  const { t, language } = useTranslation()
-  const toast = useToast()
-  const [title, setTitle] = useState(entry.title || '')
-  const [story, setStory] = useState(entry.story || '')
-  const [entryDate, setEntryDate] = useState(entry.entry_date || localIsoDate())
-  const [entryTime, setEntryTime] = useState(entry.entry_time?.slice(0, 5) || '')
-  const [locationName, setLocationName] = useState(entry.location_name || '')
-  const [locationLat, setLocationLat] = useState<number | null>(entry.location_lat ?? null)
-  const [locationLng, setLocationLng] = useState<number | null>(entry.location_lng ?? null)
-  const [locationType, setLocationType] = useState<string | null>(entry.location_type ?? null)
-  const [locationQuery, setLocationQuery] = useState('')
-  const [locationResults, setLocationResults] = useState<LocationSearchResult[]>([])
-  const [locationSearching, setLocationSearching] = useState(false)
-  const [showLocationResults, setShowLocationResults] = useState(false)
-  const [locating, setLocating] = useState(false)
-  const locationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [mood, setMood] = useState(entry.mood || '')
-  const [weather, setWeather] = useState(entry.weather || '')
-  const [statsExcluded, setStatsExcluded] = useState(entry.stats_excluded ?? false)
-  const [pros, setPros] = useState<string[]>(entry.pros_cons?.pros?.length ? entry.pros_cons.pros : [''])
-  const [cons, setCons] = useState<string[]>(entry.pros_cons?.cons?.length ? entry.pros_cons.cons : [''])
-  const [saving, setSaving] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null)
-  const [photos, setPhotos] = useState<(JourneyPhoto | GalleryPhoto)[]>(entry.photos || [])
-  const [pendingFiles, setPendingFiles] = useState<File[]>([])
-  // Minting the preview URL inline in the JSX would hand out a fresh blob on
-  // every keystroke in the story field and never give one back.
-  const pendingUrls = useMemo(() => pendingFiles.map(f => URL.createObjectURL(f)), [pendingFiles])
-  useEffect(() => () => { pendingUrls.forEach(u => URL.revokeObjectURL(u)) }, [pendingUrls])
-  const [pendingLinkIds, setPendingLinkIds] = useState<number[]>([])
-  const [showGalleryPick, setShowGalleryPick] = useState(false)
+  const { t } = useTranslation()
+  const photoProvidersOn = useAddonStore(s => s.isEnabled('memories'))
+  const {
+    title, setTitle, story, setStory, entryDate, setEntryDate, entryTime, setEntryTime,
+    locationName,
+    locationQuery, locationResults, locationSearching, showLocationResults, setShowLocationResults, locating,
+    mood, setMood, weather, setWeather, statsExcluded, setStatsExcluded, tripSuggestion, isDraft, setIsDraft,
+    pros, setPros, cons, setCons, tags, setTags, tagInput, setTagInput, addTag, saving, uploadProgress, photos, photoOrder, canReorder,
+    pendingFiles, setPendingFiles, pendingPreviews: pendingUrls,
+    queuedProviderPhotos, setPendingProviderGroups, queueProviderPhotos, showGalleryPick, setShowGalleryPick, isDirty,
+    availableGalleryPhotos, providerAssetIds, contextLocation, offersStatsToggle, addVerdictRow, verdictRowRef,
+    handleSave, handleFileChange, pickGalleryPhoto, removePhoto, searchLocation, pickLocation, handleUseCurrentLocation,
+  } = useJourneyEntryForm({
+    entry, journeyId, trips, galleryPhotos, onSave, onUploadPhotos, onAddProviderPhotos, onDone,
+    blankVerdictRow: true, dirtyOnCoordinates: true, autoFillWeather: showWeather, withTags: true,
+  })
   const [photoTab, setPhotoTab] = useState<'upload' | 'gallery' | 'external'>('upload')
   const [availableProviders, setAvailableProviders] = useState<{ id: string; name: string }[]>([])
   const [providersLoading, setProvidersLoading] = useState(false)
   const [externalProvider, setExternalProvider] = useState<string | null>(null)
-  const [pendingProviderGroups, setPendingProviderGroups] = useState<PendingProviderGroup[]>([])
   const fileRef = useRef<HTMLInputElement>(null)
   // Own input: putting `capture` on the picker above would take the photo library
   // away on a phone, which is the more common way in. This one only ever opens the
   // camera, so tablets and laptops get the same route the phone sheet already has.
   const cameraRef = useRef<HTMLInputElement>(null)
   const storyRef = useRef<HTMLTextAreaElement>(null)
-  const persistedEntryIdRef = useRef<number | null>(entry.id > 0 ? entry.id : null)
-
-  // Track which fields differ from the entry we started editing so we can
-  // warn before discarding on close/cancel.
-  const originalPros = (entry.pros_cons?.pros ?? []).join('\n')
-  const originalCons = (entry.pros_cons?.cons ?? []).join('\n')
-  const isDirty = (
-    title !== (entry.title || '') ||
-    story !== (entry.story || '') ||
-    entryDate !== (entry.entry_date || localIsoDate()) ||
-    entryTime !== (entry.entry_time?.slice(0, 5) || '') ||
-    locationName !== (entry.location_name || '') ||
-    (locationLat ?? null) !== (entry.location_lat ?? null) ||
-    (locationLng ?? null) !== (entry.location_lng ?? null) ||
-    locationType !== (entry.location_type ?? null) ||
-    mood !== (entry.mood || '') ||
-    weather !== (entry.weather || '') ||
-    statsExcluded !== (entry.stats_excluded ?? false) ||
-    pros.filter(p => p.trim()).join('\n') !== originalPros ||
-    cons.filter(c => c.trim()).join('\n') !== originalCons ||
-    pendingFiles.length > 0 ||
-    pendingLinkIds.length > 0 ||
-    pendingProviderGroups.length > 0
-  )
-
-  const availableGalleryPhotos = galleryPhotos.filter(gp => !photos.some(p => p.id === gp.id))
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const labelId = useId()
 
   useEffect(() => {
     if (photoTab !== 'external' || availableProviders.length > 0 || providersLoading) return
@@ -125,7 +176,7 @@ export function EntryEditor({ entry, journeyId, tripDates, galleryPhotos, trips,
     // The discovery is not tied to the open tab, so the result is applied even if
     // the user left the tab meanwhile — dropping it would leave providersLoading
     // stuck and block every later run of this effect.
-    ;(async () => {
+    ;void (async () => {
       try {
         const addonsData = await addonsApi.enabled()
         const enabled = (addonsData.addons || []).filter((a: any) => a.type === 'photo_provider' && a.enabled)
@@ -143,578 +194,369 @@ export function EntryEditor({ entry, journeyId, tripDates, galleryPhotos, trips,
   }, [photoTab, availableProviders.length])
 
   const activeExternalProvider = externalProvider || availableProviders[0]?.id || null
-  const providerExistingAssetIds = new Set<string>()
-  if (activeExternalProvider) {
-    photos.forEach(photo => {
-      if (photo.provider === activeExternalProvider && photo.asset_id) providerExistingAssetIds.add(photo.asset_id)
-    })
-    pendingProviderGroups.forEach(group => {
-      if (group.provider === activeExternalProvider) group.assetIds.forEach(assetId => providerExistingAssetIds.add(assetId))
-    })
+  const providerExistingAssetIds = providerAssetIds(activeExternalProvider)
+  const providerPickerOpen = photoTab === 'external' && photoProvidersOn && !!activeExternalProvider
+  const closeProviderPicker = () => {
+    setPhotoTab('upload')
+    setExternalProvider(null)
   }
 
+  // Every way out (Cancel, the close button, Escape, the dimmed backdrop) comes
+  // through here, so none of them drops an edit without asking first.
   const handleClose = () => {
-    if (isDirty && !window.confirm(t('journey.editor.discardChangesConfirm'))) return
+    if (isDirty) {
+      setConfirmDiscard(true)
+      return
+    }
     onClose()
   }
 
-  const handleSave = async () => {
-    setSaving(true)
-    try {
-      const entryId = await onSave({
-        title: title || null,
-        story: story || null,
-        entry_date: entryDate,
-        entry_time: entryTime || null,
-        location_name: locationName || null,
-        location_lat: locationLat,
-        location_lng: locationLng,
-        location_type: locationType,
-        stats_excluded: offersStatsToggle ? statsExcluded : undefined,
-        mood: mood || null,
-        weather: weather || null,
-        pros_cons: { pros: pros.filter(p => p.trim()), cons: cons.filter(c => c.trim()) },
-        // An explicit Save is the user saying this suggestion is now their entry —
-        // it does not need a story to earn that (#2008).
-        type: entry.type === 'skeleton' ? 'entry' : undefined,
-      }, persistedEntryIdRef.current ?? undefined)
-      if (entryId > 0) persistedEntryIdRef.current = entryId
-      // upload queued files after entry is created
-      if (pendingFiles.length > 0 && entryId) {
-        const filesToUpload = pendingFiles
-        setUploadProgress({ done: 0, total: filesToUpload.length })
-        try {
-          const { failed } = await onUploadPhotos(entryId, filesToUpload, {
-            onProgress: p => setUploadProgress({ done: p.done, total: p.total }),
-          })
-          setPendingFiles(failed)
-          if (failed.length > 0) {
-            toast.error(t('journey.editor.uploadPartialFailed', { failed: String(failed.length), total: String(filesToUpload.length) }))
-          }
-        } catch (err) {
-          toast.error(getApiErrorMessage(err, t('journey.editor.uploadFailed')))
-        } finally {
-          setUploadProgress(null)
-        }
-      }
-      // link gallery photos that were picked before save
-      if (pendingLinkIds.length > 0 && entryId) {
-        for (const photoId of pendingLinkIds) {
-          try { await journeyApi.linkPhoto(entryId, photoId) } catch {}
-        }
-      }
-      if (pendingProviderGroups.length > 0 && entryId && onAddProviderPhotos) {
-        const failed: PendingProviderGroup[] = []
-        for (const group of pendingProviderGroups) {
-          try { await onAddProviderPhotos(entryId, group) } catch { failed.push(group) }
-        }
-        if (failed.length > 0) {
-          setPendingProviderGroups(failed)
-          toast.error(t('journey.editor.externalPhotosPartialFailed', { failed: String(failed.length), total: String(pendingProviderGroups.length) }))
-          return
-        }
-        setPendingProviderGroups([])
-      }
-      onDone()
-    } catch (err) {
-      // Neither the page callback nor journeyStore toasts, so without this the
-      // whole entry just fails to save with no sign of it.
-      toast.error(getApiErrorMessage(err, t('journey.settings.saveFailed')))
-      return
-    } finally {
-      setSaving(false)
-    }
-  }
+  const header = (
+    <DialogHeader
+      tile={<DialogTile><NotebookPen size={20} strokeWidth={1.9} className="text-content-muted" /></DialogTile>}
+      tint={NEUTRAL_TINT}
+      labelId={labelId}
+      onClose={handleClose}
+      eyebrow={entry.id === 0 ? t('journey.detail.newEntry') : t('journey.detail.editEntry')}
+      titleInput={{
+        value: title,
+        onChange: setTitle,
+        label: t('journey.editor.titlePlaceholder'),
+        placeholder: t('journey.editor.titlePlaceholder'),
+      }}
+    />
+  )
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files
-    if (!files?.length) return
-    // Queue files locally until Save so cancel/close actually discards. This
-    // keeps photo behavior consistent with text fields — no silent persistence.
-    const normalized = await normalizeImageFiles(files)
-    setPendingFiles(prev => [...prev, ...normalized])
-  }
-
-  const contextLocation = isValidGeoPoint({ lat: locationLat ?? Number.NaN, lng: locationLng ?? Number.NaN })
-    ? { lat: locationLat!, lng: locationLng!, name: locationName || undefined }
-    : null
-
-  // The route switch belongs to an entry that is a stop, or was one: an entry
-  // without a point was never on the route, and a new one is not on it yet.
-  const offersStatsToggle = entry.id > 0 && (contextLocation != null || !!entry.stats_excluded)
-
-  const handleUseCurrentLocation = async () => {
-    if (locating) return
-    setLocating(true)
-    try {
-      const pos = await getCurrentPositionOnce()
-      // Fill coordinates right away; the name is refined below once the
-      // reverse geocode comes back.
-      const fallbackName = `${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`
-      if (locationTimerRef.current) clearTimeout(locationTimerRef.current)
-      setLocationSearching(false)
-      setLocationLat(pos.lat)
-      setLocationLng(pos.lng)
-      setLocationName(fallbackName)
-      setLocationQuery('')
-      setLocationResults([])
-      setShowLocationResults(false)
-      try {
-        const data = await mapsApi.reverse(pos.lat, pos.lng, language)
-        const name = data.name || data.address
-        // Only replace the coordinate fallback — don't clobber a search
-        // result the user may have picked while the reverse call was in flight.
-        if (name) setLocationName(prev => (prev === fallbackName ? name : prev))
-      } catch { /* best effort — keep the coordinate fallback */ }
-    } catch (err) {
-      toast.error(t(geoOnceErrorKey(err)))
-    } finally {
-      setLocating(false)
-    }
-  }
+  const footer = (
+    <DialogFooter>
+      <FooterSpacer />
+      <DialogButton onClick={handleClose}>{t('common.cancel')}</DialogButton>
+      <DialogButton variant="primary" onClick={() => void handleSave()} disabled={saving}>
+        {saving ? t('common.saving') : t('common.save')}
+      </DialogButton>
+    </DialogFooter>
+  )
 
   return (
-    <div className="fixed inset-0 z-[9999]" style={{ background: 'rgba(9,9,11,0.6)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)' }}>
-      {/* The modal itself is constrained to the feed column on desktop so it
-          centers there — but the backdrop stays full-width (covering the map
-          too) for a uniform dim/blur across the whole page. */}
-      <div
-        className="absolute inset-0 flex items-end sm:items-center sm:justify-center sm:p-5"
-      >
-        <div className="bg-white dark:bg-zinc-900 rounded-t-[24px] sm:rounded-[24px] shadow-[0_20px_40px_rgba(0,0,0,0.2)] sm:max-w-[1040px] w-full flex flex-col overflow-hidden h-full sm:h-auto sm:max-h-[90vh]" style={{ paddingBottom: 'var(--bottom-nav-h)' }}>
-
-
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-700">
-          <h2 className="text-[16px] font-bold text-zinc-900 dark:text-white">{entry.id === 0 ? t('journey.detail.newEntry') : t('journey.detail.editEntry')}</h2>
-          <button type="button" onClick={handleClose} className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 items-stretch">
-          <div className="flex flex-col gap-4 min-w-0">
-          <input
-            value={title}
-            onChange={e => setTitle(e.target.value)}
-            placeholder={t('journey.editor.titlePlaceholder')}
-            className="w-full text-[20px] font-medium bg-transparent border-0 border-b border-transparent focus:border-zinc-300 dark:focus:border-zinc-600 outline-none text-zinc-900 dark:text-white placeholder:text-zinc-400 pb-2"
-          />
-
-          <div>
-            <input ref={fileRef} type="file" accept="image/*" multiple onChange={handleFileChange} onClick={e => { (e.target as HTMLInputElement).value = '' }} className="hidden" />
-            <input ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={handleFileChange} onClick={e => { (e.target as HTMLInputElement).value = '' }} className="hidden" />
-            <div className="flex gap-2">
-              <button type="button"
-                onClick={() => { setPhotoTab('upload'); setShowGalleryPick(false); fileRef.current?.click() }}
-                disabled={saving}
-                className="flex-1 border border-dashed border-zinc-200 dark:border-zinc-700 rounded-xl py-4 text-[12px] text-zinc-500 hover:border-zinc-400 dark:hover:border-zinc-500 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                {uploadProgress ? (
-                  <><div className="w-3.5 h-3.5 border-2 border-zinc-300 border-t-zinc-600 rounded-full animate-spin" /> {t('journey.editor.uploadingProgress', { done: String(uploadProgress.done), total: String(uploadProgress.total) })}</>
-                ) : (
-                  <><Plus size={13} /> {t('journey.editor.uploadPhotos')}</>
-                )}
-              </button>
-              {galleryPhotos.length > 0 && (
+    <>
+      <DialogShell onClose={handleClose} labelledBy={labelId} width="wide" blocked={confirmDiscard} covered={providerPickerOpen} header={header} footer={footer}>
+        <div className="grid grid-cols-1 items-stretch gap-x-6 gap-y-5 md:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-5">
+            <div>
+              <input ref={fileRef} type="file" accept="image/*,video/*" multiple onChange={handleFileChange} onClick={e => { (e.target as HTMLInputElement).value = '' }} className="hidden" />
+              <input ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={handleFileChange} onClick={e => { (e.target as HTMLInputElement).value = '' }} className="hidden" />
+              <div className="flex gap-2" style={fs(14, 'body')}>
                 <button type="button"
-                  onClick={() => { setPhotoTab('gallery'); setShowGalleryPick(!showGalleryPick) }}
-                  className={`flex-1 border rounded-xl py-4 text-[12px] text-zinc-500 flex items-center justify-center gap-1.5 ${
-                    showGalleryPick
-                      ? 'border-zinc-900 dark:border-white bg-zinc-50 dark:bg-zinc-800'
-                      : 'border-dashed border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                  }`}
+                  onClick={() => { setPhotoTab('upload'); setShowGalleryPick(false); fileRef.current?.click() }}
+                  disabled={saving}
+                  className={`${SOURCE} ${SOURCE_OFF} flex-1`}
                 >
-                  <Image size={13} /> {t('journey.editor.fromGallery')}
+                  <span className={SOURCE_TILE}>
+                    {uploadProgress ? <Loader2 size={16} className="animate-spin" /> : <ImagePlus size={16} />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {uploadProgress
+                      ? t('journey.editor.uploadingProgress', { done: String(uploadProgress.done), total: String(uploadProgress.total) })
+                      : t('journey.editor.uploadPhotos')}
+                  </span>
+                  {!uploadProgress && (
+                    <span className="grid h-6 w-6 flex-none place-items-center rounded-full bg-accent text-accent-text"><Plus size={13} strokeWidth={2.4} /></span>
+                  )}
                 </button>
-              )}
-              <button type="button"
-                onClick={() => { setPhotoTab('upload'); setShowGalleryPick(false); cameraRef.current?.click() }}
-                disabled={saving}
-                aria-label={t('journey.photo.add')}
-                title={t('journey.photo.add')}
-                className="border border-dashed border-zinc-200 dark:border-zinc-700 rounded-xl px-4 text-[12px] text-zinc-500 hover:border-zinc-400 dark:hover:border-zinc-500 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center justify-center disabled:opacity-50"
-              >
-                <Camera size={14} />
-              </button>
-              <button type="button"
-                onClick={() => { setPhotoTab('external'); setShowGalleryPick(false) }}
-                disabled={saving}
-                className={`flex-1 border rounded-lg py-4 text-[12px] text-zinc-500 flex items-center justify-center gap-1.5 ${
-                  photoTab === 'external'
-                    ? 'border-zinc-900 dark:border-white bg-zinc-50 dark:bg-zinc-800'
-                    : 'border-dashed border-zinc-200 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <Image size={13} /> {t('journey.editor.externalPhotos') || 'External photos'}
-              </button>
-            </div>
-
-            {/* Gallery picker — directly below buttons. Safari collapses
-                `aspect-square` items inside an overflow-scroll grid, so
-                the square is enforced with a padding-top spacer + an
-                absolutely positioned image (works across all browsers). */}
-            {showGalleryPick && (
-              <div className="mt-2 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 bg-zinc-50 dark:bg-zinc-800/50">
-                <div className="grid grid-cols-5 sm:grid-cols-6 gap-1.5 max-h-[160px] overflow-y-auto">
-                  {availableGalleryPhotos.map(gp => (
-                    <button
-                      type="button"
-                      key={gp.id}
-                      aria-label={t('journey.editor.fromGallery')}
-                      onClick={async () => {
-                        if (entry.id > 0) {
-                          try {
-                            const linked = await journeyApi.linkPhoto(entry.id, gp.id)
-                            if (linked) setPhotos(prev => [...prev, linked])
-                          } catch {}
-                        } else {
-                          setPendingLinkIds(prev => [...prev, gp.id])
-                          setPhotos(prev => [...prev, gp])
-                        }
-                      }}
-                      className="relative block w-full rounded-xl overflow-hidden border-0 p-0 bg-transparent cursor-pointer hover:ring-2 hover:ring-zinc-900 dark:hover:ring-white hover:ring-offset-1 dark:hover:ring-offset-zinc-900 transition-all"
-                      style={{ paddingTop: '100%' }}
-                    >
-                      <img src={photoUrl(gp)} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" onError={e => { const img = e.currentTarget; const orig = photoUrl(gp, 'original'); if (!img.src.includes('/original')) img.src = orig }} />
-                    </button>
-                  ))}
-                  {availableGalleryPhotos.length === 0 && (
-                    <div className="col-span-full text-center py-3 text-[11px] text-zinc-400">{t('journey.editor.allPhotosAdded')}</div>
-                  )}
-                </div>
+                {galleryPhotos.length > 0 && (
+                  <button type="button"
+                    onClick={() => { setPhotoTab('gallery'); setShowGalleryPick(!showGalleryPick) }}
+                    aria-pressed={showGalleryPick}
+                    className={`${SOURCE} flex-1 ${showGalleryPick ? SOURCE_ON : SOURCE_OFF}`}
+                  >
+                    <span className={SOURCE_TILE}><Image size={16} /></span>
+                    <span className="min-w-0 flex-1 truncate">{t('journey.editor.fromGallery')}</span>
+                  </button>
+                )}
+                {/* Only where a camera is plausibly attached to the thing you are typing
+                    on. On a desktop it was a second button to the same file dialog with a
+                    different icon (discussion #2299); the phone shell has its own sheet,
+                    and this dialog is what a tablet gets. */}
+                <Tooltip label={t('journey.photo.add')}>
+                  <button type="button"
+                    onClick={() => { setPhotoTab('upload'); setShowGalleryPick(false); cameraRef.current?.click() }}
+                    disabled={saving}
+                    aria-label={t('journey.photo.add')}
+                    className={`${SOURCE} ${SOURCE_OFF} pe-2 md:hidden`}
+                  >
+                    <span className={SOURCE_TILE}><Camera size={16} /></span>
+                  </button>
+                </Tooltip>
+                {/* Only where the install has a photo provider (Immich, Synology) switched
+                    on, as on the phone: a source that can only say "nothing connected"
+                    is not worth its width, and the other two share the row instead. */}
+                {photoProvidersOn && (
+                  <button type="button"
+                    onClick={() => { setPhotoTab('external'); setShowGalleryPick(false) }}
+                    disabled={saving}
+                    aria-pressed={photoTab === 'external'}
+                    className={`${SOURCE} flex-1 ${photoTab === 'external' ? SOURCE_ON : SOURCE_OFF}`}
+                  >
+                    <span className={SOURCE_TILE}><Image size={16} /></span>
+                    <span className="min-w-0 flex-1 truncate">{t('journey.editor.externalPhotos') || 'External photos'}</span>
+                  </button>
+                )}
               </div>
-            )}
-            {photoTab === 'external' && (
-              <div className="mt-2 flex flex-col border border-zinc-200 dark:border-zinc-700 rounded-xl overflow-hidden bg-zinc-50 dark:bg-zinc-800/50" style={{ height: 'min(56vh, 520px)' }}>
-                <div className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-700 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 truncate">
-                      {t('journey.editor.externalPhotosFor', { date: new Date(entryDate + 'T00:00:00').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) })}
-                    </p>
-                    <p className="text-[10px] text-zinc-400 truncate">
-                      {contextLocation?.name
-                        ? `${t('journey.editor.externalPhotosNearby') || 'Nearby photos first'} · ${contextLocation.name}`
-                        : (t('journey.editor.externalPhotosNoLocation') || 'All photos from this day')}
-                    </p>
-                  </div>
-                  {pendingProviderGroups.length > 0 && (
-                    <button type="button" onClick={() => setPendingProviderGroups([])} className="text-[10px] text-zinc-500 hover:text-zinc-900 dark:hover:text-white whitespace-nowrap">
-                      {pendingProviderGroups.reduce((sum, group) => sum + group.assetIds.length, 0)} {t('journey.editor.externalPhotosQueued') || 'queued'} · {t('common.clear') || 'Clear'}
-                    </button>
-                  )}
-                </div>
-                {providersLoading ? (
-                  <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" /></div>
-                ) : availableProviders.length === 0 ? (
-                  <div className="text-center py-10 px-4 text-[12px] text-zinc-500">{t('journey.editor.externalPhotosUnavailable') || 'No connected photo providers are available.'}</div>
-                ) : (
-                  <div className="h-full min-h-0 flex flex-col">
-                    <div className="flex gap-1 px-3 py-2 border-b border-zinc-200 dark:border-zinc-700 overflow-x-auto">
-                      {availableProviders.map(provider => (
-                        <button type="button"
-                          key={provider.id}
-                          data-testid={`journey-external-provider-${provider.id}`}
-                          onClick={() => setExternalProvider(provider.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap ${externalProvider === provider.id ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700'}`}
-                        >
-                          {provider.name}
-                        </button>
-                      ))}
-                    </div>
-                    {activeExternalProvider && (
-                      <div className="flex-1 min-h-0">
-                        <ProviderPicker
-                          key={`${activeExternalProvider}-${entryDate}`}
-                          provider={activeExternalProvider}
-                          userId={userId}
-                          entries={[entry]}
-                          trips={trips}
-                          existingAssetIds={providerExistingAssetIds}
-                          initialDate={entryDate}
-                          contextLocation={contextLocation}
-                          initialEntryId={entry.id || null}
-                          embedded
-                          onClose={() => setExternalProvider(null)}
-                          onAdd={async groups => {
-                            setPendingProviderGroups(previous => {
-                              const next = [...previous]
-                              for (const group of groups) {
-                                const existing = next.find(item => item.provider === activeExternalProvider && item.passphrase === group.passphrase)
-                                if (existing) {
-                                  const seen = new Set(existing.assetIds)
-                                  group.assetIds.forEach((assetId, index) => {
-                                    if (seen.has(assetId)) return
-                                    seen.add(assetId)
-                                    existing.assetIds.push(assetId)
-                                    existing.mediaTypes?.push(group.mediaTypes?.[index] || 'image')
-                                  })
-                                } else {
-                                  next.push({ ...group, provider: activeExternalProvider })
-                                }
-                              }
-                              return next
-                            })
-                            setExternalProvider(null)
-                          }}
-                        />
-                      </div>
+
+              {/* The gallery picker, directly below the buttons. Safari collapses
+                  `aspect-square` items inside an overflow-scroll grid, so the square
+                  is enforced with a padding-top spacer and an absolutely positioned
+                  image (works across all browsers). */}
+              {showGalleryPick && (
+                <div className={`${PHOTO_PANEL} p-3`}>
+                  <div className="grid max-h-[160px] grid-cols-5 gap-1.5 overflow-y-auto sm:grid-cols-6">
+                    {availableGalleryPhotos.map(gp => (
+                      <button
+                        type="button"
+                        key={gp.id}
+                        aria-label={t('journey.editor.fromGallery')}
+                        onClick={() => pickGalleryPhoto(gp)}
+                        className="relative block w-full cursor-pointer overflow-hidden rounded-[10px] border-0 bg-transparent p-0 transition-shadow hover:ring-2 hover:ring-accent"
+                        style={{ paddingTop: '100%' }}
+                      >
+                        {posterlessVideo(gp) ? (
+                          <ClipTile />
+                        ) : (
+                          <img src={photoUrl(gp)} alt="" className="absolute inset-0 h-full w-full object-cover" loading="lazy" onError={thumbnailFallback(gp)} />
+                        )}
+                      </button>
+                    ))}
+                    {availableGalleryPhotos.length === 0 && (
+                      <div className="col-span-full py-3 text-center text-content-faint" style={fs(11)}>{t('journey.editor.allPhotosAdded')}</div>
                     )}
                   </div>
-                )}
-              </div>
-            )}
-            {(photos.length > 0 || pendingFiles.length > 0) && (
-              <div className="mt-3">
-                <div className="flex flex-wrap gap-2">
+                </div>
+              )}
+              {photoTab === 'external' && photoProvidersOn && !activeExternalProvider && (
+                providersLoading ? (
+                  <div className="flex justify-center py-4"><Loader2 size={20} className="animate-spin text-content-faint" /></div>
+                ) : (
+                  <div className="py-3 text-center text-caption text-content-muted">{t('journey.editor.externalPhotosUnavailable')}</div>
+                )
+              )}
+              {queuedProviderPhotos > 0 && (
+                <button type="button" onClick={() => setPendingProviderGroups([])} className="mt-2 inline-flex items-center gap-1.5 whitespace-nowrap text-caption text-content-muted hover:text-content">
+                  <span>{queuedProviderPhotos} {t('journey.editor.externalPhotosQueued')}</span>{' '}
+                  <span className="font-semibold text-content">{t('common.clear')}</span>
+                </button>
+              )}
+              {(photos.length > 0 || pendingFiles.length > 0) && (
+                <div className="mt-3 flex flex-wrap gap-2">
                   {photos.map((p, idx) => (
-                    <div key={p.id} className={`w-20 h-20 rounded-xl overflow-hidden relative group ${idx === 0 && photos.length > 1 ? 'ring-2 ring-zinc-900 dark:ring-white ring-offset-1 dark:ring-offset-zinc-900' : ''}`}>
-                      <img src={photoUrl(p)} className="w-full h-full object-cover" alt="" onError={e => { const img = e.currentTarget; const orig = photoUrl(p, 'original'); if (!img.src.includes('/original')) img.src = orig }} />
+                    <div key={p.id}
+                      {...(canReorder ? photoOrder.dragProps(idx) : {})}
+                      className={`group relative h-20 w-20 overflow-hidden rounded-[12px] ${canReorder ? 'cursor-grab active:cursor-grabbing' : ''} ${idx === 0 && photos.length > 1 ? 'ring-2 ring-accent ring-offset-1 ring-offset-surface-card' : ''} ${photoOrder.overIndex === idx && photoOrder.dragIndex !== idx ? 'outline outline-2 outline-offset-2 outline-[color:var(--accent)]' : ''}`}
+                      style={photoOrder.dragIndex === idx ? { opacity: 0.4 } : undefined}>
+                      {posterlessVideo(p) ? (
+                        <ClipTile />
+                      ) : (
+                        <img src={photoUrl(p)} className="h-full w-full object-cover" alt="" onError={thumbnailFallback(p)} />
+                      )}
                       {idx === 0 && photos.length > 1 && (
-                        <span className="absolute bottom-0.5 left-0.5 px-1 py-px rounded text-[8px] font-bold bg-zinc-900/70 text-white">{t('journey.editor.photoFirst')}</span>
+                        <span className={`absolute bottom-0.5 start-0.5 rounded px-1 py-px font-bold ${ON_PHOTO}`} style={fs(8)}>{t('journey.editor.photoFirst')}</span>
                       )}
                       {idx > 0 && photos.length > 1 && (
                         <button type="button"
-                          onClick={e => {
-                            e.stopPropagation()
-                            const prevOrder = photos
-                            const next = [...photos]
-                            const [moved] = next.splice(idx, 1)
-                            next.unshift(moved)
-                            setPhotos(next)
-                            // The order is shared: other members, the share view and the
-                            // PDF all read it, so a rejected write has to go back. Every
-                            // write is awaited first — snapping back on the first
-                            // rejection would do it while the rest are still landing.
-                            void (async () => {
-                              const results = await Promise.allSettled(next.map((ph, i) => journeyApi.updatePhoto(ph.id, { sort_order: i })))
-                              const rejected = results.filter(r => r.status === 'rejected') as PromiseRejectedResult[]
-                              if (rejected.length === 0) return
-                              toast.error(getApiErrorMessage(rejected[0].reason, t('common.error')))
-                              // Only a run where nothing landed can be put back: with a
-                              // partial one the server already holds part of the new
-                              // order, and hiding that would be the worse lie.
-                              if (rejected.length === results.length) setPhotos(prevOrder)
-                            })()
-                          }}
-                          className="absolute bottom-0.5 left-0.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[8px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity"
+                          onClick={e => { e.stopPropagation(); photoOrder.makeFirst(idx) }}
+                          className={`absolute bottom-0.5 start-0.5 rounded px-1.5 py-0.5 font-semibold ${ON_TILE_HOVER} ${ON_PHOTO}`}
+                          style={fs(8)}
                         >
                           {t('journey.editor.makeFirst')}
                         </button>
                       )}
-                      <button type="button"
-                        onClick={async (e) => {
-                          e.stopPropagation()
-                          setPhotos(prev => prev.filter(x => x.id !== p.id))
-                          if (entry.id > 0) {
-                            // unlink from entry; gallery row is preserved
-                            try { await journeyApi.unlinkPhoto(entry.id, p.id) } catch {}
-                          } else {
-                            setPendingLinkIds(prev => prev.filter(id => id !== p.id))
-                          }
-                        }}
-                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <X size={10} />
-                      </button>
+                      <Tooltip label={t('common.delete')}>
+                        <button type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void removePhoto(p)
+                          }}
+                          aria-label={t('common.delete')}
+                          className={PHOTO_REMOVE}
+                        >
+                          <X size={10} />
+                        </button>
+                      </Tooltip>
                     </div>
                   ))}
                   {pendingFiles.map((f, i) => (
-                    <div key={`pending-${i}`} className="w-20 h-20 rounded-xl overflow-hidden relative group">
-                      <img src={pendingUrls[i]} className="w-full h-full object-cover" alt="" />
-                      <button type="button"
-                        onClick={() => setPendingFiles(prev => prev.filter((_, j) => j !== i))}
-                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <X size={10} />
-                      </button>
+                    <div key={`pending-${i}`} className="group relative h-20 w-20 overflow-hidden rounded-[12px]">
+                      {/* A clip in an <img> is a broken-image glyph (issue #2341). The
+                          same object URL in a <video> shows its first frame, which is
+                          the preview the poster frame will become after saving. */}
+                      {isVideoFile(f) ? (
+                        <video src={pendingUrls[i]} className="h-full w-full object-cover" muted playsInline preload="metadata" />
+                      ) : (
+                        <img src={pendingUrls[i]} className="h-full w-full object-cover" alt="" />
+                      )}
+                      <Tooltip label={t('common.delete')}>
+                        <button type="button"
+                          onClick={() => setPendingFiles(prev => prev.filter((_, j) => j !== i))}
+                          aria-label={t('common.delete')}
+                          className={PHOTO_REMOVE}
+                        >
+                          <X size={10} />
+                        </button>
+                      </Tooltip>
                     </div>
                   ))}
                 </div>
-              </div>
+              )}
+            </div>
+
+            <div className="flex min-h-[220px] flex-1 flex-col overflow-hidden rounded-[10px] border border-edge bg-surface-input trek-field-focus">
+              <MarkdownToolbar textareaRef={storyRef} onUpdate={setStory} />
+              {/* Written like a long text: Ctrl/Cmd+Enter stays with the story instead of saving the entry. */}
+              <textarea
+                ref={storyRef}
+                data-keeps-ctrl-enter
+                value={story}
+                onChange={e => setStory(e.target.value)}
+                placeholder={t('journey.editor.writeStory')}
+                rows={6}
+                className="w-full flex-1 resize-none border-0 bg-transparent px-3 py-2.5 text-content outline-none placeholder:text-content-faint dark:bg-transparent"
+                style={{ ...fs(14, 'body'), minHeight: 144 }}
+              />
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-5">
+            {/* Pros & Cons: gone entirely when the journey does not keep a verdict */}
+            {showVerdict && (
+              <DialogSection icon={ListChecks} label={t('journey.editor.prosCons')}>
+                <div className="grid grid-cols-2 gap-3 rounded-[14px] border border-edge-faint bg-surface-secondary p-3">
+                  <VerdictColumn
+                    list="pros"
+                    label={t('journey.editor.pros')}
+                    placeholder={t('journey.editor.proPlaceholder')}
+                    removeLabel={t('common.delete')}
+                    addLabel={t('journey.editor.addAnother')}
+                    items={pros}
+                    rowRef={verdictRowRef}
+                    onChange={(i, value) => { const next = [...pros]; next[i] = value; setPros(next) }}
+                    onAddRow={i => addVerdictRow('pros', i)}
+                    onRemove={i => setPros(pros.filter((_, j) => j !== i))}
+                  />
+                  <VerdictColumn
+                    list="cons"
+                    label={t('journey.editor.cons')}
+                    placeholder={t('journey.editor.conPlaceholder')}
+                    removeLabel={t('common.delete')}
+                    addLabel={t('journey.editor.addAnother')}
+                    items={cons}
+                    rowRef={verdictRowRef}
+                    onChange={(i, value) => { const next = [...cons]; next[i] = value; setCons(next) }}
+                    onAddRow={i => addVerdictRow('cons', i)}
+                    onRemove={i => setCons(cons.filter((_, j) => j !== i))}
+                  />
+                </div>
+              </DialogSection>
             )}
-          </div>
 
-          <div className="flex-1 flex flex-col min-h-[220px] border border-zinc-200 dark:border-zinc-700 rounded-xl overflow-hidden focus-within:border-zinc-400 dark:focus-within:border-zinc-500">
-            <MarkdownToolbar textareaRef={storyRef} onUpdate={setStory} />
-            <textarea
-              ref={storyRef}
-              value={story}
-              onChange={e => setStory(e.target.value)}
-              placeholder={t('journey.editor.writeStory')}
-              rows={6}
-              style={{ minHeight: '144px' }}
-              className="w-full flex-1 px-3 py-2.5 text-[14px] bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white outline-none resize-none border-0"
-            />
-          </div>
-
-          </div>
-
-          <div className="flex flex-col gap-4 min-w-0">
-          {/* Pros & Cons */}
-          <div className="bg-zinc-50 dark:bg-zinc-800/50 rounded-2xl p-5">
-            <div className="mb-4">
-              <span className="text-[11px] font-semibold tracking-[0.12em] uppercase text-zinc-500">{t('journey.editor.prosCons')}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              {/* Pros */}
-              <div>
-                <div className="flex items-center gap-[7px] mb-2.5">
-                  <div className="w-4 h-4 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center">
-                    <Check size={9} className="text-green-700 dark:text-green-400" strokeWidth={3.5} />
-                  </div>
-                  <span className="text-[12px] font-semibold text-green-700 dark:text-green-400">{t('journey.editor.pros')}</span>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  {pros.map((p, i) => (
-                    <div key={i} className="flex items-center gap-2 h-9 px-3 border rounded-[10px] border-zinc-200 dark:border-zinc-700">
-                      <span className="w-[5px] h-[5px] rounded-full bg-green-500 flex-shrink-0" />
-                      <input
-                        value={p}
-                        onChange={e => { const next = [...pros]; next[i] = e.target.value; setPros(next) }}
-                        placeholder={t('journey.editor.proPlaceholder')}
-                        className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-green-400 dark:placeholder:text-green-600"
-                      />
-                      {pros.length > 1 && (
-                        <button type="button" onClick={() => setPros(pros.filter((_, j) => j !== i))} className="p-1 text-green-300 dark:text-green-700 hover:text-green-600 dark:hover:text-green-400 flex-shrink-0">
-                          <X size={13} strokeWidth={2.5} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  <button type="button"
-                    onClick={() => setPros([...pros, ''])}
-                    className="flex items-center justify-center gap-1.5 h-9 w-full border border-dashed border-green-200 dark:border-green-800/40 rounded-[10px] text-[12px] font-medium text-green-700 dark:text-green-400 hover:border-green-300 dark:hover:border-green-700 transition-colors"
-                  >
-                    <Plus size={13} strokeWidth={2.5} /> {t('journey.editor.addAnother')}
-                  </button>
-                </div>
+            {/* Tags: the same field the phone sheet has, and what the journal search filters by */}
+            <DialogSection icon={Tags} label={t('journey.editor.tags')}>
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-edge bg-surface-input px-3 py-2 trek-field-focus">
+                {tags.map(tag => (
+                  <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-surface-tertiary px-2.5 py-1 font-semibold text-content" style={fs(12, 'caption')}>
+                    {tag}
+                    <button type="button" onClick={() => setTags(prev => prev.filter(x => x !== tag))} aria-label={`${t('common.delete')}: ${tag}`} className="text-content-faint hover:text-content">
+                      <X size={10} strokeWidth={2.5} />
+                    </button>
+                  </span>
+                ))}
+                <input
+                  value={tagInput}
+                  onChange={e => setTagInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault()
+                      addTag()
+                    }
+                  }}
+                  onBlur={addTag}
+                  placeholder={t('journey.editor.tagsPlaceholder')}
+                  aria-label={t('journey.editor.tags')}
+                  className="min-w-[120px] flex-1 border-0 bg-transparent py-0.5 text-content outline-none placeholder:text-content-faint"
+                  style={fs(13, 'body')}
+                />
               </div>
+            </DialogSection>
 
-              {/* Cons */}
-              <div>
-                <div className="flex items-center gap-[7px] mb-2.5">
-                  <div className="w-4 h-4 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
-                    <Minus size={9} className="text-red-700 dark:text-red-400" strokeWidth={3.5} />
-                  </div>
-                  <span className="text-[12px] font-semibold text-red-700 dark:text-red-400">{t('journey.editor.cons')}</span>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  {cons.map((c, i) => (
-                    <div key={i} className="flex items-center gap-2 h-9 px-3 border rounded-[10px] border-zinc-200 dark:border-zinc-700">
-                      <span className="w-[5px] h-[5px] rounded-full bg-red-500 flex-shrink-0" />
-                      <input
-                        value={c}
-                        onChange={e => { const next = [...cons]; next[i] = e.target.value; setCons(next) }}
-                        placeholder={t('journey.editor.conPlaceholder')}
-                        className="flex-1 min-w-0 bg-transparent border-none outline-none text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-red-400 dark:placeholder:text-red-600"
-                      />
-                      {cons.length > 1 && (
-                        <button type="button" onClick={() => setCons(cons.filter((_, j) => j !== i))} className="p-1 text-red-300 dark:text-red-700 hover:text-red-600 dark:hover:text-red-400 flex-shrink-0">
-                          <X size={13} strokeWidth={2.5} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                  <button type="button"
-                    onClick={() => setCons([...cons, ''])}
-                    className="flex items-center justify-center gap-1.5 h-9 w-full border border-dashed border-red-200 dark:border-red-800/40 rounded-[10px] text-[12px] font-medium text-red-700 dark:text-red-400 hover:border-red-300 dark:hover:border-red-700 transition-colors"
-                  >
-                    <Plus size={13} strokeWidth={2.5} /> {t('journey.editor.addAnother')}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            {/* Time sat in state and went to the server, it just had no input here — so a
+            {/* Time sat in state and went to the server, it just had no input here, so a
                 draft's auto-stamped clock time showed up in the timeline, the map, the PDF
-                and the public share, and the desktop had no way to correct it (#1614). */}
-            {/* 136px, not 104: the custom picker adds a clock button and, in 12h,
-                shows "2:30 PM" where the native input showed a fixed-width HH:MM. */}
-            <div className="grid grid-cols-[1fr_136px] gap-2">
-              <div>
-                <label className="text-[10px] font-semibold tracking-[0.12em] uppercase text-zinc-500 block mb-1.5">{t('journey.editor.date')}</label>
+                and the public share, and the desktop had no way to correct it (#1614).
+                The row is split in the date's favour: a long localized date ("12. Sept.
+                2026") wrapped onto a second line while the time field sat half empty
+                beside it. 112px holds the clock button plus "2:30 PM" in 12h, and no more. */}
+            <DialogSection icon={CalendarClock} label={t('journey.editor.date')}>
+              <div className="grid grid-cols-[minmax(0,1fr)_112px] items-start gap-3">
                 <DatePicker value={entryDate} onChange={setEntryDate} tripDates={tripDates} />
-              </div>
-              <div>
-                <label className="text-[10px] font-semibold tracking-[0.12em] uppercase text-zinc-500 block mb-1.5">{t('mobileJourney.time')}</label>
                 {/* A native <input type="time"> paints 12h or 24h from the browser
-                    locale, and no attribute overrides it — so it ignored the user's
+                    locale, and no attribute overrides it, so it ignored the user's
                     setting outright (#2067). The rest of TREK has used this picker
                     for exactly that reason; the journey editor was never migrated. */}
                 <CustomTimePicker value={entryTime} onChange={setEntryTime} />
               </div>
-            </div>
-            <div className="relative">
-              <label className="text-[10px] font-semibold tracking-[0.12em] uppercase text-zinc-500 block mb-1.5">{t('journey.editor.location')}</label>
+            </DialogSection>
+
+            {tripSuggestion.trip && (
+              <div className="flex flex-col gap-2.5 rounded-[14px] border border-edge-faint bg-surface-secondary px-3 py-2.5">
+                <div className="flex items-start gap-3">
+                  <span className="grid h-8 w-8 flex-none place-items-center rounded-[10px] bg-surface-card text-content-muted shadow-sm"><Briefcase size={15} /></span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-content [overflow-wrap:anywhere]" style={fs(12.5, 'body')}>{tripSuggestion.trip.title}</div>
+                    <div className="mt-0.5 leading-snug text-content-muted" style={fs(11)}>{t('journey.editor.tripSuggestionHint')}</div>
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <DialogButton onClick={tripSuggestion.dismiss}>{t('journey.editor.tripSuggestionLater')}</DialogButton>
+                  <DialogButton variant="primary" onClick={() => void tripSuggestion.link()} disabled={tripSuggestion.linking}>{t('journey.trips.linkTrip')}</DialogButton>
+                </div>
+              </div>
+            )}
+
+            {/* The location is a free-text search, so it gets the whole width. */}
+            <DialogSection icon={MapPin} label={t('journey.editor.location')} className="relative">
               <div className="relative">
                 <input
+                  id={`${labelId}-location`}
+                  aria-label={t('journey.editor.location')}
                   value={locationQuery || locationName}
-                  onChange={e => {
-                    const q = e.target.value
-                    setLocationQuery(q)
-                    setShowLocationResults(true)
-                    if (locationTimerRef.current) clearTimeout(locationTimerRef.current)
-                    if (q.trim().length >= 2) {
-                      locationTimerRef.current = setTimeout(async () => {
-                        setLocationSearching(true)
-                        try {
-                          const res = await mapsApi.search(q)
-                          setLocationResults((res.places || []).slice(0, 6).map((p: Record<string, unknown>) => ({
-                            name: typeof p.name === 'string' ? p.name : '',
-                            address: typeof p.address === 'string' ? p.address : undefined,
-                            lat: Number(p.lat),
-                            lng: Number(p.lng),
-                            location_type: mapLocationType(p),
-                          })))
-                        } catch { setLocationResults([]) }
-                        finally { setLocationSearching(false) }
-                      }, 400)
-                    } else {
-                      setLocationResults([])
-                    }
-                  }}
+                  onChange={e => searchLocation(e.target.value)}
                   onFocus={() => { if (locationResults.length > 0) setShowLocationResults(true) }}
                   placeholder={t('journey.editor.searchLocation')}
-                  className="w-full pl-3 pr-9 py-2 border border-zinc-200 dark:border-zinc-700 rounded-lg text-[13px] bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white outline-none focus:border-zinc-400 dark:focus:border-zinc-500"
+                  className={`${INPUT} pe-9`}
                 />
-                <button
-                  type="button"
-                  onClick={handleUseCurrentLocation}
-                  disabled={locating}
-                  title={t('journey.editor.useCurrentLocation')}
-                  aria-label={t('journey.editor.useCurrentLocation')}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 disabled:opacity-50"
-                >
-                  {locating
-                    ? <div className="w-3.5 h-3.5 border-2 border-zinc-300 border-t-zinc-600 rounded-full animate-spin" />
-                    : <Locate size={14} />}
-                </button>
+                <Tooltip label={t('journey.editor.useCurrentLocation')}>
+                  <button
+                    type="button"
+                    onClick={handleUseCurrentLocation}
+                    disabled={locating}
+                    aria-label={t('journey.editor.useCurrentLocation')}
+                    className="absolute end-1 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-[8px] text-content-faint hover:bg-surface-hover hover:text-content disabled:cursor-default disabled:opacity-50"
+                  >
+                    {locating ? <Loader2 size={14} className="animate-spin" /> : <Locate size={14} />}
+                  </button>
+                </Tooltip>
               </div>
               {showLocationResults && locationResults.length > 0 && (
                 <>
                   <div role="presentation" className="fixed inset-0 z-[99]" onClick={() => setShowLocationResults(false)} />
-                  <div className="absolute left-0 right-0 top-full mt-1 z-[100] bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-lg overflow-hidden max-h-[240px] overflow-y-auto">
+                  <div className={`${DROPDOWN} flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1`}>
                     {locationResults.map((r, i) => (
                       <button type="button"
                         key={i}
-                        onClick={() => {
-                          setLocationName(r.name)
-                          setLocationLat(r.lat)
-                          setLocationLng(r.lng)
-                          setLocationType(r.location_type)
-                          setLocationQuery('')
-                          setShowLocationResults(false)
-                          setLocationResults([])
-                        }}
-                        className="w-full text-left px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-700 flex items-start gap-2.5 border-b border-zinc-100 dark:border-zinc-700 last:border-0"
+                        onClick={() => pickLocation(r)}
+                        className="flex w-full items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-start hover:bg-surface-hover"
                       >
-                        <MapPin size={13} className="text-zinc-400 flex-shrink-0 mt-0.5" />
+                        <MapPin size={13} className="mt-0.5 flex-none text-content-faint" />
                         <div className="min-w-0">
-                          <div className="text-[13px] font-medium text-zinc-900 dark:text-white truncate">{r.name}</div>
-                          {r.address && <div className="text-[11px] text-zinc-500 truncate">{r.address}</div>}
+                          <div className="truncate font-medium text-content" style={fs(13, 'body')}>{r.name}</div>
+                          {r.address && <div className="truncate text-content-muted" style={fs(11)}>{r.address}</div>}
                         </div>
                       </button>
                     ))}
@@ -722,77 +564,106 @@ export function EntryEditor({ entry, journeyId, tripDates, galleryPhotos, trips,
                 </>
               )}
               {locationSearching && (
-                <div className="absolute left-0 right-0 top-full mt-1 z-[100] bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl shadow-lg px-3 py-3 text-center text-[12px] text-zinc-400">
+                <div className={`${DROPDOWN} px-3 py-3 text-center text-content-faint`} style={fs(12, 'body')}>
                   {t('journey.editor.searching')}
                 </div>
               )}
-            </div>
-          </div>
+            </DialogSection>
 
-          {/* Every located entry is a stop on the route Studio prints, the home
-              airport included. This is the entry's own way off it, the same
-              switch the Studio travel panel offers (#2064). */}
-          {offersStatsToggle && (
-            <div className="flex items-center gap-3 px-3 py-2.5 border border-zinc-200 dark:border-zinc-700 rounded-xl">
-              <div className="flex-1 min-w-0">
-                <div className="text-[12px] font-semibold text-zinc-900 dark:text-white">{t('journey.editor.statsExcluded')}</div>
-                <div className="text-[11px] leading-snug text-zinc-500 mt-0.5">{t('journey.editor.statsExcludedHint')}</div>
+            {/* Every located entry is a stop on the route Studio prints, the home
+                airport included. This is the entry's own way off it, the same
+                switch the Studio travel panel offers (#2064). */}
+            {offersStatsToggle && (
+              <DialogSection icon={Route} label={t('journey.editor.statsExcluded')}>
+                <div className="flex items-center gap-3">
+                  <div className="min-w-0 flex-1 leading-snug text-content-muted" style={fs(11.5)}>{t('journey.editor.statsExcludedHint')}</div>
+                  <ToggleSwitch on={statsExcluded} onToggle={() => setStatsExcluded(v => !v)} label={t('journey.editor.statsExcluded')} />
+                </div>
+              </DialogSection>
+            )}
+
+            {/* A draft stays among the contributors until it is ready (#696). */}
+            <DialogSection icon={FilePen} label={t('journey.editor.draft')}>
+              <div className="flex items-center gap-3">
+                <div className="min-w-0 flex-1 leading-snug text-content-muted" style={fs(11.5)}>{t('journey.editor.draftHint')}</div>
+                <ToggleSwitch on={isDraft} onToggle={() => setIsDraft(v => !v)} label={t('journey.editor.draft')} />
               </div>
-              <ToggleSwitch on={statsExcluded} onToggle={() => setStatsExcluded(v => !v)} label={t('journey.editor.statsExcluded')} />
-            </div>
-          )}
+            </DialogSection>
 
-          <div>
-            <label className="text-[10px] font-semibold tracking-[0.12em] uppercase text-zinc-500 block mb-2">{t('journey.editor.mood')}</label>
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(MOOD_CONFIG).map(([key, config]) => {
-                const Icon = config.icon
-                const active = mood === key
-                return (
-                  <button type="button" key={key} onClick={() => setMood(active ? '' : key)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-semibold border transition-all ${
-                      active ? '' : 'border-zinc-200 dark:border-zinc-700 text-zinc-500'
-                    }`}
-                    style={active ? { background: config.bg, color: config.text, borderColor: config.text + '30' } : undefined}>
-                    <Icon size={12} />
-                    {t(config.label)}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+            {/* The size sits on the rows rather than on each chip, so a chip at rest
+                carries no inline style and only a picked mood wears its palette. */}
+            {showMood && (
+              <DialogSection icon={Smile} label={t('journey.editor.mood')}>
+                <div role="group" aria-label={t('journey.editor.mood')} className="flex flex-wrap gap-1.5" style={fs(12, 'body')}>
+                  {Object.entries(MOOD_CONFIG).map(([key, config]) => {
+                    const Icon = config.icon
+                    const active = mood === key
+                    return (
+                      <button type="button" key={key} onClick={() => setMood(active ? '' : key)} aria-pressed={active}
+                        className={active ? CHIP : `${CHIP} ${CHIP_OFF}`}
+                        style={active ? { background: config.bg, color: config.text, borderColor: config.text + '30' } : undefined}>
+                        <Icon size={12} />
+                        {t(config.label)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </DialogSection>
+            )}
 
-          <div>
-            <label className="text-[10px] font-semibold tracking-[0.12em] uppercase text-zinc-500 block mb-2">{t('journey.editor.weather')}</label>
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(WEATHER_CONFIG).map(([key, config]) => {
-                const Icon = config.icon
-                const active = weather === key
-                return (
-                  <button type="button" key={key} onClick={() => setWeather(active ? '' : key)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-semibold border transition-all ${
-                      active ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 border-zinc-900 dark:border-white' : 'border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:border-zinc-400'
-                    }`}>
-                    <Icon size={12} />
-                    {t(config.label)}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          </div>
+            {showWeather && (
+              <DialogSection icon={CloudSun} label={t('journey.editor.weather')}>
+                <div role="group" aria-label={t('journey.editor.weather')} className="flex flex-wrap gap-1.5" style={fs(12, 'body')}>
+                  {Object.entries(WEATHER_CONFIG).map(([key, config]) => {
+                    const Icon = config.icon
+                    const active = weather === key
+                    return (
+                      <button type="button" key={key} onClick={() => setWeather(active ? '' : key)} aria-pressed={active}
+                        className={`${CHIP} ${active ? 'border-accent bg-accent text-accent-text' : CHIP_OFF}`}>
+                        <Icon size={12} />
+                        {t(config.label)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </DialogSection>
+            )}
           </div>
         </div>
+      </DialogShell>
 
+      {providerPickerOpen && activeExternalProvider && (
+        <ProviderPicker
+          key={`${activeExternalProvider}-${entryDate}`}
+          provider={activeExternalProvider}
+          userId={userId}
+          entries={[entry]}
+          trips={trips}
+          existingAssetIds={providerExistingAssetIds}
+          initialDate={entryDate}
+          contextLocation={contextLocation}
+          initialEntryId={entry.id || null}
+          entryPicker={{ providers: availableProviders, onSelectProvider: setExternalProvider }}
+          onClose={closeProviderPicker}
+          onAdd={async groups => {
+            queueProviderPhotos(activeExternalProvider, groups)
+            closeProviderPicker()
+          }}
+        />
+      )}
 
-        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50" style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom, 16px))' }}>
-          <button type="button" onClick={handleClose} className="px-4 h-10 flex items-center rounded-full border border-zinc-200 dark:border-zinc-600 text-[13px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors">{t('common.cancel')}</button>
-          <button type="button" onClick={handleSave} disabled={saving} className="px-5 h-10 flex items-center rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 text-[13px] font-semibold hover:bg-zinc-800 dark:hover:bg-zinc-100 disabled:opacity-50 transition-colors">
-            {saving ? t('common.saving') : t('common.save')}
-          </button>
-        </div>
-      </div>
-      </div>
-    </div>
+      {/* Mounted only while asked, over the editor, which ignores Escape and its
+          backdrop until the question is answered. */}
+      {confirmDiscard && (
+        <ConfirmDialog
+          isOpen
+          onClose={() => setConfirmDiscard(false)}
+          onConfirm={onClose}
+          title={t('common.discardChanges')}
+          message={t('journey.editor.discardChangesConfirm')}
+          confirmLabel={t('common.discard')}
+        />
+      )}
+    </>
   )
 }

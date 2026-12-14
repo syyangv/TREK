@@ -1,18 +1,33 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MBookingsTab from '../../../../src/mobile/screens/trip/tabs/MBookingsTab'
 import type { MTripShellApi, TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { openFile } from '../../../../src/utils/fileDownload'
+import { formatMoney } from '../../../../src/utils/formatters'
 import type { Day, Reservation, TripFile } from '../../../../src/types'
+import { usePluginStore } from '../../../../src/store/pluginStore'
 import { buildSettings } from '../../../helpers/factories'
 import { buildPlanner, buildShell } from '../../../helpers/mobileTrip'
 import { fireEvent, render, screen, waitFor, within } from '../../../helpers/render'
+import { seedStore } from '../../../helpers/store'
 
-// FE-MOB-BKTAB-001 to FE-MOB-BKTAB-018
+// FE-MOB-BKTAB-001 to FE-MOB-BKTAB-023
+
+// A card shows a price the way formatMoney writes it; getByText collapses the
+// no-break space Intl puts between amount and symbol, so the expectation does too.
+const money = (amount: number, currency: string) => formatMoney(amount, currency, 'en').replace(/\s/g, ' ')
 
 vi.mock('../../../../src/utils/fileDownload', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../../src/utils/fileDownload')>()),
-  openFile: vi.fn(),
+  openFile: vi.fn(() => Promise.resolve()),
 }))
+
+vi.mock('../../../../src/components/Plugins/PluginFrame', () => ({
+  default: ({ pluginId, tripId, reservationId, surface }: { pluginId: string; tripId: string | null; reservationId?: string | null; surface?: string }) => (
+    <div data-testid="plugin-frame" data-plugin={pluginId} data-trip={String(tripId)} data-reservation={String(reservationId)} data-surface={surface} />
+  ),
+}))
+
+const SEAT_MAP = { id: 'seat-map', name: 'Seat Map', type: 'widget', icon: null, slot: 'reservation-detail' } as const
 
 const DAYS = [
   { id: 1, trip_id: 7, day_number: 1, date: '2026-05-01', title: null },
@@ -90,9 +105,20 @@ function cardOf(title: string): HTMLElement {
   return el
 }
 
+function chooseCardAction(title: string, label: string) {
+  fireEvent.click(within(cardOf(title)).getByRole('button', { name: 'mobileNav.more' }))
+  fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: label }))
+}
+
 describe('MBookingsTab', () => {
   beforeEach(() => {
     vi.mocked(openFile).mockClear()
+    seedStore(usePluginStore, { plugins: [] })
+    // The day before the trip, so no booking here counts as past (#3156).
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 3, 30, 12, 0) })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('FE-MOB-BKTAB-001: keeps only the non-transport reservations, split by status', () => {
@@ -146,6 +172,17 @@ describe('MBookingsTab', () => {
     expect(within(card).getByText('HG-77')).toBeInTheDocument()
   })
 
+  it('uses the mobile map-app sheet for a booking address', () => {
+    renderTab()
+    const address = within(cardOf('Hotel Granvia')).getByRole('button', { name: /Kyoto Station/ })
+    fireEvent.click(address)
+    const dialog = within(screen.getByRole('dialog', { name: 'Open with' }))
+    expect(dialog.getByRole('button', { name: 'Google Maps' })).toBeVisible()
+    expect(dialog.getByRole('button', { name: 'OpenStreetMap' })).toBeVisible()
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }))
+    expect(address).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('FE-MOB-BKTAB-008: renders the booking time range, travelers and files', () => {
     renderTab()
     const card = cardOf('Sushi Saito')
@@ -180,30 +217,31 @@ describe('MBookingsTab', () => {
     const card = cardOf('Bamboo walk')
     expect(within(card).queryByText('reservations.meta.from')).not.toBeInTheDocument()
     expect(within(card).getByText('reservations.price')).toBeInTheDocument()
-    expect(within(card).getByText('30 JPY')).toBeInTheDocument()
+    // Formatted as money in the booking's own currency.
+    expect(within(card).getByText(money(30, 'JPY'))).toBeInTheDocument()
     expect(within(card).getAllByText('—')).toHaveLength(2)
   })
 
-  it('FE-MOB-BKTAB-012: opens the reservation editor from the row', () => {
+  it('FE-MOB-BKTAB-012: a tap on the card shows the booking first, as a transport and the desktop do', () => {
     const p = planner()
-    renderTab(p)
+    const { shell } = renderTab(p)
     fireEvent.click(screen.getByText('Sushi Saito'))
-    expect(p.can).toHaveBeenCalledWith('reservation_edit', p.trip)
-    expect(p.setEditingReservation).toHaveBeenCalledWith(expect.objectContaining({ id: 202 }))
-    expect(p.setShowReservationModal).toHaveBeenCalledWith(true)
+    expect(shell.openSheet).toHaveBeenCalledWith('transport', { reservationId: 202 })
+    expect(p.setShowReservationModal).not.toHaveBeenCalled()
   })
 
   it('FE-MOB-BKTAB-013: opens the same editor from the pencil', () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('Hotel Granvia')).getByRole('button', { name: 'common.edit' }))
+    chooseCardAction('Hotel Granvia', 'common.edit')
     expect(p.setEditingReservation).toHaveBeenCalledWith(expect.objectContaining({ id: 201 }))
   })
 
-  it('FE-MOB-BKTAB-014: a read-only member gets no editor and no actions', () => {
+  it('FE-MOB-BKTAB-014: a read-only member may look at a booking but gets no editor and no actions', () => {
     const p = planner({ can: vi.fn(() => false) as unknown as TripPlanner['can'] })
-    renderTab(p)
+    const { shell } = renderTab(p)
     fireEvent.click(screen.getByText('Sushi Saito'))
+    expect(shell.openSheet).toHaveBeenCalledWith('transport', { reservationId: 202 })
     expect(p.setShowReservationModal).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'common.edit' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'common.delete' })).not.toBeInTheDocument()
@@ -212,7 +250,7 @@ describe('MBookingsTab', () => {
   it('FE-MOB-BKTAB-015: deletes after confirming', async () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('Sushi Saito')).getByRole('button', { name: 'common.delete' }))
+    chooseCardAction('Sushi Saito', 'common.delete')
     const dialog = screen.getByRole('dialog', { name: 'reservations.confirm.deleteTitle' })
     expect(within(dialog).getByText('reservations.confirm.deleteBody:Sushi Saito')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByText('common.delete'))
@@ -225,7 +263,7 @@ describe('MBookingsTab', () => {
       handleDeleteReservation: vi.fn(() => Promise.reject(new Error('boom'))) as unknown as TripPlanner['handleDeleteReservation'],
     })
     renderTab(p)
-    fireEvent.click(within(cardOf('Sushi Saito')).getByRole('button', { name: 'common.delete' }))
+    chooseCardAction('Sushi Saito', 'common.delete')
     fireEvent.click(within(screen.getByRole('dialog')).getByText('common.delete'))
     await waitFor(() => expect(p.toast.error).toHaveBeenCalledWith('reservations.toast.deleteError'))
   })
@@ -249,6 +287,7 @@ describe('MBookingsTab', () => {
 
   it('FE-MOB-BKTAB-019: filters the list by assigned traveler', () => {
     renderTab()
+    fireEvent.click(screen.getByRole('button', { name: 'reservations.travelers.label' }))
     const ada = screen.getByTitle('Ada')
     fireEvent.click(ada)
     expect(screen.getByText('Sushi Saito')).toBeInTheDocument()
@@ -260,7 +299,7 @@ describe('MBookingsTab', () => {
   it('FE-MOB-BKTAB-020: cancelling the confirm keeps the booking', () => {
     const p = planner()
     renderTab(p)
-    fireEvent.click(within(cardOf('Sushi Saito')).getByRole('button', { name: 'common.delete' }))
+    chooseCardAction('Sushi Saito', 'common.delete')
     fireEvent.click(within(screen.getByRole('dialog')).getByText('common.cancel'))
     expect(p.handleDeleteReservation).not.toHaveBeenCalled()
     expect(screen.getByText('Sushi Saito')).toBeInTheDocument()
@@ -284,5 +323,49 @@ describe('MBookingsTab', () => {
     expect(within(card).getByText('Hakone')).toBeInTheDocument()
     // the check-in cell and the time field both read 09:00
     expect(within(card).getAllByText('09:00')).toHaveLength(2)
+  })
+
+  it('FE-MOB-BKTAB-022: mounts a reservation-detail plugin on every booking card, scoped to that booking (#2440)', () => {
+    seedStore(usePluginStore, {
+      plugins: [SEAT_MAP, { id: 'dash-widget', name: 'Dash', type: 'widget', icon: null, slot: 'sidebar' }],
+    })
+    const { planner: p } = renderTab()
+    const frame = within(cardOf('Hotel Granvia')).getByTestId('plugin-frame')
+    expect(frame).toHaveAttribute('data-plugin', 'seat-map')
+    expect(frame).toHaveAttribute('data-trip', '7')
+    expect(frame).toHaveAttribute('data-reservation', '201')
+    expect(frame).toHaveAttribute('data-surface', 'detail-slot')
+    // the slot sits outside the card's body button: a tap in it opens no editor
+    fireEvent.click(frame)
+    expect(p.setShowReservationModal).not.toHaveBeenCalled()
+    expect(within(cardOf('Bamboo walk')).getByTestId('plugin-frame')).toHaveAttribute('data-reservation', '204')
+    expect(screen.getAllByTestId('plugin-frame')).toHaveLength(4)
+    expect(document.querySelector('[data-plugin="dash-widget"]')).toBeNull()
+  })
+
+  it('FE-MOB-BKTAB-023: compact mode drops the plugin frames with the rest of the body', () => {
+    seedStore(usePluginStore, { plugins: [SEAT_MAP] })
+    renderTab(planner(), buildShell({ bookingsCompact: true }))
+    expect(screen.getByText('Hotel Granvia')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-frame')).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-BKTAB-024: a section lays its cards in as many columns as the page holds', () => {
+    renderTab()
+    const header = screen.getByRole('button', { name: 'reservations.confirmed2' })
+    const grid = header.nextElementSibling as HTMLElement
+    expect(grid.className).toContain('wide:columns-[380px]')
+    expect(within(grid).getByText('Hotel Granvia')).toBeInTheDocument()
+  })
+
+  it('finds bookings by location inside a folded section and restores the fold when cleared', () => {
+    renderTab()
+    fireEvent.click(screen.getByRole('button', { name: 'reservations.confirmed2' }))
+    const search = screen.getByRole('searchbox', { name: 'reservations.searchPlaceholder' })
+    fireEvent.change(search, { target: { value: 'kyoto station' } })
+    expect(screen.getByText('Hotel Granvia')).toBeInTheDocument()
+    expect(screen.queryByText('Kabuki show')).not.toBeInTheDocument()
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.queryByText('Hotel Granvia')).not.toBeInTheDocument()
   })
 })

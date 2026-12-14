@@ -49,46 +49,49 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'Byggt tillsammans med communityn',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Stöd på Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Varje månad på Patreon',
   'system_notice.pager.prev': 'Tidigare meddelande',
   'system_notice.pager.next': 'Nästa meddelande',
   'system_notice.pager.counter': '{current} / {total}',
   'system_notice.pager.goto': 'Gå till meddelandet {n}',
   'system_notice.pager.position': 'Meddlenade {current} av {total}',
-  // 4.0.0 release modal — the release on the left, the note from the maintainer on the right
-  'system_notice.release_400.eyebrow': 'Uppdatering klar',
-  'system_notice.release_400.tag': 'Utgåva',
-  'system_notice.release_400.headline': 'Den största utgåvan TREK har haft.',
-  'system_notice.release_400.intro':
-    'TREK får en telefon, och en bok. Nitton personer skrev den här — och ungefär hundrafemtio rapporterade fel följde med.',
-  'system_notice.release_400.feature_mobile_title': 'TREK blir mobilt',
-  'system_notice.release_400.feature_mobile_body':
-    'Allt under 768px är ett eget gränssnitt nu — en dock i glas, egna paneler, en egen resplanerare. Öppna TREK i telefonen.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'Journey-PDF:en blev en fotoboksdesigner. Den lägger ut boken när du ber om det, och håller sig sedan undan.',
-  'system_notice.release_400.feature_vacay_title': 'Vacay lär sig resten',
-  'system_notice.release_400.feature_vacay_body':
-    'Halvdagar, komp- och flexdagar, skollov i rutnätet — och ett semesterår som inte måste börja i januari.',
-  'system_notice.release_400.feature_places_title': 'Platser visar sig, filer flyttar ut',
-  'system_notice.release_400.feature_places_body':
-    'Bilder och en beskrivning fyller i sig själva innan du sparar en plats. Och dina uppladdningar behöver inte längre ligga på disken TREK kör på.',
-  'system_notice.release_400.footnote':
-    'Och det här är fyra av dem. 4.0.0 innehåller flera hundra ytterligare ändringar, från Collections och Atlas till hela servern under.',
-  'system_notice.release_400.note_eyebrow': 'Ett ord från utvecklaren',
-  'system_notice.release_400.note_title': 'Tack för att du använder TREK.',
-  'system_notice.release_400.note_body':
-    'TREK började som ett litet verktyg för mina egna resor, skrivet på fritiden. Det är det fortfarande: kvällar, helger, timmarna vid sidan av ett heltidsjobb.\n\nEtt tag var det bara jag. Inte längre — nitton personer levererade den här utgåvan, och tusentals av er kom med stjärnor, ärenden, översättningar och pull requests. Jag är tacksam för varenda del av det.',
-  'system_notice.release_400.promise_label': 'Löftet',
-  'system_notice.release_400.promise_text':
-    'Den öppna delen av TREK är gratis, för alltid. Inga betalnivåer, inga prenumerationer, inga förbehåll. Lovat.',
-  'system_notice.release_400.note_body_after':
-    '4.0.0 tog veckor av sena nätter — en mobilapp, en fotoboksdesigner, en servermigrering, det mesta skrivet mellan midnatt och två. Inget gnäll: jag älskar att bygga det här. Det är bara det ärliga svaret på hur en utgåva av den här storleken kommer ur ett fritidsprojekt.',
-  'system_notice.release_400.note_closing': 'Tack för att du är här.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Stödet är det som håller igång det här — servrar, domäner och de sena nätter som blir till utgåvor som den här. Om TREK är värt något för dig är en kaffe det mest direkta sättet att hålla det vid liv.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Stöd på Ko-fi',
+  // The release modal. One stable set of keys: each big release swaps the copy in place.
+  'system_notice.release_notes.eyebrow': 'Uppdatering klar',
+  'system_notice.release_notes.headline': 'Dina platser, din värld, dina berättelser.',
+  'system_notice.release_notes.intro':
+    'Samlingar blev Platser, dina resor snurrar på en jordglob och dina resedagböcker kan nu hitta läsare.',
+  'system_notice.release_notes.features_label': 'Höjdpunkterna',
+  'system_notice.release_notes.features_aside': 'Långt ifrån allt',
+  'system_notice.release_notes.feature_places_title': 'Alla platser i ett bibliotek',
+  'system_notice.release_notes.feature_places_body':
+    'Platser från alla dina resor och listor, med anteckningar, besök och foton. Dubbletter slås ihop och kan ångras.',
+  'system_notice.release_notes.feature_atlas_title': 'Din Atlas på en 3D-jordglob',
+  'system_notice.release_notes.feature_atlas_body':
+    'Flygrutter från dina bokningar, regioner, märken och en tidslinje över var du har varit.',
+  'system_notice.release_notes.feature_journey_title': 'Resedagböcker för dina läsare',
+  'system_notice.release_notes.feature_journey_body':
+    'Offentliga länkar med lösenord och utgångsdatum, visningsantal och gästkommentarer.',
+  'system_notice.release_notes.footnote':
+    'Dessutom MapLibre-kartor, PostgreSQL 19, en förnyad app på mobil och dator och 19 säkerhetsfixar.',
+  'system_notice.release_notes.notes_label': 'Versionsnyheter',
+  'system_notice.release_notes.note_eyebrow': 'Ett ord från utvecklaren',
+  'system_notice.release_notes.note_title': 'Du är anledningen till att jag fortsätter bygga TREK.',
+  'system_notice.release_notes.note_body':
+    'TREK började som ett litet verktyg för mina egna resor, byggt efter jobbet. Nästan allt du använder i dag växte fram sent på kvällarna, på helgerna eller på tåg, vid sidan av ett heltidsjobb, och jag undrade ofta om någon över huvud taget skulle öppna det.',
+  'system_notice.release_notes.promise_label': 'Löftet',
+  'system_notice.release_notes.promise_lead': 'TREK förblir gratis, för alltid.',
+  'system_notice.release_notes.promise_text':
+    'Varje funktion, varje uppdatering, för alla. Inga betalnivåer, inga prenumerationer, inga förbehåll.',
+  'system_notice.release_notes.note_body_after':
+    'Sedan kom ni, i tusental: med stjärnor, felrapporter, översättningar och pull requests från människor jag aldrig har träffat. Det känns fortfarande inte riktigt på riktigt.',
+  'system_notice.release_notes.note_closing': 'Tack för att du är här. Maurice',
+  'system_notice.release_notes.support_label': 'Möjligt tack vare dig',
+  'system_notice.release_notes.support_lead': 'TREK finns bara tack vare donationer.',
+  'system_notice.release_notes.support_text':
+    'De betalar servrarna och ger mig tid att fortsätta bygga det. Redan en enda kaffe hjälper till att hålla TREK gratis för alla.',
+  'system_notice.release_notes.cta_bmc': 'Buy me a coffee',
+  'system_notice.release_notes.cta_kofi': 'Stöd på Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Varje månad på Patreon',
+  'system_notice.release_notes.apps_title': 'TREK finns nu i din telefon',
 };
 export default system_notice;

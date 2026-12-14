@@ -1,51 +1,54 @@
-import type { Assignment, AssignmentsMap, Day, Place } from '../types'
+import type { Assignment, AssignmentsMap, Day, Place } from '../types';
 
 export interface ReservationLinkFields {
-  title: string
-  location: string
-  reservation_time: string
-  assignment_id: string | number
-  place_id: string | number
+  title: string;
+  location: string;
+  reservation_time: string;
+  assignment_id: string | number;
+  place_id: string | number;
 }
 
-function sameId(left: unknown, right: unknown): boolean {
-  if (left == null || left === '' || right == null || right === '') return false
-  return Number(left) === Number(right)
+function sameId(a: unknown, b: unknown): boolean {
+  if (a == null || a === '' || b == null || b === '') return false;
+  return Number(a) === Number(b);
 }
 
 export function findReservationAssignment(
   assignments: AssignmentsMap | undefined,
-  assignmentId: unknown,
+  assignmentId: unknown
 ): Assignment | null {
-  if (assignmentId == null || assignmentId === '') return null
+  if (assignmentId == null || assignmentId === '') return null;
   for (const items of Object.values(assignments || {})) {
-    const match = items.find(item => sameId(item.id, assignmentId))
-    if (match) return match
+    const match = items.find((item) => sameId(item.id, assignmentId));
+    if (match) return match;
   }
-  return null
+  return null;
 }
 
 export function findReservationAssignmentForPlace(
   assignments: AssignmentsMap | undefined,
   dayId: unknown,
-  placeId: unknown,
+  placeId: unknown
 ): Assignment | null {
-  if (dayId == null || placeId == null || placeId === '') return null
-  return (assignments?.[String(dayId)] || []).find(item => sameId(item.place_id ?? item.place?.id, placeId)) || null
+  if (dayId == null || placeId == null || placeId === '') return null;
+  return (assignments?.[String(dayId)] || []).find((item) => sameId(item.place_id ?? item.place?.id, placeId)) || null;
 }
 
 function dayForDate(days: Day[] | undefined, value: string | undefined): Day | null {
-  const date = (value || '').slice(0, 10)
-  if (!date) return null
-  return (days || []).find(day => (day.date || '').slice(0, 10) === date) || null
+  const date = (value || '').slice(0, 10);
+  if (!date) return null;
+  return (days || []).find((day) => (day.date || '').slice(0, 10) === date) || null;
 }
 
 function dateForDay(days: Day[] | undefined, dayId: unknown): string {
-  return (days || []).find(day => sameId(day.id, dayId))?.date?.slice(0, 10) || ''
+  return (days || []).find((day) => sameId(day.id, dayId))?.date?.slice(0, 10) || '';
 }
 
-function placeForAssignment(assignment: Assignment, places: Place[]): { name?: string; address?: string | null } | null {
-  return places.find(place => sameId(place.id, assignment.place_id)) || assignment.place || null
+function placeForAssignment(
+  assignment: Assignment,
+  places: Place[]
+): { name?: string; address?: string | null } | null {
+  return places.find((place) => sameId(place.id, assignment.place_id)) || assignment.place || null;
 }
 
 /**
@@ -58,16 +61,16 @@ export function selectReservationAssignment<T extends ReservationLinkFields>(
   assignmentId: string | number,
   assignments: AssignmentsMap | undefined,
   days: Day[] | undefined,
-  places: Place[],
+  places: Place[]
 ): T {
-  const assignment = findReservationAssignment(assignments, assignmentId)
-  if (!assignment) return { ...form, assignment_id: assignmentId || '' }
+  const assignment = findReservationAssignment(assignments, assignmentId);
+  if (!assignment) return { ...form, assignment_id: assignmentId || '' };
 
-  const place = placeForAssignment(assignment, places)
-  const date = dateForDay(days, assignment.day_id)
+  const place = placeForAssignment(assignment, places);
+  const date = dateForDay(days, assignment.day_id);
   const currentTime = form.reservation_time.includes('T')
     ? form.reservation_time.slice(form.reservation_time.indexOf('T') + 1)
-    : ''
+    : '';
 
   return {
     ...form,
@@ -76,7 +79,7 @@ export function selectReservationAssignment<T extends ReservationLinkFields>(
     title: form.title || place?.name || '',
     location: form.location || place?.address || '',
     reservation_time: date ? (currentTime ? `${date}T${currentTime}` : date) : form.reservation_time,
-  }
+  };
 }
 
 /**
@@ -89,26 +92,27 @@ export function selectReservationPlace<T extends ReservationLinkFields>(
   placeId: string | number,
   places: Place[],
   assignments: AssignmentsMap | undefined,
-  days: Day[] | undefined,
+  days: Day[] | undefined
 ): T {
-  const place = places.find(item => sameId(item.id, placeId))
-  if (!place) return { ...form, place_id: '', assignment_id: '' }
+  const place = places.find((item) => sameId(item.id, placeId));
+  if (!place) return { ...form, place_id: '', assignment_id: '' };
 
-  const selectedDay = dayForDate(days, form.reservation_time)
-  const currentAssignment = findReservationAssignment(assignments, form.assignment_id)
+  const selectedDay = dayForDate(days, form.reservation_time);
+  const currentAssignment = findReservationAssignment(assignments, form.assignment_id);
   const matchingAssignment = selectedDay
     ? findReservationAssignmentForPlace(assignments, selectedDay.id, place.id)
-    : null
+    : null;
 
   return {
     ...form,
     place_id: place.id,
-    assignment_id: currentAssignment && sameId(currentAssignment.place_id, place.id)
-      ? currentAssignment.id
-      : (matchingAssignment?.id || ''),
+    assignment_id:
+      currentAssignment && sameId(currentAssignment.place_id, place.id)
+        ? currentAssignment.id
+        : matchingAssignment?.id || '',
     title: form.title || place.name,
     location: form.location || place.address || '',
-  }
+  };
 }
 
 /**
@@ -121,18 +125,18 @@ export function selectReservationDate<T extends ReservationLinkFields>(
   form: T,
   date: string,
   assignments: AssignmentsMap | undefined,
-  days: Day[] | undefined,
+  days: Day[] | undefined
 ): T {
-  const next = { ...form, reservation_time: date }
-  const currentAssignment = findReservationAssignment(assignments, form.assignment_id)
-  if (!currentAssignment || !date) return next
+  const next = { ...form, reservation_time: date };
+  const currentAssignment = findReservationAssignment(assignments, form.assignment_id);
+  if (!currentAssignment || !date) return next;
 
-  const assignmentDate = dateForDay(days, currentAssignment.day_id)
-  if (!assignmentDate || assignmentDate === date.slice(0, 10)) return next
+  const assignmentDate = dateForDay(days, currentAssignment.day_id);
+  if (!assignmentDate || assignmentDate === date.slice(0, 10)) return next;
 
-  const selectedDay = dayForDate(days, date)
+  const selectedDay = dayForDate(days, date);
   const matchingAssignment = selectedDay
     ? findReservationAssignmentForPlace(assignments, selectedDay.id, form.place_id)
-    : null
-  return { ...next, assignment_id: matchingAssignment?.id || '' }
+    : null;
+  return { ...next, assignment_id: matchingAssignment?.id || '' };
 }

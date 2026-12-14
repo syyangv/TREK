@@ -1,11 +1,8 @@
 /**
- * The plugin-author-facing SDK surface (#plugins, M1) — the minimal in-repo
- * version. The published `@trek/plugin-sdk` (M6) will re-export these types; for
- * now the runtime ships its own copy so the child has zero external deps.
- *
- * PURE — no server imports. This runs inside the isolated child. Every ctx
- * method is plumbing that turns a call into an RPC message to the host; the
- * child holds no db handle, no secrets, no network by default.
+ * The plugin API as the isolated child implements it, its own copy of the trek-plugin-sdk
+ * types (plugin-sdk's test/host-types.test-d.ts holds the two to the same names and members).
+ * PURE: no server imports, zero external deps. Every ctx method is plumbing that turns a call
+ * into an RPC message to the host; the child holds no db handle, no secrets, no network.
  */
 
 /** Mirrors the published package's constant — bumped on any breaking API change. */
@@ -27,6 +24,8 @@ export interface PluginContext {
     query<T = unknown>(sql: string, ...args: unknown[]): Promise<T[]>;
     exec(sql: string, ...args: unknown[]): Promise<{ changes: number }>;
     migrate(id: string, sql: string): Promise<{ applied: boolean }>;
+    /** The engine your SQL runs on: 'sqlite' (the default), or 'postgres' when TREK runs on Postgres. */
+    engine(): Promise<'sqlite' | 'postgres'>;
     /** Run several statements atomically on your OWN db — all commit or all roll
      * back. Each op is one statement; reads see the batch's own earlier writes.
      * A read returns `{ rows }`, a write `{ changes }`. Max 100 statements. */
@@ -128,7 +127,7 @@ export interface PluginContext {
     listNotes(tripId: number): Promise<unknown[]>;
     /** A trip's polls (with options + voters). Needs 'db:read:collab'. */
     listPolls(tripId: number): Promise<unknown[]>;
-    /** A trip's chat messages (newest 100, oldest first; `before` = a message id to page back). Needs 'db:read:collab'. */
+    /** A trip's chat messages: newest 100, oldest first; `before` pages back from a message. Needs 'db:read:collab'. */
     listMessages(tripId: number, before?: number): Promise<unknown[]>;
     createNote(tripId: number, input: { title: string; content?: string; category?: string; color?: string; website?: string; pinned?: boolean }): Promise<unknown>;
     createPoll(tripId: number, input: { question: string; options: unknown[]; multiple?: boolean; deadline?: string }): Promise<unknown>;
@@ -176,7 +175,7 @@ export interface PluginContext {
   };
   /** Exchange rates (tenant-free, cached upstream). Needs 'rates:read'. */
   rates: {
-    /** A map of quote → rate relative to `base` (e.g. base 'EUR' → { USD: 1.08, ... }). `null` on an upstream failure. */
+    /** A map of quote → rate relative to `base` (base 'EUR' → { USD: 1.08 }). `null` on an upstream failure. */
     get(base: string): Promise<Record<string, number> | null>;
   };
   /** The global place-category reference list (read-only). Needs 'db:read:categories'. */
@@ -338,6 +337,8 @@ export interface PluginRequest {
    * providers; never Cookie/Authorization/session). Empty on authenticated routes.
    * Verify a provider signature against a secret you hold in `ctx.config`/`ctx.settings`. */
   headers: Record<string, string>;
+  /** Raw body, base64, on `auth:false` routes only (else null): HMAC this, not the parsed `body`. */
+  rawBodyBase64?: string | null;
   user: { id: number; username: string; isAdmin: boolean } | null;
 }
 export interface PluginResponse {
@@ -413,6 +414,53 @@ export interface CalendarSource {
 export interface PlaceDetailItem { label: string; value?: string; url?: string; }
 export interface PlaceDetailProvider {
   getDetails(placeId: number, ctx: PluginContext): Promise<PlaceDetailItem[]>;
+}
+/**
+ * A place a search provider found, in the shape the host turns into a search row.
+ *
+ * `rating` is the one field open data cannot answer, and the reason this hook exists:
+ * OpenStreetMap carries no ratings at all, so "the best one around here" needs an
+ * index that has them. Zero to five, the scale every such index uses.
+ */
+export interface SearchResultPlace {
+  /** Stable id in your own index. The host namespaces it as `plugin:<yourId>:<id>`. */
+  id?: string;
+  name: string;
+  lat: number;
+  lng: number;
+  address?: string;
+  rating?: number;
+  website?: string;
+  phone?: string;
+  category?: string;
+  description?: string;
+}
+/** What the host asks a search provider to look for. */
+export interface SearchRequest {
+  query: string;
+  /** The most rows worth returning. The host caps it at 20 whatever it is asked for. */
+  limit: number;
+  /** The caller's language tag, for indexes that carry localized names. */
+  lang?: string;
+  /** Where the person is looking, when there is somewhere to bias toward. */
+  near?: { lat: number; lng: number };
+  /** Category search within a Roadtrip search rectangle. Older hosts omit these fields. */
+  category?: string;
+  bounds?: { south: number; west: number; north: number; east: number };
+}
+export interface SearchProvider {
+  search(request: SearchRequest, ctx: PluginContext): Promise<SearchResultPlace[]>;
+  /** Optional: the same question while it is typed (#2221). The host calls it only if the child reported it at load. */
+  suggest?(request: SearchRequest, ctx: PluginContext): Promise<SearchResultPlace[]>;
+}
+/**
+ * A POI category provider (#1781). Only the hook's name and call are spelled out here:
+ * the request and place shapes authors write against live once, in the published SDK.
+ * The child dispatches the hook by name, and the host re-validates every place it
+ * answers (plugin-pois.helpers.ts), so a second typed copy would guard nothing.
+ */
+export interface PoiCategoryProvider {
+  getPois(request: Readonly<Record<string, unknown>>, ctx: PluginContext): Promise<unknown[]>;
 }
 /** A validation/warning a plugin raises on a trip; TREK surfaces it in the planner. */
 export interface TripWarning { level: 'info' | 'warning' | 'error'; message: string; dayId?: number; placeId?: number; }
@@ -721,6 +769,8 @@ export interface PluginDefinition {
     photoProvider?: PhotoProvider;
     calendarSource?: CalendarSource;
     placeDetailProvider?: PlaceDetailProvider;
+    searchProvider?: SearchProvider;
+    poiCategoryProvider?: PoiCategoryProvider;
     warningProvider?: WarningProvider;
     tableContributor?: TableContributor;
     mapMarkerProvider?: MapMarkerProvider;
@@ -755,9 +805,9 @@ export interface ChildTransport {
 /**
  * Build the ctx the plugin's handlers receive — every method is an RPC call.
  * `invocationId` (the host's reqId for the route/job currently being handled) is
- * attached to trip reads as `_inv` so the host can bind the acting user to THIS
- * invocation. It is undefined for the load-time ctx (onLoad), where trip reads
- * have no user and are refused.
+ * attached to user-scoped calls as `_inv`; the host binds the acting user to THIS
+ * invocation while it runs (an id it has answered selects no user). Undefined for the
+ * load-time ctx (onLoad), where trip reads have no user and are refused.
  */
 export function createPluginContext(
   id: string,
@@ -776,6 +826,7 @@ export function createPluginContext(
       exec: (sql, ...args) => t.rpc('db.exec', { sql, args }) as Promise<{ changes: number }>,
       migrate: (mid, sql) => t.rpc('db.migrate', { id: mid, sql }) as Promise<{ applied: boolean }>,
       tx: (ops) => t.rpc('db.tx', { ops }) as Promise<{ results: Array<{ changes?: number; rows?: unknown[] }> }>,
+      engine: () => (t.rpc('db.engine', {}) as Promise<{ engine: 'sqlite' | 'postgres' }>).then((r) => r.engine),
     },
     trips: {
       getById: (tripId) => t.rpc('trips.getById', { tripId, _inv: invocationId }),

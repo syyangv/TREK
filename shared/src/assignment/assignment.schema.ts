@@ -1,4 +1,6 @@
+import { rowIdInputSchema } from '../common/primitives.schema';
 import { assignmentPlaceSchema } from '../place/place.schema';
+import { stationKeySchema } from '../tours/tours.schema';
 
 import { z } from 'zod';
 
@@ -40,6 +42,11 @@ export const assignmentSchema = z.object({
   notes: z.string().nullable().optional(),
   assignment_time: z.string().nullable().optional(),
   assignment_end_time: z.string().nullable().optional(),
+  end_day: z.boolean().optional(),
+  // How long the drive stands at this visit, in minutes (#3092). Null, or absent on an
+  // older server, reads the place's own duration_minutes, so a place planned twice can
+  // be stopped at on one visit and only driven past on the other.
+  stay_minutes: z.number().nullable().optional(),
   // Per-segment travel mode (#1281): the transport mode of the leg LEAVING this
   // stop for the next one. null = inherit the day's default_transport_mode.
   leg_transport_mode: z.string().nullable().optional(),
@@ -47,6 +54,20 @@ export const assignmentSchema = z.object({
   // not a place (booking arrival / morning hotel). null = inherit the day default.
   // Inert when the previous timeline element is a place.
   incoming_leg_transport_mode: z.string().nullable().optional(),
+  // Kept on the day and on the map, but not part of the day's route (#2532).
+  route_excluded: z.boolean().optional(),
+  // The lodging booking that put this stop on the day, when one did. The day
+  // planner already shows that booking as its own overnight block, so it hides
+  // this row and leaves it to road trip mode, which is the view that needs the
+  // hotel in the driving chain. Null for every stop a traveller placed.
+  accommodation_id: z.number().nullable().optional(),
+  tour_place_id: z.number().nullable().optional(),
+  tour_route_geometry: z.string().nullable().optional(),
+  /**
+   * MDT-02: the stage of a multi-day tour this day holds, by the key of the
+   * stop the stage starts at; null where the day holds the whole tour or a place.
+   */
+  tour_stage_key: z.string().nullable().optional(),
   participants: z.array(assignmentParticipantSchema).optional(),
   created_at: z.string().optional(),
   place: assignmentPlaceSchema,
@@ -54,21 +75,27 @@ export const assignmentSchema = z.object({
 export type Assignment = z.infer<typeof assignmentSchema>;
 
 export const assignmentCreateRequestSchema = z.object({
-  place_id: z.union([z.number(), z.string()]),
+  place_id: rowIdInputSchema,
   notes: z.string().nullable().optional(),
+  /**
+   * MDT-02: puts one stage of a multi-day tour on the day instead of the whole
+   * tour, by the key of the stop the stage starts at (the tour list's
+   * `stage_stops`). A stage is on one day at most.
+   */
+  tour_stage_key: stationKeySchema.optional(),
 });
 export type AssignmentCreateRequest = z.infer<typeof assignmentCreateRequestSchema>;
 
 export const assignmentReorderRequestSchema = z.object({
-  orderedIds: z.array(z.number()),
+  orderedIds: z.array(z.number().int()),
 });
 export type AssignmentReorderRequest = z.infer<typeof assignmentReorderRequestSchema>;
 
 export const assignmentMoveRequestSchema = z.object({
-  new_day_id: z.union([z.number(), z.string()]),
+  new_day_id: rowIdInputSchema,
   // The client api types this `number | null` (assignmentsApi.move) and the
   // legacy route accepted null (`orderIndex || 0`) — keep null on the wire.
-  order_index: z.number().nullable().optional(),
+  order_index: z.number().int().nullable().optional(),
 });
 export type AssignmentMoveRequest = z.infer<typeof assignmentMoveRequestSchema>;
 
@@ -77,6 +104,35 @@ export const assignmentTimeRequestSchema = z.object({
   end_time: z.string().nullable().optional(),
 });
 export type AssignmentTimeRequest = z.infer<typeof assignmentTimeRequestSchema>;
+
+const assignmentClockTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+export const assignmentCreateScheduleSchema = z.object({
+  place_time: assignmentClockTime.optional().describe('Local start time of this visit (HH:mm)'),
+  end_time: assignmentClockTime.optional().describe('Local end time of this visit (HH:mm)'),
+});
+export type AssignmentCreateSchedule = z.infer<typeof assignmentCreateScheduleSchema>;
+
+export const assignmentEndDayRequestSchema = z.object({
+  end_day: z.boolean(),
+});
+export type AssignmentEndDayRequest = z.infer<typeof assignmentEndDayRequestSchema>;
+
+/**
+ * PUT /:id/stay (#3092) — how long the drive stands at this one visit, in whole
+ * minutes, a week at most like the road trip's own stay bounds. Zero is a visit
+ * driven past without stopping; null hands the visit back to the stay its place
+ * carries (`places.duration_minutes`).
+ */
+export const assignmentStayRequestSchema = z.object({
+  stay_minutes: z.number().int().min(0).max(10_080).nullable(),
+});
+export type AssignmentStayRequest = z.infer<typeof assignmentStayRequestSchema>;
+
+/** What a write to one assignment answers with: the assignment as the day list reads it. */
+export const assignmentResponseSchema = z.object({
+  assignment: assignmentSchema,
+});
+export type AssignmentResponse = z.infer<typeof assignmentResponseSchema>;
 
 /**
  * PUT /:id/notes (#2163) — edit the per-assignment note after creation.
@@ -102,7 +158,13 @@ export const assignmentTransportRequestSchema = z.object({
 });
 export type AssignmentTransportRequest = z.infer<typeof assignmentTransportRequestSchema>;
 
+/** Take a stop out of the day's route, or put it back (#2532). */
+export const assignmentRouteRequestSchema = z.object({
+  excluded: z.boolean(),
+});
+export type AssignmentRouteRequest = z.infer<typeof assignmentRouteRequestSchema>;
+
 export const assignmentParticipantsRequestSchema = z.object({
-  user_ids: z.array(z.number()),
+  user_ids: z.array(z.number().int()),
 });
 export type AssignmentParticipantsRequest = z.infer<typeof assignmentParticipantsRequestSchema>;

@@ -13,7 +13,7 @@ body { height: 100%; overflow: auto; overscroll-behavior: none; -webkit-overflow
    overscroll-behavior has to sit on html, because the value on body is never
    propagated to the viewport, and without it a pull at the top of the page
    reloads the installed PWA. Desktop/tablet keep the rules above. */
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   html { overflow: visible; overscroll-behavior: none; }
   /* overflow-x clip (not hidden: clip creates no scroll container) so a screen
      that accidentally overflows sideways cannot widen the document. Android's
@@ -41,6 +41,13 @@ body { height: 100%; overflow: auto; overscroll-behavior: none; -webkit-overflow
    visible scrollbar on the left breaks the polarsteps-style reading feel). */
 .journey-feed-scroll { scrollbar-width: none; -ms-overflow-style: none; }
 .journey-feed-scroll::-webkit-scrollbar { display: none; }
+
+/* Road trip rail: hide the scrollbar of the day list. The totals card is pinned
+   above the list and therefore outside its scroll box, so a visible scrollbar
+   would take width from the day cards alone and leave the two stacks a few
+   pixels out of line — the one thing a column of nested cards cannot hide. */
+.roadtrip-rail-scroll { scrollbar-width: none; -ms-overflow-style: none; }
+.roadtrip-rail-scroll::-webkit-scrollbar { display: none; }
 
 /* Journey video: let the player fill the box the lightbox gives it.
  *
@@ -175,7 +182,7 @@ html:not(.dark) .atlas-tooltip::before { border-top-color: rgba(255, 255, 255, 0
 .dark .leaflet-control-zoom a:hover {
   background: rgba(30, 30, 40, 0.8) !important;
 }
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   .leaflet-control-zoom { display: none !important; }
 }
 
@@ -246,9 +253,9 @@ html.dark .bg-slate-50\/60, html.dark [class*="bg-slate-50/"] { background-color
   background: none !important;
   padding: 1px 2px;
 }
-/* Reveal on row hover (and on keyboard focus, so the buttons are reachable by Tab). */
-.dp-row:hover .reorder-buttons,
-.dp-row:focus-within .reorder-buttons {
+/* Reveal on row hover and on keyboard focus (Tab), not on the focus a click leaves on the row. */
+.dp-row:hover .reorder-buttons, .dp-row:focus-visible .reorder-buttons,
+.dp-row:has(:focus-visible) .reorder-buttons {
   opacity: 1;
   pointer-events: auto;
 }
@@ -259,7 +266,7 @@ html.dark .bg-slate-50\/60, html.dark [class*="bg-slate-50/"] { background-color
     /* There is no hover on touch, so these are always live — undo the base rule. */
     pointer-events: auto !important;
     align-items: center;
-    margin-left: auto;
+    margin-inline-start: auto;
   }
   .reorder-buttons button {
     background: var(--bg-tertiary) !important;
@@ -274,9 +281,13 @@ html.dark .bg-slate-50\/60, html.dark [class*="bg-slate-50/"] { background-color
 }
 
 /* Packing list rows: on phones, keep the item name readable and move the dense
-   per-item controls behind the overflow menu. */
-.packing-row-overflow {
-  display: none !important;
+   per-item controls behind the overflow menu. On a wide screen the row shows
+   them itself, so the menu leaves them out; on a phone, with no hover to bring
+   it up, the menu button stays in sight. */
+@media (min-width: 640px) {
+  .packing-menu-phone-only {
+    display: none;
+  }
 }
 @media (max-width: 639px) {
   .packing-item-row {
@@ -291,7 +302,7 @@ html.dark .bg-slate-50\/60, html.dark [class*="bg-slate-50/"] { background-color
     display: none !important;
   }
   .packing-row-overflow {
-    display: flex !important;
+    opacity: 1 !important;
   }
 }
 
@@ -301,15 +312,20 @@ html.dark .bg-slate-50\/60, html.dark [class*="bg-slate-50/"] { background-color
 }
 
 /* ── Press-Feedback + bessere Easings (Emil Kowalski) ─────────── */
-/* Buttons sollen antworten wenn sie gedrückt werden. */
+/* Buttons sollen antworten wenn sie gedrückt werden.
+   Map-Marker sind ausgenommen: MapLibre und Mapbox geben ihrem Marker-Element
+   role="button" und schreiben dessen `transform` bei jedem Frame einer Bewegung
+   neu. Mit einem Übergang darauf hinkt die Nadel dem Kartenzug hinterher und
+   springt am Ende an ihren Ort zurück, und ein Klick würde den scale(0.97) über
+   die Positionierung der Bibliothek legen. */
 button:not(:disabled):not([data-no-press]),
-[role="button"]:not([aria-disabled="true"]):not([data-no-press]) {
+[role="button"]:not([aria-disabled="true"]):not([data-no-press]):not(.maplibregl-marker):not(.mapboxgl-marker) {
   transition-property: transform, color, background-color, border-color, box-shadow, opacity, filter !important;
   transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 button:not(:disabled):not([data-no-press]):active,
-[role="button"]:not([aria-disabled="true"]):not([data-no-press]):active {
+[role="button"]:not([aria-disabled="true"]):not([data-no-press]):not(.maplibregl-marker):not(.mapboxgl-marker):active {
   transform: scale(0.97);
   transition-duration: 80ms;
 }
@@ -338,19 +354,6 @@ input, textarea, select {
 }
 .trek-back-btn:hover .trek-back-icon {
   transform: translateX(-2px);
-}
-
-/* Global focus-visible ring — konsistent überall */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-button:focus-visible, [role="button"]:focus-visible, a:focus-visible {
-  outline-offset: 3px;
-}
-input:focus-visible, textarea:focus-visible, select:focus-visible {
-  outline: none;
 }
 
 /* Theme crossfade — beim Dark/Light switch, Hauptflächen + Text faden ihre Farben.
@@ -494,6 +497,47 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
   will-change: transform, opacity;
 }
 
+/* Dokumentenabgleich: die aktive Bahn laeuft, WAEHREND ein Lauf laeuft.
+   Bewegung als Antwort auf eine Handlung, nicht als Dekoration: sie hoert auf,
+   sobald der Lauf durch ist, und sagt in der Zwischenzeit, in welche Richtung
+   gerade etwas unterwegs ist. */
+@keyframes trek-docsync-lane {
+  from { background-position: 0 0; }
+  to   { background-position: 16px 0; }
+}
+.trek-docsync-lane-run {
+  background-image: repeating-linear-gradient(
+    90deg,
+    currentColor 0 5px,
+    transparent 5px 16px
+  );
+  animation: trek-docsync-lane 700ms linear infinite;
+}
+.trek-docsync-lane-run-rev {
+  animation-direction: reverse;
+}
+
+/* Die abgeschaltete Richtung bekommt eine Schraffur, dasselbe Zeichen, das eine
+   gesperrte Flaeche ueberall traegt. Es liest sich als "hier geht nichts durch",
+   ohne dass die Bahn verschwindet und die Zeile zusammenklappt. */
+.trek-docsync-lane-off {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--border-primary) 0 5px,
+    transparent 5px 20px
+  );
+}
+
+/* Dieselbe Schraffur im Telefon-Schema: die mobilen Flaechen kennen die
+   Desktop-Randfarbe nicht, und eine Fremdfarbe faellt dort sofort auf. */
+.trek-docsync-lane-off-m {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--m-rowbr) 0 5px,
+    transparent 5px 20px
+  );
+}
+
 /* Mobile-Drawer-Feel — Modal slidet von unten rein, wird unten am Screen angedockt */
 @keyframes trek-drawer-enter {
   from { opacity: 0; transform: translateY(100%); }
@@ -502,8 +546,8 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
 @media (max-width: 639px) {
   .trek-modal-enter {
     animation: trek-drawer-enter 320ms cubic-bezier(0.32, 0.72, 0, 1);
-    border-bottom-left-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
+    border-end-start-radius: 0 !important;
+    border-end-end-radius: 0 !important;
     margin-top: auto !important;
     align-self: flex-end;
   }
@@ -514,6 +558,44 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
 .trek-toast-enter {
   animation: trek-toast-enter 260ms cubic-bezier(0.23, 1, 0.32, 1);
   will-change: transform, opacity;
+}
+
+/* Roadtrip: die Zzz am Tageswechsel im Streckenstrang. Drei Buchstaben auf einer
+   Grundlinie, jeder ein Drittel des Laufs nach dem vorigen, damit immer einer
+   unterwegs ist. Rein dekorativ — das Wort daneben sagt schon, was das Band ist. */
+@keyframes trek-doze {
+  0%   { opacity: 0; transform: translate(0, 3px) scale(0.7); }
+  22%  { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(6px, -10px) scale(1.15); }
+}
+.trek-doze > * {
+  animation: trek-doze 3s ease-out infinite;
+}
+.trek-doze > *:nth-child(2) { animation-delay: 1s; }
+.trek-doze > *:nth-child(3) { animation-delay: 2s; }
+
+/* Roadtrip: der Block, den eine Nachtfahrt auf dem Folgetag hinterlaesst. Er faellt
+   von oben in die Karte, weil er von der Karte darueber kommt — kurz genug, dass ein
+   Neuberechnen der Ankunftszeiten nicht als Zappeln liest. */
+@keyframes trek-spill-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.trek-spill-in {
+  animation: trek-spill-in 320ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+/* Roadtrip: die Reserveleuchte am Band, an dem der Tank leerlaeuft. Das Gegenstueck
+   zu den Zzz am Tageswechsel — dort schlaeft der Tag ein, hier geht die Lampe im
+   Armaturenbrett an. Langsam an, kurz aus: eine Warnleuchte blinkt nicht hektisch,
+   sie glimmt. */
+@keyframes trek-lowfuel {
+  0%, 62%, 100% { opacity: 1; }
+  74%           { opacity: 0.28; }
+  86%           { opacity: 1; }
+}
+.trek-lowfuel {
+  animation: trek-lowfuel 2.6s ease-in-out infinite;
 }
 
 /* Stagger-Helpers für Listen — Enter-Animation mit Offset */
@@ -537,12 +619,28 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
 /* Reduced motion — Emil's Accessibility-Regel: fewer and gentler, not zero */
 @media (prefers-reduced-motion: reduce) {
   .trek-menu-enter, .trek-menu-enter-left, .trek-popover-enter,
-  .trek-modal-enter, .trek-toast-enter, .trek-stagger > * {
+  .trek-modal-enter, .trek-toast-enter, .trek-stagger > *, .trek-spill-in {
     animation: trek-backdrop-enter 120ms ease-out;
+  }
+  /* Die Reserveleuchte steht still statt zu glimmen — sie bleibt an, was die Aussage
+     ohnehin ist. */
+  .trek-lowfuel {
+    animation: none;
+  }
+  /* Die Bahn bleibt sichtbar, sie laeuft nur nicht mehr. Die Aussage
+     "hier ist gerade etwas unterwegs" traegt auch im Stillstand. */
+  .trek-docsync-lane-run {
+    animation: none;
   }
   .trek-skeleton {
     animation: none;
     background: var(--bg-tertiary);
+  }
+  /* Die Zzz stehen still statt zu treiben — der Tageswechsel bleibt lesbar. */
+  .trek-doze > * {
+    animation: none;
+    opacity: 0.6;
+    transform: none;
   }
   button:not(:disabled):not([data-no-press]):active,
   [role="button"]:not([aria-disabled="true"]):not([data-no-press]):active,
@@ -658,7 +756,7 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
   --fs-scale-caption: 1;
 
   --success: #16a34a;  --success-soft: #dcfce7;
-  --danger:  #dc2626;  --danger-soft:  #fef2f2;
+  --danger:  #dc2626;  --danger-soft:  #fef2f2;  --danger-text: #ffffff;
   --warning: #d97706;  --warning-soft: #fffbeb;
   --info:    #2563eb;  --info-soft:    #eff6ff;
 
@@ -705,7 +803,7 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
   --vg-hi: inset 0 1px 0 oklch(1 0 0 / .8);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   :root { --bottom-nav-h: calc(84px + env(safe-area-inset-bottom, 0px)); }
 }
 
@@ -755,7 +853,7 @@ input[type="number"], input[type="time"], input[type="date"], input[type="dateti
   --day-tint-l-max: 0.88;
 
   --success: #22c55e;  --success-soft: rgba(34, 197, 94, 0.15);
-  --danger:  #ef4444;  --danger-soft:  rgba(239, 68, 68, 0.15);
+  --danger:  #ef4444;  --danger-soft:  rgba(239, 68, 68, 0.15);  --danger-text: #ffffff;
   --warning: #f59e0b;  --warning-soft: rgba(245, 158, 11, 0.15);
   --info:    #3b82f6;  --info-soft:    rgba(59, 130, 246, 0.15);
 
@@ -1111,7 +1209,7 @@ body {
   background: var(--scrollbar-hover);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   * { scrollbar-width: none; }
   ::-webkit-scrollbar { width: 0; height: 0; }
 }
@@ -1179,7 +1277,6 @@ img[alt="TREK"] {
 
 /* ── Dark-Mode: Tailwind-Klassen ─────────────── */
 .dark .bg-slate-50 { background-color: #131316 !important; }
-.dark .bg-slate-100 { background-color: #1c1c21 !important; }
 .dark .bg-white { background-color: #09090b !important; }
 .dark .bg-gray-50 { background-color: #131316 !important; }
 .dark .bg-gray-100 { background-color: #1c1c21 !important; }
@@ -1196,12 +1293,13 @@ img[alt="TREK"] {
 .dark .bg-slate-100 { background-color: #27272a !important; }
 .dark .bg-slate-900 { background-color: #e4e4e7 !important; color: #09090b !important; }
 .dark .hover\:bg-slate-700:hover { background-color: #d4d4d8 !important; color: #09090b !important; }
-.dark input, .dark textarea, .dark select {
+/* Desktop field fallback, not in the touch shell (.m-root). Type-selector weight: any field class wins. */
+:where(.dark) :is(input, textarea, select):not(:where(.m-root *)) {
   background-color: #1c1c21;
   color: #f4f4f5;
   border-color: #27272a;
 }
-.dark input::placeholder, .dark textarea::placeholder { color: #71717a; }
+:where(.dark) :is(input, textarea):not(:where(.m-root *))::placeholder { color: #71717a; }
 .dark .bg-emerald-50 { background-color: rgba(16,185,129,0.15) !important; }
 .dark .bg-red-50 { background-color: rgba(239,68,68,0.15) !important; }
 
@@ -1268,42 +1366,190 @@ img[alt="TREK"] {
   justify-content: center;
 }
 
+/* Shared links in the Collab tab: one chip per link, two to a row across the full
+   width, one to a row where the panel is narrow. The chip is the link; edit, pin and
+   delete sit quietly in its tail and come forward on hover or keyboard focus. They
+   keep their width throughout: unfolding them reflowed the row under the pointer,
+   and a chip that grows as you reach for it is a chip you cannot catch. */
+.collab-link-grid {
+  container-type: inline-size;
+}
+.collab-link-grid__cells {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@container (max-width: 420px) {
+  .collab-link-grid__cells { grid-template-columns: minmax(0, 1fr); }
+}
+.collab-link-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-block: 5px;
+  padding-inline: 5px 8px;
+  /* Half the one-line height, so a one-line chip is still a pill and one whose
+     title wraps (#2550) keeps its rounded corners instead of a stadium end. */
+  border-radius: 18px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-faint);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.collab-link-chip:hover, .collab-link-chip:focus-within {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--border-primary);
+}
+.collab-link-chip--pinned {
+  background: var(--accent-subtle);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.collab-link-chip__main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-primary);
+  text-decoration: none;
+  outline: none;
+}
+.collab-link-chip__icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bg-card);
+  color: var(--text-faint);
+}
+.collab-link-chip__icon img { width: 16px; height: 16px; object-fit: contain; }
+.collab-link-chip__icon > * { transition: opacity 0.15s ease; }
+/* Reaching for the chip turns its favicon into the open-in-new-tab glyph: the
+   affordance without a glyph of its own taking room from the title. */
+.collab-link-chip__go {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-primary);
+  opacity: 0;
+}
+.collab-link-chip__main:hover .collab-link-chip__go, .collab-link-chip__main:focus-visible .collab-link-chip__go { opacity: 1; }
+.collab-link-chip__main:hover .collab-link-chip__icon > :not(.collab-link-chip__go),
+.collab-link-chip__main:focus-visible .collab-link-chip__icon > :not(.collab-link-chip__go) { opacity: 0; }
+/* The title is never cut (#2550): it wraps and the chip grows in height, so the
+   full name is on screen on every device, not behind a tooltip a phone has no
+   way to show. The host sits beside a title short enough to leave room and drops
+   to its own line below one that wraps; only the host is allowed an ellipsis. */
+.collab-link-chip__text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.collab-link-chip__title {
+  font-size: calc(12.5px * var(--fs-scale-body, 1));
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+.collab-link-chip__host {
+  font-size: calc(10.5px * var(--fs-scale-caption, 1));
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+.collab-link-chip__actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 1px;
+  margin-inline-start: auto;
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+.collab-link-chip:hover .collab-link-chip__actions, .collab-link-chip:focus-within .collab-link-chip__actions { opacity: 1; }
+.collab-link-chip__action {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.collab-link-chip__action:hover, .collab-link-chip__action:focus-visible { background: var(--bg-hover); color: var(--text-primary); }
+.collab-link-chip__action--on { color: var(--accent); }
+/* Fingers, not a pointer: the phone Collab tab mounts this same chip. 22px targets
+   a pixel apart put delete one slip away from pin, so the hit box grows to the
+   30px at a 34px pitch the phone Notes tab uses. The vertical margin gives the
+   height back, the chip stays 36px. */
+@media (hover: none) {
+  .collab-link-chip__actions { opacity: 1; gap: 4px; }
+  .collab-link-chip__action { width: 30px; height: 30px; margin: -4px 0; }
+}
+
+/* The desktop's links panel is tinted like the other Collab panels, so a chip sits on
+   the card colour as a card, the way notes and polls do; the phone keeps its pill. */
+.collab-link-grid--desk .collab-link-chip {
+  padding: 8px 8px 8px 8px;
+  border-radius: 14px;
+  background: var(--bg-card);
+  box-shadow: none;
+}
+.collab-link-grid--desk .collab-link-chip:hover, .collab-link-grid--desk .collab-link-chip:focus-within {
+  transform: none;
+  box-shadow: var(--shadow-md);
+}
+.collab-link-grid--desk .collab-link-chip--pinned { background: var(--accent-subtle); }
+.collab-link-grid--desk .collab-link-chip__icon { width: 28px; height: 28px; flex-basis: 28px; border-radius: 9px; background: var(--bg-secondary); }
+
 /* Markdown in Collab Notes */
 .collab-note-md strong, .collab-note-md-full strong { font-weight: 700 !important; }
+.collab-note-md, .collab-note-md-full { overflow-wrap: anywhere; }
 .collab-note-md em, .collab-note-md-full em { font-style: italic !important; }
 .collab-note-md h1, .collab-note-md h2, .collab-note-md h3 { font-weight: 700 !important; margin: 0; }
 .collab-note-md-full h1 { font-size: 1.3em !important; font-weight: 700 !important; margin: 0.8em 0 0.3em; }
 .collab-note-md-full h2 { font-size: 1.15em !important; font-weight: 700 !important; margin: 0.8em 0 0.3em; }
 .collab-note-md-full h3 { font-size: 1em !important; font-weight: 700 !important; margin: 0.8em 0 0.3em; }
 .collab-note-md p, .collab-note-md-full p { margin: 0 0 0.3em; }
-.collab-note-md ul, .collab-note-md-full ul { list-style-type: disc !important; padding-left: 1.4em !important; margin: 0.2em 0; }
-.collab-note-md ol, .collab-note-md-full ol { list-style-type: decimal !important; padding-left: 1.4em !important; margin: 0.2em 0; }
+.collab-note-md p:last-child, .collab-note-md-full p:last-child { margin-bottom: 0; }
+.collab-note-md ul, .collab-note-md-full ul { list-style-type: disc !important; padding-inline-start: 1.4em !important; margin: 0.2em 0; }
+.collab-note-md ol, .collab-note-md-full ol { list-style-type: decimal !important; padding-inline-start: 1.4em !important; margin: 0.2em 0; }
 .collab-note-md li, .collab-note-md-full li { display: list-item !important; margin: 0.1em 0; }
-.collab-note-md code, .collab-note-md-full code { font-size: 0.9em; padding: 1px 5px; border-radius: 4px; background: var(--bg-secondary); }
+.collab-note-md code, .collab-note-md-full code { font-size: 0.9em; padding: 1px 5px; border-radius: 4px; background: var(--bg-secondary); word-break: break-all; }
 .collab-note-md-full pre { padding: 10px 12px; border-radius: 8px; background: var(--bg-secondary); overflow-x: auto; margin: 0.5em 0; }
 .collab-note-md-full pre code { padding: 0; background: none; }
-.collab-note-md a, .collab-note-md-full a { color: #3b82f6; text-decoration: underline; word-break: break-all; }
-.collab-note-md blockquote, .collab-note-md-full blockquote { border-left: 3px solid var(--border-primary); padding-left: 12px; margin: 0.5em 0; color: var(--text-muted); }
+.collab-note-md a, .collab-note-md-full a { color: #3b82f6; text-decoration: underline; word-break: normal; overflow-wrap: break-word; }
+.collab-note-md blockquote, .collab-note-md-full blockquote { border-inline-start: 3px solid var(--border-primary); padding-inline-start: 12px; margin: 0.5em 0; color: var(--text-muted); }
 .collab-note-md-full table { border-collapse: collapse; width: 100%; margin: 0.5em 0; }
 .collab-note-md-full th, .collab-note-md-full td { border: 1px solid var(--border-primary); padding: 4px 8px; font-size: 0.9em; }
 .collab-note-md-full hr { border: none; border-top: 1px solid var(--border-primary); margin: 0.8em 0; }
 
-/* Day-plan header action grid (edit / +transport / note / collapse) */
-.dp-day-actions button {
-  color: var(--text-faint);
-  background: transparent;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-.dp-day-actions button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-/* Reveal the action grid only when hovering the day row (pointer devices).
-   Touch devices (hover: none) keep it visible; the selected day stays visible too. */
+/* The day head's "+" (place, transport, transit, note): shown while the head is
+   hovered, focused or the day is open. Touch devices (hover: none) keep it visible. */
 @media (hover: hover) {
-  .dp-day-actions { opacity: 0; transition: opacity 0.12s ease; }
-  .dp-day-header:hover .dp-day-actions,
-  .dp-day-header[data-selected="true"] .dp-day-actions { opacity: 1; }
+  .dp-day-tools { opacity: 0; transition: opacity 0.12s ease; }
+  .dp-day-header:hover .dp-day-tools,
+  .dp-day-header:focus-within .dp-day-tools,
+  .dp-day-header[data-selected="true"] .dp-day-tools { opacity: 1; }
 }
 
 /* Planner rows a finger can pick up (#1616). A long press is what arms the drag,

@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExpensePrefill } from '../../../../src/components/Budget/CostsPanel'
 import MCostSheet from '../../../../src/mobile/screens/trip/sheets/MCostSheet'
 import type { TripMember } from '../../../../src/components/Budget/BudgetPanelMemberChips'
 import { clearExchangeRateCache } from '../../../../src/hooks/useExchangeRates'
 import { useTripStore, type TripStoreState } from '../../../../src/store/tripStore'
 import type { BudgetItem, BudgetItemMember } from '../../../../src/types'
-import { buildBudgetItem } from '../../../helpers/factories'
+import { buildBudgetItem, buildTrip, buildTripFile } from '../../../helpers/factories'
 import { localToday } from '../../../../src/components/Planner/today'
 import { resetAllStores } from '../../../helpers/store'
 import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-COSTSH-001 to FE-MOB-COSTSH-030
+// FE-MOB-COSTSH-001 to FE-MOB-COSTSH-042
 // The sheet reads its copy from useTranslation(), so assertions are English.
 // EUR formats de-DE style: displayed amounts and inputs use a comma.
 
@@ -35,7 +36,7 @@ interface SheetOverrides {
   me?: number
   base?: string
   editing?: BudgetItem | null
-  prefill?: { name?: string; category?: string; amount?: number; reservationId?: number; placeId?: number }
+  prefill?: ExpensePrefill
 }
 
 function renderSheet(overrides: SheetOverrides = {}) {
@@ -101,7 +102,8 @@ describe('MCostSheet', () => {
     expect(screen.getByRole('dialog', { name: 'Add expense' })).toBeInTheDocument()
     expect(nameField()).toHaveValue('')
     expect(catTrigger()).toHaveTextContent('Food & drink')
-    expect(screen.getByRole('button', { name: 'Y You' })).toBeInTheDocument()
+    // Your row shows your own initial ("alice"), the label beside it says "You".
+    expect(screen.getByRole('button', { name: 'A You' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'B bob' })).toBeInTheDocument()
     expect(submit()).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
@@ -112,8 +114,9 @@ describe('MCostSheet', () => {
     // A comma is normalised to a dot before it reaches the state.
     fillBasics('Dinner', '85,50')
 
-    expect(screen.getAllByText('€42.75')).toHaveLength(2)
-    expect(screen.getByText('Split 2 ways · €42.75 each')).toBeInTheDocument()
+    // Shares read the way the list prints euros (#2604).
+    expect(screen.getAllByText('42,75 €')).toHaveLength(2)
+    expect(screen.getByText('Split 2 ways · 42,75 € each')).toBeInTheDocument()
 
     fireEvent.click(submit())
     await waitFor(() => expect(addBudgetItem).toHaveBeenCalledTimes(1))
@@ -128,6 +131,9 @@ describe('MCostSheet', () => {
       total_price: 85.5,
       note: null,
       ticket_json: null,
+      // Always sent, empty when nothing was attached: the server treats the
+      // array as the full set of receipts for the expense.
+      receipt_file_ids: [],
     })
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
   })
@@ -178,6 +184,14 @@ describe('MCostSheet', () => {
     }))
   })
 
+  it('FE-MOB-COSTSH-003c: a scanned receipt opens with its currency and its photo waiting to be attached', () => {
+    const photo = new File(['x'], 'bill.jpg', { type: 'image/jpeg' })
+    renderSheet({ prefill: { name: 'Sushi Dai', amount: 4200, currency: 'JPY', date: '2026-09-20', receiptFiles: [photo] } })
+    expect(nameField()).toHaveValue('Sushi Dai')
+    expect(screen.getByDisplayValue('4200')).toBeInTheDocument()
+    expect(screen.getByText('bill.jpg')).toBeInTheDocument()
+  })
+
   it('FE-MOB-COSTSH-003b: a place prefill carries the place link into the payload (#1298)', async () => {
     renderSheet({ prefill: { name: 'Louvre', category: 'activities', placeId: 12 } })
     expect(nameField()).toHaveValue('Louvre')
@@ -196,7 +210,7 @@ describe('MCostSheet', () => {
     fillBasics('Taxi', '30')
     fireEvent.click(screen.getByRole('button', { name: 'B bob' }))
 
-    expect(screen.getByText('Split 1 ways · €30.00 each')).toBeInTheDocument()
+    expect(screen.getByText('1 person · 30,00 €')).toBeInTheDocument()
     expect(screen.getAllByText('Tap to include')).toHaveLength(1)
 
     fireEvent.click(submit())
@@ -211,7 +225,7 @@ describe('MCostSheet', () => {
   it('FE-MOB-COSTSH-005: an expense nobody shares is saved without members but keeps its payer', async () => {
     renderSheet()
     fillBasics('Souvenir', '12')
-    fireEvent.click(screen.getByRole('button', { name: 'Y You' }))
+    fireEvent.click(screen.getByRole('button', { name: 'A You' }))
     fireEvent.click(screen.getByRole('button', { name: 'B bob' }))
 
     fireEvent.click(submit())
@@ -239,7 +253,7 @@ describe('MCostSheet', () => {
     expect(screen.queryByText(/live rate/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'EUR €' }))
-    fireEvent.change(screen.getByPlaceholderText('...'), { target: { value: 'USD' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'USD' } })
     fireEvent.click(screen.getByRole('button', { name: 'USD $' }))
 
     expect(screen.getByText('$100.00')).toBeInTheDocument()
@@ -319,7 +333,7 @@ describe('MCostSheet', () => {
     fillBasics('Group ticket', '100')
     fireEvent.click(screen.getByRole('button', { name: 'Multiple people paid' }))
     fireEvent.click(screen.getAllByRole('button', { name: 'B bob' })[0])
-    fireEvent.click(screen.getAllByRole('button', { name: 'Y You' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: 'A You' })[0])
     fireEvent.click(screen.getByRole('button', { name: 'One person paid' }))
 
     expect(screen.getByRole('button', { name: 'bob' })).toBeInTheDocument()
@@ -334,12 +348,12 @@ describe('MCostSheet', () => {
     const shares = screen.getAllByPlaceholderText('50,00')
     expect(shares).toHaveLength(2)
     fireEvent.change(shares[0], { target: { value: '30' } })
-    expect(screen.getByText('€30.00 / €100.00')).toBeInTheDocument()
+    expect(screen.getByText('30,00 € / 100,00 €')).toBeInTheDocument()
     expect(submit()).toBeDisabled()
 
     // The remaining share now suggests what is left of the total.
     fireEvent.change(screen.getByPlaceholderText('70,00'), { target: { value: '70' } })
-    expect(screen.getByText('Split 2 ways · €50.00 each')).toBeInTheDocument()
+    expect(screen.getByText('Split matches total')).toBeInTheDocument()
 
     fireEvent.click(submit())
     await waitFor(() => expect(addBudgetItem).toHaveBeenCalledWith(1, expect.objectContaining({
@@ -347,18 +361,18 @@ describe('MCostSheet', () => {
     })))
   })
 
-  it('FE-MOB-COSTSH-015: a custom share rejects a third decimal and is cleared when the member drops out', () => {
+  it('FE-MOB-COSTSH-015: a custom share drops a third decimal and is cleared when the member drops out', () => {
     renderSheet()
     fillBasics('Dinner', '100')
     fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
 
     const share = screen.getAllByPlaceholderText('50,00')[0]
     fireEvent.change(share, { target: { value: '30.123' } })
-    expect(share).toHaveValue('')
+    expect(share).toHaveValue('30,12')
     fireEvent.change(share, { target: { value: '30,5' } })
     expect(screen.getByDisplayValue('30,5')).toBe(share)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Y You' }))
+    fireEvent.click(screen.getByRole('button', { name: 'A You' }))
     fireEvent.click(screen.getByRole('button', { name: 'Tap to include' }))
     expect(screen.getAllByPlaceholderText('50,00')[0]).toHaveValue('')
   })
@@ -374,7 +388,7 @@ describe('MCostSheet', () => {
     fireEvent.change(screen.getAllByPlaceholderText('0,00')[1], { target: { value: '20' } })
 
     expect(totalField()).toHaveValue('20,00')
-    expect(screen.getAllByText('€10.00')).toHaveLength(2)
+    expect(screen.getAllByText('10,00 €')).toHaveLength(2)
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Add' })[1])
     await waitFor(() => expect(addBudgetItem).toHaveBeenCalledTimes(1))
@@ -399,7 +413,7 @@ describe('MCostSheet', () => {
     expect(footerSubmit()).toBeEnabled()
 
     // Un-ticking everyone makes the item unsplittable again.
-    fireEvent.click(screen.getByRole('button', { name: 'Y You' }))
+    fireEvent.click(screen.getByRole('button', { name: 'A You' }))
     fireEvent.click(screen.getByRole('button', { name: 'B bob' }))
     expect(footerSubmit()).toBeDisabled()
   })
@@ -645,6 +659,63 @@ describe('MCostSheet', () => {
     })))
   })
 
+  it('FE-MOB-COSTSH-035: an expense saved without a currency reopens in the trip currency (#2525)', async () => {
+    // No currency on the row means the trip's own. Seeding the display currency
+    // instead labelled 100 euro as 100 dollars, and a plain save stored it so.
+    localStorage.setItem('trek_fx_USD', JSON.stringify({ rates: { USD: 1, EUR: 0.8 }, ts: Date.now() }))
+    useTripStore.setState({ trip: buildTrip({ id: 1, currency: 'EUR' }) } as unknown as Partial<TripStoreState>)
+    const editing = buildBudgetItem({
+      id: 12, name: 'Tram pass', category: 'transport', currency: null, total_price: 100,
+      members: [member(1, null)],
+      payers: [{ user_id: 1, amount: 100 }],
+    })
+    renderSheet({ base: 'USD', editing })
+
+    expect(totalField()).toHaveValue('100,00')
+    expect(screen.getByRole('button', { name: 'EUR €' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'USD $' })).toBeNull()
+
+    fireEvent.click(saveBtn())
+    await waitFor(() => expect(updateBudgetItem).toHaveBeenCalledWith(1, 12, expect.objectContaining({
+      total_price: 100,
+      currency: 'EUR',
+    })))
+  })
+
+  it('FE-MOB-COSTSH-036: editing a bill in the display currency has nothing to preview (#2965)', () => {
+    // A euro trip read in dollars, the bill entered in dollars at 1.17 to the euro.
+    // Same currency as the list, so the sheet said nothing, while the list showed the
+    // booked euros at today's rate beside the 801.76 typed here.
+    localStorage.setItem('trek_fx_USD', JSON.stringify({ rates: { USD: 1, EUR: 0.865706 }, ts: Date.now() }))
+    localStorage.setItem('trek_fx_EUR', JSON.stringify({ rates: { EUR: 1, USD: 1.1551 }, ts: Date.now() }))
+    useTripStore.setState({ trip: buildTrip({ id: 1, currency: 'EUR' }) } as unknown as Partial<TripStoreState>)
+    const editing = buildBudgetItem({
+      id: 13, name: 'Aparthotel Silver', category: 'accommodation', currency: 'USD', exchange_rate: 1.17, total_price: 801.76,
+      members: [member(1, null), member(2, null)],
+      payers: [{ user_id: 1, amount: 801.76 }],
+    })
+    renderSheet({ base: 'USD', editing })
+
+    // The list reads the dollars typed, so the sheet has no conversion to show.
+    expect(screen.queryByText(/live rate/)).toBeNull()
+    expect(screen.getByText(/Split 2 ways · \$400\.88 each/)).toBeInTheDocument()
+  })
+
+  it('FE-MOB-COSTSH-037: a bill booked at today\'s rate has nothing to preview (#2525)', () => {
+    localStorage.setItem('trek_fx_USD', JSON.stringify({ rates: { USD: 1, EUR: 0.87732 }, ts: Date.now() }))
+    localStorage.setItem('trek_fx_EUR', JSON.stringify({ rates: { EUR: 1, USD: 1.1398 }, ts: Date.now() }))
+    useTripStore.setState({ trip: buildTrip({ id: 1, currency: 'EUR' }) } as unknown as Partial<TripStoreState>)
+    const editing = buildBudgetItem({
+      id: 14, name: 'Villa', category: 'accommodation', currency: 'USD', exchange_rate: 1.1398, total_price: 12345.67,
+      members: [member(1, null), member(2, null)],
+      payers: [{ user_id: 1, amount: 12345.67 }],
+    })
+    renderSheet({ base: 'USD', editing })
+
+    expect(screen.queryByText(/live rate/)).toBeNull()
+    expect(screen.queryByText(/→/)).toBeNull()
+  })
+
   it('FE-MOB-COSTSH-030: a currency without a known symbol falls back to its code', () => {
     localStorage.setItem('trek_fx_XTS', JSON.stringify({ rates: { XTS: 1 }, ts: Date.now() }))
     renderSheet({ base: 'XTS' })
@@ -653,5 +724,83 @@ describe('MCostSheet', () => {
 
     expect(screen.getAllByText('XTS 5.00')).toHaveLength(2)
     expect(screen.getByText('Split 2 ways · XTS 5.00 each')).toBeInTheDocument()
+  })
+
+  it('FE-MOB-COSTSH-038: a won expense reads whole won with grouping and suggests its custom shares faintly (#2604)', () => {
+    localStorage.setItem('trek_fx_KRW', JSON.stringify({ rates: { KRW: 1 }, ts: Date.now() }))
+    renderSheet({ base: 'KRW' })
+    fireEvent.change(nameField(), { target: { value: 'BBQ' } })
+    const total = screen.getByPlaceholderText('0')
+    fireEvent.change(total, { target: { value: '60000.55' } })
+    expect(total).toHaveValue('60000.')
+
+    expect(screen.getAllByText('₩30,000')).toHaveLength(2)
+    expect(screen.getByText('Split 2 ways · ₩30,000 each')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    const shares = screen.getAllByPlaceholderText('30000')
+    expect(shares[0]).toHaveValue('')
+    expect(shares[0].className).toContain('placeholder:text-m-faint')
+    fireEvent.change(shares[0], { target: { value: '10000' } })
+    expect(screen.getByText('₩10,000 / ₩60,000')).toBeInTheDocument()
+  })
+
+  it('FE-MOB-COSTSH-039: a custom split by shares saves the stay split by nights (#1165)', async () => {
+    renderSheet()
+    fillBasics('Apartment', '390')
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Shares' }))
+    // One share each until something is typed: the split already balances.
+    expect(screen.getByRole('textbox', { name: 'Shares for You' })).toHaveAttribute('placeholder', '1')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shares for You' }), { target: { value: '5' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shares for bob' }), { target: { value: '4' } })
+    expect(screen.getByText('216,67 €')).toBeInTheDocument()
+    expect(screen.getByText('173,33 €')).toBeInTheDocument()
+
+    fireEvent.click(submit())
+    await waitFor(() => expect(addBudgetItem).toHaveBeenCalledTimes(1))
+    expect(addBudgetItem.mock.calls[0][1]).toMatchObject({
+      members: [{ user_id: 1, amount: 216.67 }, { user_id: 2, amount: 173.33 }],
+    })
+  })
+
+  it('FE-MOB-COSTSH-040: the custom split also takes percentages, the amount shown beside each', () => {
+    renderSheet()
+    fillBasics('Bag storage', '30')
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    fireEvent.click(screen.getByRole('radio', { name: '%' }))
+    expect(screen.getByText("Type each person's share in percent; together they have to make 100 %.")).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: 'You %' }), { target: { value: '60' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'bob %' }), { target: { value: '40' } })
+    expect(screen.getByText('18,00 €')).toBeInTheDocument()
+    expect(submit()).toBeEnabled()
+  })
+
+  it('FE-MOB-COSTSH-041: a trip file is linked as a receipt and saved with the expense (#2839)', async () => {
+    useTripStore.setState({ files: [buildTripFile({ id: 51, original_name: 'hotel-confirmation.pdf' })] } as unknown as Partial<TripStoreState>)
+    renderSheet()
+    fillBasics('Hotel', '200')
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }))
+    fireEvent.click(screen.getByRole('button', { name: 'hotel-confirmation.pdf' }))
+    // Listed with the receipts now, and nothing is left to link.
+    expect(screen.getByRole('button', { name: 'hotel-confirmation.pdf' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Link' })).toBeNull()
+
+    fireEvent.click(submit())
+    await waitFor(() => expect(addBudgetItem).toHaveBeenCalledTimes(1))
+    expect(addBudgetItem.mock.calls[0][1]).toMatchObject({ receipt_file_ids: [51] })
+  })
+
+  it('FE-MOB-COSTSH-042: on a trip of one the sheet asks for no payer or split, and saves the expense as mine (#2689)', async () => {
+    renderSheet({ people: [PEOPLE[0]] })
+    expect(screen.queryByText(/Who paid/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Equally' })).not.toBeInTheDocument()
+    fillBasics('Museum', '12')
+    fireEvent.click(submit())
+    await waitFor(() => expect(addBudgetItem).toHaveBeenCalledTimes(1))
+    expect(addBudgetItem.mock.calls[0][1]).toMatchObject({
+      payers: [{ user_id: 1, amount: 12 }],
+      members: [{ user_id: 1, amount: null }],
+    })
   })
 })

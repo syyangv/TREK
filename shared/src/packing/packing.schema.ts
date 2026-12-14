@@ -1,3 +1,5 @@
+import { idSchema } from '../common/primitives.schema';
+
 import { z } from 'zod';
 
 /**
@@ -10,8 +12,6 @@ import { z } from 'zod';
  * services/packingService.ts; rows are DB-shaped and kept as open records here.
  * Mutations broadcast over WebSocket using the forwarded X-Socket-Id.
  */
-
-const open = z.record(z.string(), z.unknown());
 
 /**
  * Packing item entity as returned by the packing endpoints
@@ -29,6 +29,9 @@ export const packingItemSchema = z.object({
   weight_grams: z.number().nullable().optional(),
   bag_id: z.number().nullable().optional(),
   quantity: z.number().optional(),
+  // How many of `quantity` are already in the bag (#2296). Null when the
+  // counter is not in use: the item is then simply checked or not.
+  packed_quantity: z.number().nullable().optional(),
   // Three-tier sharing (#858). is_private is the raw SQLite INTEGER (0/1):
   // 0 = Common (group pool, visible to all), 1 = restricted. owner_id is the
   // "bringer". A restricted item with no recipients is Personal; with recipients
@@ -97,45 +100,66 @@ export const packingCreateItemRequestSchema = z.object({
   checked: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
   // Same shapes as the update schema below (#2154) — the create route used to
   // strip these three silently, forcing a second write to set them.
-  weight_grams: z.number().nullable().optional(),
-  bag_id: z.number().nullable().optional(),
-  quantity: z.number().optional(),
+  weight_grams: z.number().int().nullable().optional(),
+  bag_id: z.number().int().nullable().optional(),
+  quantity: z.number().int().optional(),
   // Mark the new item private to its creator (#858, legacy flag).
   is_private: z.boolean().optional(),
   // Three-tier sharing (#858): which list the item belongs to, and — for 'shared' —
   // the people it covers ("taken care of by you").
   visibility: packingVisibilitySchema.optional(),
-  recipient_ids: z.array(z.number()).optional(),
+  recipient_ids: z.array(z.number().int()).optional(),
+  // Who brings the item (#3321): a member of the trip. Defaults to the creator.
+  owner_id: idSchema.optional(),
 });
 export type PackingCreateItemRequest = z.infer<typeof packingCreateItemRequestSchema>;
 
 // Re-set an item's sharing tier + the people a 'shared' item covers (#858).
 export const packingSetSharingRequestSchema = z.object({
   visibility: packingVisibilitySchema,
-  recipient_ids: z.array(z.number()).optional(),
+  recipient_ids: z.array(z.number().int()).optional(),
 });
 export type PackingSetSharingRequest = z.infer<typeof packingSetSharingRequestSchema>;
+
+// Who brings a Common item (#3098): without a body the caller pledges themselves,
+// with user_id anyone on the trip can be put down as a bringer.
+export const packingAddContributorRequestSchema = z.object({
+  user_id: z.number().int().positive().optional(),
+});
+export type PackingAddContributorRequest = z.infer<typeof packingAddContributorRequestSchema>;
+
+export const packingSetBringersRequestSchema = z.object({
+  user_ids: z.array(idSchema).describe('User IDs of the trip members who bring this item'),
+});
 
 export const packingUpdateItemRequestSchema = z.object({
   name: z.string().optional(),
   // The legacy route accepted both boolean and 0/1 for checked — both stay valid.
   checked: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
   category: z.string().optional(),
-  weight_grams: z.number().nullable().optional(),
-  bag_id: z.number().nullable().optional(),
-  quantity: z.number().optional(),
+  weight_grams: z.number().int().nullable().optional(),
+  bag_id: z.number().int().nullable().optional(),
+  quantity: z.number().int().optional(),
+  // Count packed pieces of a multi-piece item (#2296). Reaching the quantity
+  // checks the item; null or 0 clears the count. Ticking `checked` resets it.
+  packed_quantity: z.number().int().min(0).max(999).nullable().optional(),
   // Toggle the item's privacy (#858).
   is_private: z.boolean().optional(),
+  // Hand the item to another trip member as its bringer (#3321). A restricted
+  // item can only be handed over by its owner.
+  owner_id: idSchema.optional(),
 });
 export type PackingUpdateItemRequest = z.infer<typeof packingUpdateItemRequestSchema>;
 
 export const packingImportRequestSchema = z.object({
-  items: z.array(open),
+  // Each row stays open, as the legacy import read it; only the bringer (#3321)
+  // is checked here, so it is a real id before the service looks it up.
+  items: z.array(z.looseObject({ owner_id: idSchema.optional() })),
 });
 export type PackingImportRequest = z.infer<typeof packingImportRequestSchema>;
 
 export const packingReorderRequestSchema = z.object({
-  orderedIds: z.array(z.number()),
+  orderedIds: z.array(z.number().int()),
 });
 export type PackingReorderRequest = z.infer<typeof packingReorderRequestSchema>;
 
@@ -143,20 +167,20 @@ export const packingCreateBagRequestSchema = z.object({
   name: z.string().min(1),
   color: z.string().optional(),
   // Same shape as the update schema below (#2154) — POST used to strip it.
-  weight_limit_grams: z.number().nullable().optional(),
+  weight_limit_grams: z.number().int().nullable().optional(),
 });
 export type PackingCreateBagRequest = z.infer<typeof packingCreateBagRequestSchema>;
 
 export const packingUpdateBagRequestSchema = z.object({
   name: z.string().optional(),
   color: z.string().optional(),
-  weight_limit_grams: z.number().nullable().optional(),
-  user_id: z.number().nullable().optional(),
+  weight_limit_grams: z.number().int().nullable().optional(),
+  user_id: z.number().int().nullable().optional(),
 });
 export type PackingUpdateBagRequest = z.infer<typeof packingUpdateBagRequestSchema>;
 
 export const packingBagMembersRequestSchema = z.object({
-  user_ids: z.array(z.number()),
+  user_ids: z.array(z.number().int()),
 });
 export type PackingBagMembersRequest = z.infer<typeof packingBagMembersRequestSchema>;
 
@@ -190,6 +214,20 @@ export const packingTemplatesResponseSchema = z.object({
 export type PackingTemplatesResponse = z.infer<typeof packingTemplatesResponseSchema>;
 
 export const packingCategoryAssigneesRequestSchema = z.object({
-  user_ids: z.array(z.number()),
+  user_ids: z.array(z.number().int()),
 });
 export type PackingCategoryAssigneesRequest = z.infer<typeof packingCategoryAssigneesRequestSchema>;
+
+/**
+ * What the assistant's `list_packing_items` reads: the items of the trip's
+ * packing list the caller may see, narrowed to one category, one bag (null:
+ * the items in no bag) or a packed state. `group_by` filters nothing; it says
+ * how the answer is meant to be shown, the way the packing list groups it.
+ */
+export const packingListItemsRequestSchema = z.object({
+  category: z.string().min(1).max(100).optional(),
+  bag_id: idSchema.nullable().optional(),
+  status: z.enum(['all', 'open', 'packed']).optional(),
+  group_by: z.enum(['category', 'bag']).optional(),
+});
+export type PackingListItemsRequest = z.infer<typeof packingListItemsRequestSchema>;

@@ -1,4 +1,4 @@
-// FE-ADMSET-001 to FE-ADMSET-040
+// FE-ADMSET-001 to FE-ADMSET-044
 import { http, HttpResponse } from 'msw';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,9 +13,19 @@ import AdminSettingsTab from './AdminSettingsTab';
 type Spy = ReturnType<typeof vi.fn>;
 type Spies = Record<string, Spy> & { toast: Record<string, Spy> };
 
+/** The two tabs the settings are split into (security, services), on one page. */
+function AllParts({ admin, t }: { admin: AdminHook; t: ReturnType<typeof useTranslation>['t'] }) {
+  return (
+    <>
+      <AdminSettingsTab admin={admin} t={t} part="security" />
+      <AdminSettingsTab admin={admin} t={t} part="services" />
+    </>
+  );
+}
+
 function Harness({ admin }: { admin: AdminHook }) {
   const { t } = useTranslation();
-  return <AdminSettingsTab admin={admin} t={t} />;
+  return <AllParts admin={admin} t={t} />;
 }
 
 function renderTab(overrides: Record<string, unknown> = {}) {
@@ -24,14 +34,31 @@ function renderTab(overrides: Record<string, unknown> = {}) {
   return admin as unknown as Spies;
 }
 
-/** The card element whose <h2> matches the given heading text. */
+/** The card (a settingsKit SettingsCard, a <section>) whose <h2> matches the given heading text. */
+/** The card with the TREK services, the providers and the search log, apart from the keys. */
+const SERVICES = 'Place search and routing';
+
 function card(heading: string | RegExp): HTMLElement {
-  return screen.getByRole('heading', { name: heading }).closest<HTMLElement>('.rounded-xl')!;
+  return screen.getByRole('heading', { name: heading }).closest<HTMLElement>('section')!;
 }
 
-/** The toggle button in the row belonging to a label paragraph. */
+/**
+ * The key input in the block whose show/hide toggle carries the given name. The
+ * toggle is the labelled element and the input its sibling, so this still finds
+ * the right field when the card gains a block, where an index would not.
+ */
+function keyInput(name: string | RegExp): HTMLInputElement {
+  return within(card('API Keys')).getByLabelText(name).parentElement!.querySelector('input')!;
+}
+
+/** The settingsKit row (label and hint left, control right) a label belongs to. */
+function rowOf(el: HTMLElement): HTMLElement | null {
+  return el.tagName === 'LABEL' ? el.closest<HTMLElement>('.flex-wrap') : null;
+}
+
+/** The toggle button in the row belonging to a label. */
 function toggleFor(label: string): HTMLElement {
-  const row = screen.getAllByText(label).map(el => el.closest<HTMLElement>('.flex.items-center.justify-between'));
+  const row = screen.getAllByText(label).map(rowOf);
   const found = row.find(Boolean)!;
   return within(found).getByRole('button');
 }
@@ -54,7 +81,7 @@ function OidcHarness() {
   const { t } = useTranslation();
   const [oidcConfig, setOidcConfig] = React.useState<OidcConfig>(EMPTY_OIDC);
   const admin = buildAdminHook({ oidcConfig, setOidcConfig });
-  return <AdminSettingsTab admin={admin} t={t} />;
+  return <AllParts admin={admin} t={t} />;
 }
 
 beforeEach(() => {
@@ -71,7 +98,8 @@ describe('AdminSettingsTab', () => {
 
     expect(screen.getByRole('heading', { name: 'Authentication Methods' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Passkey login' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: /require two-factor/i })).toBeInTheDocument();
+    // Requiring two-factor is a switch of the sign-in card now, not a card of its own.
+    expect(screen.getByText(/require 2fa/i)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Allowed File Types' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'API Keys' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /single sign-on/i })).toBeInTheDocument();
@@ -126,6 +154,7 @@ describe('AdminSettingsTab', () => {
 
     expect(screen.queryByText('SSO Login')).not.toBeInTheDocument();
     expect(screen.queryByText('SSO Auto-Provisioning')).not.toBeInTheDocument();
+    expect(screen.queryByText('Go straight to SSO')).not.toBeInTheDocument();
   });
 
   it('FE-ADMSET-008: SSO login toggle sends the inverted value', () => {
@@ -148,6 +177,14 @@ describe('AdminSettingsTab', () => {
     fireEvent.click(toggleFor('SSO Auto-Provisioning'));
 
     expect(admin.handleToggleAuthSetting).toHaveBeenCalledWith('oidc_registration', true, admin.setOidcRegistration);
+  });
+
+  it('FE-ADMSET-044: the SSO auto redirect toggle sends the inverted value (#2925)', () => {
+    const admin = renderTab({ oidcConfigured: true, oidcAutoRedirect: true });
+
+    fireEvent.click(toggleFor('Go straight to SSO'));
+
+    expect(admin.handleToggleAuthSetting).toHaveBeenCalledWith('oidc_auto_redirect', false, admin.setOidcAutoRedirect);
   });
 
   it('FE-ADMSET-011: passkey toggle sends the inverted value', () => {
@@ -198,7 +235,7 @@ describe('AdminSettingsTab', () => {
   it('FE-ADMSET-016: require-MFA toggle flips the current value', () => {
     const admin = renderTab({ requireMfa: false });
 
-    fireEvent.click(within(card(/require two-factor/i)).getByRole('button'));
+    fireEvent.click(toggleFor('Require 2FA'));
 
     expect(admin.handleToggleRequireMfa).toHaveBeenCalledWith(true);
   });
@@ -253,18 +290,21 @@ describe('AdminSettingsTab', () => {
     expect(admin.toggleKey).toHaveBeenCalledWith('maps');
   });
 
-  it('FE-ADMSET-021: showKeys switches both key inputs to plain text', () => {
-    renderTab({ showKeys: { maps: true, unsplash: true } });
+  // Selected by accessible name rather than by position: the API-keys card has
+  // grown a field before now (Amap), and an index-based lookup silently starts
+  // asserting about a different input when it does.
+  it('FE-ADMSET-021: showKeys switches every key input to plain text', () => {
+    renderTab({ showKeys: { maps: true, unsplash: true, amap: true } });
 
-    const inputs = within(card('API Keys')).getAllByPlaceholderText('Enter key...');
-    expect(inputs[0]).toHaveAttribute('type', 'text');
-    expect(inputs[1]).toHaveAttribute('type', 'text');
+    expect(keyInput('Google Maps API Key')).toHaveAttribute('type', 'text');
+    expect(keyInput('Unsplash API Key')).toHaveAttribute('type', 'text');
+    expect(keyInput(/Amap/)).toHaveAttribute('type', 'text');
   });
 
   it('FE-ADMSET-022: unsplash key input and its visibility toggle', () => {
     const admin = renderTab({ unsplashKey: '' });
 
-    const unsplashInput = within(card('API Keys')).getAllByPlaceholderText('Enter key...')[1];
+    const unsplashInput = keyInput('Unsplash API Key');
     fireEvent.change(unsplashInput, { target: { value: 'unsplash-key' } });
     expect(admin.setUnsplashKey).toHaveBeenCalledWith('unsplash-key');
 
@@ -272,10 +312,71 @@ describe('AdminSettingsTab', () => {
     expect(admin.toggleKey).toHaveBeenCalledWith('unsplash');
   });
 
+  it('FE-ADMSET-022b: amap key input and its visibility toggle', () => {
+    const admin = renderTab({ amapKey: '' });
+
+    const amapInput = keyInput(/Amap/);
+    fireEvent.change(amapInput, { target: { value: 'amap-key' } });
+    expect(admin.setAmapKey).toHaveBeenCalledWith('amap-key');
+
+    fireEvent.click(amapInput.parentElement!.querySelector('button')!);
+    expect(admin.toggleKey).toHaveBeenCalledWith('amap');
+  });
+
+  it('FE-ADMSET-022c: warns when the selected provider has no key behind it', () => {
+    // A provider chosen without a key answers with OpenStreetMap rather than
+    // failing, which is quiet enough to be mistaken for the provider working.
+    renderTab({ placesProvider: 'amap', hasAmapKey: false });
+    expect(
+      within(card(SERVICES)).getByText(/TREK index and OpenStreetMap alone/i),
+    ).toBeInTheDocument();
+  });
+
+  it('FE-ADMSET-022d: saving the provider goes through updateAppSettings, not the keys', () => {
+    const admin = renderTab({ placesProvider: 'auto' });
+    // A CustomSelect: the trigger shows the current choice, the menu is portaled.
+    fireEvent.click(within(card(SERVICES)).getByRole('button', { name: 'Automatic' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Amap (高德地图)' }));
+    expect(admin.handleSavePlacesProvider).toHaveBeenCalledWith('amap');
+  });
+
+  it('FE-ADMSET-022e: a managed install hides place search, routing and the keys', () => {
+    // All of it is the operator's there (server managed.ts locks places_provider);
+    // Share place details has a tab of its own on AdminPage.
+    renderTab({ managed: true, placesProvider: 'auto' });
+
+    expect(screen.queryByRole('heading', { name: 'API Keys' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Google Maps API Key')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: SERVICES })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Automatic' })).not.toBeInTheDocument();
+  });
+
+  it('FE-ADMSET-022f: a managed install keeps the file types card on the services tab', () => {
+    // Place search and the keys are the operator's there; the file types stay the admin's.
+    renderTab({ managed: true });
+
+    expect(screen.getByRole('heading', { name: 'Allowed File Types' })).toBeInTheDocument();
+  });
+
   it('FE-ADMSET-023: the maps Test button is disabled without a key', () => {
     renderTab({ mapsKey: '' });
 
     expect(within(card('API Keys')).getByRole('button', { name: /^test$/i })).toBeDisabled();
+  });
+
+  it('FE-ADMSET-043: a key the environment sets is read-only and names its variable (#1881)', () => {
+    const admin = renderTab({
+      keyInputProps: (field: string) =>
+        field === 'maps' ? { disabled: true, placeholder: 'Set via PLACES_API_KEY' } : { disabled: false, placeholder: 'Enter key...' },
+      mapsKeyTestable: true,
+    });
+
+    expect(keyInput('Google Maps API Key')).toBeDisabled();
+    expect(keyInput('Google Maps API Key')).toHaveAttribute('placeholder', 'Set via PLACES_API_KEY');
+    expect(keyInput(/unsplash/i)).toBeEnabled();
+    // The empty field still tests: the probe uses the key a search resolves to.
+    fireEvent.click(within(card('API Keys')).getByRole('button', { name: /^test$/i }));
+    expect(admin.handleValidateKey).toHaveBeenCalledWith('maps');
   });
 
   it('FE-ADMSET-024: the maps Test button validates the maps key', () => {
@@ -374,11 +475,40 @@ describe('AdminSettingsTab', () => {
     expect(toggleFor('Place Enrichment')).toHaveAttribute('aria-label', 'Place Enrichment');
   });
 
-  it('FE-ADMSET-031: shows the Open-Meteo info block', () => {
+  it('FE-ADMSET-030d: the Google-only switch sits with the Google options, says what it needs without a key, and toggles through the hook', () => {
+    const admin = renderTab({ placesGoogleOnly: false, hasMapsKey: false });
+    expect(screen.getByText(/Needs a Google Maps API key/)).toBeInTheDocument();
+    expect(toggleFor('Search with Google only')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggleFor('Search with Google only'));
+    expect(admin.handleTogglePlacesGoogleOnly).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-ADMSET-030e: with a key the Google-only row explains what it changes', () => {
+    renderTab({ placesGoogleOnly: true, hasMapsKey: true });
+    expect(screen.getByText(/Every search and every suggestion goes to Google Places/)).toBeInTheDocument();
+    expect(toggleFor('Search with Google only')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('FE-ADMSET-030f: with a key but Amap or OpenStreetMap picked, the Google-only row says the switch is idle', () => {
+    // A key alone does not put Google behind the search; the server ignores the
+    // switch under another provider, and the row must not promise otherwise.
+    renderTab({ placesGoogleOnly: true, hasMapsKey: true, placesProvider: 'openstreetmap' });
+    // The hint sits behind the row's info mark, in the page for a screen reader.
+    const hint = toggleFor('Search with Google only').closest<HTMLElement>('.flex-wrap')!.querySelector('.sr-only')!;
+    expect(hint.textContent).not.toMatch(/Every search and every suggestion goes to Google Places/);
+    expect(hint.textContent).not.toMatch(/Needs a Google Maps API key/);
+    expect(hint.textContent).toMatch(/provider/i);
+  });
+
+  it('FE-ADMSET-031: the place search card leads with the TREK index and no weather panel', () => {
     renderTab();
 
-    expect(screen.getByText('Weather Data')).toBeInTheDocument();
-    expect(screen.getByText('16-day forecast')).toBeInTheDocument();
+    const keys = card(SERVICES);
+    expect(within(keys).getByRole('img', { name: 'TREK Places API' })).toBeInTheDocument();
+    expect(within(keys).getByText('Recommended default')).toBeInTheDocument();
+    // Weather needs no key, so it left a card about keys. The panel itself lives
+    // on in the mobile section, where FE-MOB-ASET-019 asserts it.
+    expect(screen.queryByText('Weather Data')).not.toBeInTheDocument();
   });
 
   it('FE-ADMSET-032: the API keys save button calls handleSaveApiKeys', () => {
@@ -393,7 +523,7 @@ describe('AdminSettingsTab', () => {
     render(<OidcHarness />);
     const oidc = card(/single sign-on/i);
 
-    fireEvent.change(within(oidc).getByPlaceholderText('z.B. Google, Authentik, Keycloak'), {
+    fireEvent.change(within(oidc).getByPlaceholderText('e.g. Google, Authentik, Keycloak'), {
       target: { value: 'Authentik' },
     });
     fireEvent.change(within(oidc).getByPlaceholderText('https://accounts.google.com'), {
@@ -488,5 +618,39 @@ describe('AdminSettingsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /^rotate$/i }));
 
     expect(admin.setShowRotateJwtModal).toHaveBeenCalledWith(true);
+  });
+
+  it('FE-ADMSET-041: the index has no switch, because turning it off is a deployment decision', () => {
+    // It decides whether a search leaves the instance at all, so it belongs in
+    // the compose file rather than in a browser: TREK_PLACES_ENABLED=false.
+    // A card that offered the choice here also had to explain what answers
+    // instead, which is a paragraph about configuration inside a card about a
+    // data source.
+    renderTab();
+
+    expect(screen.queryByRole('button', { name: /trek place index/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/place search uses openstreetmap/i)).not.toBeInTheDocument();
+  });
+
+  it('FE-ADMSET-042: a failing transit provider save rolls back and says why', async () => {
+    // CustomSelect renders a plain button named after the selected option, so the
+    // trigger is found through its own block, and the menu entry is the button that
+    // is not the trigger.
+    server.use(http.put('/api/admin/transit-provider', () => HttpResponse.json({ error: 'Settings are read-only' }, { status: 500 })));
+    const admin = renderTab({
+      transitProvider: 'transitous',
+      setTransitProviderState: vi.fn(),
+      transitGoogleKeySource: 'instance',
+      setTransitGoogleKeySource: vi.fn(),
+    });
+    const block = screen.getByText('Transit Provider').closest<HTMLElement>('section')!;
+
+    fireEvent.click(within(block).getByRole('button'));
+    fireEvent.click(screen.getByText('Google'));
+
+    expect(admin.setTransitProviderState).toHaveBeenNthCalledWith(1, 'google');
+    await waitFor(() => expect(admin.toast.error).toHaveBeenCalledWith('Settings are read-only'));
+    expect(admin.setTransitProviderState).toHaveBeenLastCalledWith('transitous');
+    expect(admin.setTransitGoogleKeySource).not.toHaveBeenCalled();
   });
 });

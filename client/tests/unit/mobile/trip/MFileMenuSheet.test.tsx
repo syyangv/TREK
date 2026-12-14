@@ -48,11 +48,13 @@ describe('MFileMenuSheet', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-FMENU-002: heads the sheet with the file name, size and date', () => {
-    renderSheet()
+  it('FE-MOB-FMENU-002: shows filename, size, date and uploader with the correct text direction', () => {
+    renderSheet(file({ uploaded_by_name: 'ada' }))
     const dialog = screen.getByRole('dialog', { name: 'ticket.pdf' })
     expect(within(dialog).getByText('ticket.pdf')).toBeInTheDocument()
-    expect(within(dialog).getByText(/2\.0 KB · May 1/)).toBeInTheDocument()
+    expect(within(dialog).getByText('2.0 KB', { selector: 'bdi' })).toBeInTheDocument()
+    expect(within(dialog).getByText('May 1')).toBeInTheDocument()
+    expect(within(dialog).getByText('ada', { selector: 'bdi' })).toBeInTheDocument()
   })
 
   it('FE-MOB-FMENU-003: seeds the note field from the file description', () => {
@@ -65,17 +67,17 @@ describe('MFileMenuSheet', () => {
     const input = screen.getByPlaceholderText('files.notePlaceholder')
     fireEvent.change(input, { target: { value: '  Seat 22C  ' } })
     fireEvent.blur(input)
-    expect(filesApi.update).toHaveBeenCalledWith(1, 7, { description: 'Seat 22C' })
+    await waitFor(() => expect(filesApi.update).toHaveBeenCalledWith(1, 7, { description: 'Seat 22C' }))
     await waitFor(() => expect(planner.tripActions.loadFiles).toHaveBeenCalledWith(1))
   })
 
-  it('FE-MOB-FMENU-005: Enter commits the note by blurring the field', () => {
+  it('FE-MOB-FMENU-005: Enter commits the note by blurring the field', async () => {
     renderSheet()
     const input = screen.getByPlaceholderText('files.notePlaceholder')
     input.focus()
     fireEvent.change(input, { target: { value: 'Gate B' } })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(filesApi.update).toHaveBeenCalledWith(1, 7, { description: 'Gate B' })
+    await waitFor(() => expect(filesApi.update).toHaveBeenCalledWith(1, 7, { description: 'Gate B' }))
   })
 
   it('FE-MOB-FMENU-006: an unchanged note is not sent', () => {
@@ -147,8 +149,9 @@ describe('MFileMenuSheet', () => {
     expect(planner.tripActions.deleteFile).not.toHaveBeenCalled()
   })
 
-  it('FE-MOB-FMENU-014: a read-only member only sees the download row', () => {
-    renderSheet(file(), { can: () => false } as unknown as Partial<TripPlanner>)
+  it('FE-MOB-FMENU-014: a read-only member can read the note and only gets the download action', () => {
+    renderSheet(file({ description: 'Bring this to check-in' }), { can: () => false } as unknown as Partial<TripPlanner>)
+    expect(screen.getByText('Bring this to check-in')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'files.download' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'files.link' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'common.delete' })).not.toBeInTheDocument()

@@ -85,6 +85,25 @@
   --glass-highlight: inset 0 1px 0 oklch(1 0 0 / .09);
 }
 
+:root:not(.dark) .trek-dash-shell {
+  --bg: color-mix(in srgb, var(--bg-primary) 55%, var(--bg-secondary));
+  --bg-2: var(--bg-secondary);
+  --surface-2: var(--bg-secondary);
+  --ink: var(--text-primary);
+  --ink-2: var(--text-secondary);
+  --ink-3: var(--text-muted);
+  --line: var(--border-faint);
+  --line-2: var(--border-primary);
+  --glass-bg: linear-gradient(135deg, oklch(1 0 0 / .78), oklch(0.99 0 0 / .58));
+  --glass-border: var(--border-faint);
+  --glass-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 12px 32px -14px rgb(0 0 0 / .18);
+  --glass-shadow-hover: 0 2px 6px rgb(0 0 0 / .07), 0 26px 56px -20px rgb(0 0 0 / .26);
+  --sh-xs: 0 1px 0 rgb(0 0 0 / .055), 0 1px 2px rgb(0 0 0 / .04);
+  --sh-sm: 0 1px 2px rgb(0 0 0 / .04), 0 2px 6px rgb(0 0 0 / .05);
+  --sh-md: 0 1px 2px rgb(0 0 0 / .05), 0 8px 24px -8px rgb(0 0 0 / .14);
+  --sh-lg: 0 2px 4px rgb(0 0 0 / .06), 0 20px 50px -16px rgb(0 0 0 / .26);
+}
+
 /* App shell: desktop is a fixed full-height column with its own scroll area.
    On mobile (see media query) it flows normally inside the global chrome. */
 .trek-dash-shell { position: fixed; inset: 0; display: flex; flex-direction: column; }
@@ -92,7 +111,9 @@
 
 .trek-dash * { box-sizing: border-box; }
 .trek-dash .mono { font-family: "Poppins", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-feature-settings: "tnum"; }
-.trek-dash button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+/* The Studio's assistant column is the app's own chat, drawn with utility classes this
+   reset would outrank, so it keeps the buttons the chat has everywhere else. */
+.trek-dash button:where(:not(.st-assistant *)) { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 .trek-dash a { color: inherit; text-decoration: none; }
 
 /* ----------------- layout ----------------- */
@@ -173,6 +194,9 @@
   transition: transform .35s cubic-bezier(0.23,1,0.32,1), box-shadow .35s cubic-bezier(0.23,1,0.32,1);
 }
 .trek-dash .hero-trip:hover { transform: translateY(-4px); box-shadow: var(--sh-xl, 0 24px 60px oklch(0 0 0 / .28)); }
+/* The hero's place while the trips load: same box, nothing to open or lift (#3009). */
+.trek-dash .hero-trip.hero-trip-pending { cursor: default; box-shadow: none; }
+.trek-dash .hero-trip.hero-trip-pending:hover { transform: none; box-shadow: none; }
 .trek-dash .hero-trip img.bg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; z-index: 0; transition: transform 12s ease-out;
@@ -187,15 +211,21 @@
 .trek-dash .hero-content {
   position: absolute; inset: 0; z-index: 2; padding: 32px 32px 26px;
   display: grid; grid-template-rows: auto 1fr auto; color: #fff;
+  /* The one column may not grow past the hero. An auto track takes the title's
+     min-content width, and a title that is one long word made the track, the tools
+     row and the boarding pass as wide as that word, with the tools off the card. */
+  grid-template-columns: minmax(0, 1fr);
 }
-.trek-dash .hero-top { display: flex; justify-content: space-between; align-items: start; }
+.trek-dash .hero-top { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.trek-dash .hero-labels,
+.trek-dash .trip-cover-labels { display: flex; min-width: 0; align-items: start; flex-wrap: wrap; gap: 6px; }
 .trek-dash .hero-badge {
   display: inline-flex; align-items: center; gap: 8px;
-  background: oklch(0.22 0.01 260 / .5);
+  background: oklch(0.22 0 0 / .5);
   backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
   border: 1px solid oklch(1 0 0 / .32); padding: 8px 14px 8px 12px;
   border-radius: 999px; font-size: 12px; font-weight: 500;
-  letter-spacing: 0.06em; text-transform: uppercase;
+  letter-spacing: 0.06em; text-transform: uppercase; color: #fff;
   box-shadow: 0 2px 8px oklch(0 0 0 / .26);
 }
 .trek-dash .hero-badge .pulse {
@@ -208,27 +238,42 @@
   70% { box-shadow: 0 0 0 8px oklch(0.84 0.18 85 / 0); }
   100% { box-shadow: 0 0 0 0 oklch(0.84 0.18 85 / 0); }
 }
-.trek-dash .hero-tools { display: flex; gap: 8px; }
+.trek-dash .hero-tools { display: flex; flex: none; gap: 8px; }
 /* Same story as .trip-action-btn: a dark scrim instead of a white .14 fill, so
    the tools read against a bright hero photo too. */
 .trek-dash .hero-tool {
   width: 40px; height: 40px; border-radius: 50%;
-  background: oklch(0.22 0.01 260 / .5);
+  background: oklch(0.22 0 0 / .5);
   backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
   border: 1px solid oklch(1 0 0 / .32); color: #fff;
   box-shadow: 0 2px 8px oklch(0 0 0 / .26);
   display: grid; place-items: center; transition: background .15s, transform .12s;
 }
-.trek-dash .hero-tool:hover { background: oklch(0.22 0.01 260 / .78); transform: scale(1.05); }
+.trek-dash .hero-tool:hover { background: oklch(0.22 0 0 / .78); transform: scale(1.05); }
 .trek-dash .hero-tool svg { width: 17px; height: 17px; }
-.trek-dash .hero-title-block { align-self: end; padding-bottom: 24px; }
+.trek-dash .hero-title-block { align-self: end; padding-bottom: 24px; min-width: 0; }
 .trek-dash .hero-eyebrow {
   display: inline-flex; align-items: center; gap: 10px;
   font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase;
   opacity: .88; margin-bottom: 16px; font-weight: 500;
 }
 .trek-dash .hero-eyebrow::before { content: ""; width: 28px; height: 1px; background: oklch(1 0 0 / .6); }
-.trek-dash .hero-title { font-size: 104px; font-weight: 600; line-height: 0.9; letter-spacing: -0.045em; margin: 0; text-shadow: 0 1px 12px oklch(0 0 0 / .32), 0 1px 3px oklch(0 0 0 / .4); }
+.trek-dash .hero-title {
+  font-size: 104px; font-weight: 600; line-height: 1.12; letter-spacing: -0.045em; margin: 0;
+  text-shadow: 0 1px 12px oklch(0 0 0 / .32), 0 1px 3px oklch(0 0 0 / .4);
+  /* Two lines at most, a word longer than the card broken inside it: the rows above
+     and below have a fixed budget and a third line would run into the badge row. */
+  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  /* The clamp clips at the line boxes and Poppins paints past them (ascender 1.05em,
+     descender 0.35em): at 0.9 every y, g and p on the last line lost its tail and
+     É and Å on the first their accent. The padding makes room for the ink and the
+     margin takes it back, so the title sits where it did. At 1.12 a clipped third
+     line keeps its plain ascenders under that padding; an accented capital on it
+     still leaves a sliver, as it does on dev today, and only a much looser title
+     would hide that. */
+  padding-block: .1em; margin-block: -.1em;
+}
 
 /* ----------------- boarding pass ----------------- */
 /* The pass is split into an outer wrapper (left notch) and an inner glass panel
@@ -247,10 +292,10 @@
 }
 .trek-dash .hero-pass-inner {
   background: linear-gradient(135deg,
-    oklch(0.99 0.006 75 / .75) 0%, oklch(0.985 0.008 70 / .85) 50%, oklch(0.98 0.01 65 / .8) 100%);
+    oklch(0.99 0 0 / .75) 0%, oklch(0.985 0 0 / .85) 50%, oklch(0.98 0 0 / .8) 100%);
   backdrop-filter: blur(40px) saturate(1.8) brightness(1.1);
   -webkit-backdrop-filter: blur(40px) saturate(1.8) brightness(1.1);
-  border-radius: 24px; border: 1px solid oklch(0.92 0.008 70 / .35);
+  border-radius: 24px; border: 1px solid oklch(0.92 0 0 / .35);
   display: grid; grid-template-columns: 1fr 1.5fr 1fr 1fr; align-items: stretch;
   padding: 24px 16px 24px 28px; gap: 0;
   box-shadow:
@@ -279,7 +324,7 @@
    pointer-events none — it must never block the pass or hero interactions. */
 .trek-dash .hero-pass-wrap { position: relative; }
 .trek-dash .hero-pass-overlay {
-  position: absolute; left: 16px; right: 16px; bottom: 100%; height: 110px;
+  position: absolute; inset-inline: 16px; bottom: 100%; height: 110px;
   pointer-events: none; z-index: 3; overflow: hidden;
 }
 .trek-dash .hero-overlay-frame {
@@ -291,12 +336,12 @@
   justify-content: center; align-items: center; text-align: center; gap: 6px; flex: 1; min-width: 0;
 }
 .trek-dash .pass-cell + .pass-cell::before {
-  content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 1px;
-  background-image: linear-gradient(to bottom, oklch(0.78 0.008 70) 50%, transparent 50%);
+  content: ""; position: absolute; inset-inline-start: 0; top: 8px; bottom: 8px; width: 1px;
+  background-image: linear-gradient(to bottom, oklch(0.78 0 0) 50%, transparent 50%);
   background-size: 1px 5px;
 }
 .dark .trek-dash .pass-cell + .pass-cell::before {
-  background-image: linear-gradient(to bottom, oklch(0.5 0.01 70) 50%, transparent 50%);
+  background-image: linear-gradient(to bottom, oklch(0.5 0 0) 50%, transparent 50%);
 }
 .trek-dash .pass-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.16em; color: var(--ink-3); font-weight: 500; }
 .trek-dash .pass-value { font-size: 32px; font-weight: 600; letter-spacing: -0.025em; color: var(--ink); line-height: 1; display: flex; align-items: baseline; gap: 6px; }
@@ -317,15 +362,15 @@
 .trek-dash .buddy-avatar {
   width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
   font-size: 13px; font-weight: 700; color: white;
-  border: 2px solid oklch(0.985 0.008 75 / .95); margin-left: -8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+  border: 2px solid oklch(0.985 0 0 / .95); margin-inline-start: -8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1);
 }
-.trek-dash .buddy-avatar:first-child { margin-left: 0; }
+.trek-dash .buddy-avatar:first-child { margin-inline-start: 0; }
 .trek-dash .buddy-more,
 .trek-dash .place-more {
   width: 36px; height: 36px; border-radius: 50%;
-  background: oklch(0.92 0.008 70); border: 2px solid oklch(0.985 0.008 75 / .95);
+  background: oklch(0.92 0 0); border: 2px solid oklch(0.985 0 0 / .95);
   display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--ink);
-  margin-left: -8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+  margin-inline-start: -8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1);
 }
 .dark .trek-dash .buddy-avatar,
 .dark .trek-dash .place-thumb,
@@ -335,14 +380,14 @@
 .dark .trek-dash .place-more { background: oklch(0.32 0 0); }
 .trek-dash .place-thumb {
   width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
-  border: 2px solid oklch(0.985 0.008 75 / .95); box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-left: -8px;
+  border: 2px solid oklch(0.985 0 0 / .95); box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-inline-start: -8px;
 }
-.trek-dash .place-thumb:first-child { margin-left: 0; }
+.trek-dash .place-thumb:first-child { margin-inline-start: 0; }
 .trek-dash .places-preview .place-av {
-  border-radius: 50%; line-height: 0; margin-left: -8px;
-  border: 2px solid oklch(0.985 0.008 75 / .95); box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+  border-radius: 50%; line-height: 0; margin-inline-start: -8px;
+  border: 2px solid oklch(0.985 0 0 / .95); box-shadow: 0 2px 6px rgba(0,0,0,0.1);
 }
-.trek-dash .places-preview .place-av:first-child { margin-left: 0; }
+.trek-dash .places-preview .place-av:first-child { margin-inline-start: 0; }
 .dark .trek-dash .places-preview .place-av { border-color: oklch(0.25 0 0 / .95); }
 
 .trek-dash .pass-cell.countdown { gap: 6px; }
@@ -360,7 +405,7 @@
 .trek-dash .atlas-card:not(.passport):hover {
   transform: translateY(-3px);
   box-shadow: var(--glass-shadow-hover), var(--glass-highlight);
-  border-color: oklch(0.8 0.01 70 / .8);
+  border-color: oklch(0.8 0 0 / .8);
 }
 .dark .trek-dash .atlas-card:not(.passport):hover { border-color: oklch(1 0 0 / .2); }
 .trek-dash .atlas-card .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--ink-3); font-weight: 500; }
@@ -370,7 +415,7 @@
 .trek-dash .atlas-card .delta .up { color: var(--success); font-weight: 500; }
 .trek-dash .atlas-card.passport {
   background:
-    linear-gradient(135deg, oklch(0.95 0.01 70 / .15) 0%, oklch(0.98 0.005 70 / .08) 50%, oklch(1 0 0 / .12) 100%),
+    linear-gradient(135deg, oklch(0.95 0 0 / .15) 0%, oklch(0.98 0 0 / .08) 50%, oklch(1 0 0 / .12) 100%),
     linear-gradient(180deg, oklch(0.16 0 0), oklch(0.09 0 0));
   color: #fff; border: 1px solid oklch(1 0 0 / .12);
   box-shadow: 0 8px 32px oklch(0 0 0 / .15), inset 0 1px 0 oklch(1 0 0 / .15), inset 0 -1px 0 oklch(0 0 0 / .3);
@@ -379,21 +424,22 @@
 .trek-dash .atlas-card.passport .label { color: oklch(1 0 0 / .65); }
 .trek-dash .atlas-card.passport .value { font-size: 56px; }
 .trek-dash .atlas-card.passport .delta { color: oklch(1 0 0 / .65); }
-.trek-dash .passport-flags { display: flex; margin-top: 18px; }
+.trek-dash .passport-flags { display: flex; margin-top: 18px; min-height: 24px; } /* a flag's height, so the flags arriving move nothing (#3009) */
 .trek-dash .flag {
   width: 24px; height: 24px; border-radius: 50%; overflow: hidden;
-  background: oklch(0.4 0.06 60); border: 2px solid oklch(0.28 0.04 50);
-  margin-left: -8px; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: #fff;
+  background: oklch(0.4 0 0); border: 2px solid oklch(0.28 0 0);
+  margin-inline-start: -8px; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: #fff;
 }
 .trek-dash .flag img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.trek-dash .flag:first-child { margin-left: 0; }
-.trek-dash .flag.more { background: oklch(1 0 0 / .15); color: #fff; font-size: 10px; border: 2px solid oklch(0.28 0.04 50); }
+.trek-dash .flag:first-child { margin-inline-start: 0; }
+/* Solid, the tone the see-through white had on the dark card: the last flag sits under it and showed through. */
+.trek-dash .flag.more { background: oklch(0.32 0 0); color: #fff; font-size: 10px; border: 2px solid oklch(0.28 0 0); }
 /* Behind the text, not over it (#1787). The sparkline is positioned and comes
    after the label/value/delta in the DOM, so without a stacking order of its own
    it painted on top of them — and on a narrow status card (the atlas row is
    1.5fr 1fr 1fr 1fr next to a 400px sidebar) the 80px graphic covers more than
    half the line. Decoration, so it also stops swallowing pointer events. */
-.trek-dash .spark { position: absolute; right: 18px; bottom: 18px; opacity: .55; z-index: 0; pointer-events: none; }
+.trek-dash .spark { position: absolute; inset-inline-end: 18px; bottom: 18px; opacity: .55; z-index: 0; pointer-events: none; }
 .trek-dash .atlas-card .label,
 .trek-dash .atlas-card .value,
 .trek-dash .atlas-card .delta { position: relative; z-index: 1; }
@@ -405,23 +451,52 @@
 .trek-dash .sec-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 22px; margin-top: 8px; }
 .trek-dash .sec-title { font-size: 28px; font-weight: 600; letter-spacing: -0.025em; margin: 0; display: flex; align-items: baseline; gap: 14px; }
 .trek-dash .sec-title .count { font-size: 14px; color: var(--ink-3); font-weight: 500; letter-spacing: -0.005em; font-family: "Poppins", sans-serif; }
-.trek-dash .sec-tools { display: flex; gap: 6px; align-items: center; }
-.trek-dash .seg { display: flex; background: oklch(0.94 0.008 70); border-radius: 10px; padding: 3px; }
-.dark .trek-dash .seg { background: var(--bg-2); }
+.trek-dash .sec-tools { --control-bg: var(--bg-2); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; }
+.dark .trek-dash .sec-tools { --control-bg: var(--bg-2); }
+.trek-dash .seg { display: flex; background: var(--control-bg); border-radius: 10px; padding: 3px; }
+.trek-dash .dash-tag-filter { --bg-input: var(--control-bg); --border-primary: transparent; width: clamp(136px, 12vw, 160px); }
+.trek-dash .dash-tag-filter.on,
+.trek-dash .dash-tag-filter:focus-within { --bg-input: var(--surface); --border-primary: var(--line); }
+.trek-dash .dash-tag-filter [data-field-trigger] { height: 38px; }
+.trek-dash .dash-tag-filter [data-field-trigger]:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .trek-dash .seg button { padding: 7px 14px; font-size: 13px; border-radius: 8px; color: var(--ink-2); font-weight: 500; transition: background .12s, color .12s; }
 .trek-dash .seg button.on { background: var(--surface); color: var(--ink); box-shadow: var(--sh-xs); }
+/* While a search spans every trip the filter does not apply: quieted, still usable. */
+.trek-dash .seg.is-muted { opacity: .5; }
+.trek-dash .seg.is-muted button.on { box-shadow: none; }
+
+/* trip search (#2190): the segment's height and ground, widening on focus */
+.trek-dash .dash-search { display: flex; align-items: center; gap: 7px; height: 38px; width: 190px; padding: 0 8px 0 11px; border-radius: 11px; background: var(--control-bg); color: var(--ink-3); transition: width .2s ease, background .12s, box-shadow .12s; }
+.trek-dash .dash-search:focus-within,
+.trek-dash .dash-search.on { width: 260px; background: var(--surface); box-shadow: var(--sh-xs), 0 0 0 1px var(--line); color: var(--ink-2); }
+.trek-dash .dash-search:focus-within { box-shadow: var(--sh-xs), 0 0 0 2px var(--accent); }
+.trek-dash .dash-search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; font: inherit; font-size: 13px; color: var(--ink); }
+.trek-dash .dash-search input::placeholder { color: var(--ink-3); }
+.trek-dash .dash-search input::-webkit-search-cancel-button { display: none; }
+.trek-dash .dash-search-clear { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; color: var(--ink-3); flex: none; }
+.trek-dash .dash-search-clear:hover { background: var(--bg-2); color: var(--ink); }
+.trek-dash .trip-match { display: flex; align-items: center; justify-content: center; gap: 5px; margin: -6px 0 12px; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.trek-dash .trip-match span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trek-dash .trip-match svg { flex: none; color: var(--ink-3); }
+.trek-dash .trips.list-view .trip-match { margin: 0; justify-content: flex-start; max-width: 220px; }
 
 /* ----------------- trips grid ----------------- */
 .trek-dash .trips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-bottom: 56px; transition: all 0.3s ease; }
 .trek-dash .trips.list-view { grid-template-columns: 1fr; gap: 12px; }
 .trek-dash .trips.list-view .trip-card { display: grid; grid-template-columns: 520px 1fr; gap: 0; height: auto; }
-.trek-dash .trips.list-view .trip-cover { border-radius: var(--r-lg) 0 0 var(--r-lg); height: 100px; aspect-ratio: unset; }
+.trek-dash .trips.list-view .trip-cover { border-radius: 0; border-start-start-radius: var(--r-lg); border-end-start-radius: var(--r-lg); height: 100px; aspect-ratio: unset; }
+.trek-dash .trips.list-view .trip-card-tags { display: none; }
+/* The row's cover is 100px and the title hangs from its bottom edge, so every
+   line it gains grows upwards: at 26px a second one starts above the status
+   badge at top 16px and runs through the pill. The row has 484px of text to
+   itself, one line is the whole title either way. */
+.trek-dash .trips.list-view .trip-name { -webkit-line-clamp: 1; }
 .trek-dash .trips.list-view .trip-body { display: flex; align-items: center; justify-content: flex-end; padding: 16px 36px; gap: 28px; }
 /* Date rendered as a peer of the counts, set off by a vertical divider rather than
    floating alone at the far left. */
 .trek-dash .trips.list-view .trip-dates { margin-bottom: 0; gap: 6px; }
 .trek-dash .trips.list-view .trip-dates .date-num { font-size: 15px; font-weight: 600; color: var(--ink); }
-.trek-dash .trips.list-view .trip-meta { display: flex; gap: 28px; padding: 0 0 0 28px; border: none; border-left: 1px solid var(--line); }
+.trek-dash .trips.list-view .trip-meta { display: flex; gap: 28px; padding: 0; padding-inline-start: 28px; border: none; border-inline-start: 1px solid var(--line); }
 .trek-dash .trip-card {
   position: relative; border-radius: var(--r-xl); overflow: hidden; background: var(--glass-bg);
   border: 1px solid var(--glass-border);
@@ -432,25 +507,32 @@
 .trek-dash .trip-card:hover {
   transform: translateY(-4px);
   box-shadow: var(--glass-shadow-hover), var(--glass-highlight);
-  border-color: oklch(0.8 0.01 70 / .8);
+  border-color: oklch(0.8 0 0 / .8);
 }
 .dark .trek-dash .trip-card:hover { border-color: oklch(1 0 0 / .2); }
-.trek-dash .trip-cover { position: relative; aspect-ratio: 4 / 3; overflow: hidden; }
+.trek-dash .trip-cover { position: relative; aspect-ratio: 4 / 3; overflow: hidden; container-type: inline-size; }
 .trek-dash .trip-cover img { width: 100%; height: 100%; object-fit: cover; transition: transform .6s cubic-bezier(.2,.7,.2,1); }
 .trek-dash .trip-card:hover .trip-cover img { transform: scale(1.04); }
 .trek-dash .trip-cover::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, oklch(0 0 0 / 0) 40%, oklch(0 0 0 / .55) 100%); }
+.trek-dash .trip-cover-top {
+  position: absolute; top: 14px; inset-inline: 16px 14px; z-index: 1;
+  display: flex; justify-content: space-between; align-items: start; gap: 8px;
+}
 /* Shares the dark scrim of .trip-action-btn so both overlays on the cover read
    as one set, and the label survives a bright photo behind it. */
 .trek-dash .trip-status {
-  position: absolute; top: 16px; left: 16px; z-index: 1;
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px 6px 9px;
   border-radius: 999px; font-size: 11.5px; font-weight: 500; letter-spacing: 0.02em;
-  background: oklch(0.22 0.01 260 / .58); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  background: oklch(0.22 0 0 / .58); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4);
   border: 1px solid oklch(1 0 0 / .34); color: #fff; text-transform: uppercase;
   box-shadow: 0 2px 8px oklch(0 0 0 / .28);
 }
 .trek-dash .trip-status .indicator { width: 6px; height: 6px; border-radius: 50%; background: oklch(0.84 0.16 145); }
-.trek-dash .trip-status.completed .indicator { background: oklch(0.75 0.02 220); }
+.trek-dash .trip-card-tags .hero-badge {
+  padding: 6px 11px;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
 .trek-dash .trip-status.upcoming .indicator { background: oklch(0.84 0.18 85); }
 .trek-dash .trip-status.idea .indicator { background: oklch(0.78 0.14 280); }
 /* The actions used to sit at opacity 0 until the card was hovered, over a white
@@ -458,19 +540,34 @@
    rename buttons — invisible at rest, and on a light cover the white-on-white
    fill hid them even while hovering. They stay on the card now, and the fill is
    a dark scrim so the white icons carry against any photo. */
-.trek-dash .trip-actions { position: absolute; top: 14px; right: 14px; z-index: 1; display: flex; gap: 6px; opacity: .92; transition: opacity .2s; }
+.trek-dash .trip-actions { display: flex; flex: none; gap: 6px; opacity: .92; transition: opacity .2s; }
+@container (max-width: 290px) {
+  .trek-dash .trip-cover-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .trek-dash .trip-cover-labels { display: contents; }
+  .trek-dash .trip-status { grid-area: 1 / 1; justify-self: start; }
+  .trek-dash .trip-actions { grid-area: 1 / 2; }
+  .trek-dash .trip-card-tags { grid-column: 1 / -1; }
+}
 .trek-dash .trip-card:hover .trip-actions { opacity: 1; }
 .trek-dash .trip-action-btn {
   width: 38px; height: 38px; border-radius: 50%;
-  background: oklch(0.22 0.01 260 / .58); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  background: oklch(0.22 0 0 / .58); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   border: 1px solid oklch(1 0 0 / .34); color: #fff; display: grid; place-items: center;
   box-shadow: 0 2px 8px oklch(0 0 0 / .28);
   transition: background .15s, transform .12s;
 }
-.trek-dash .trip-action-btn:hover { background: oklch(0.22 0.01 260 / .82); transform: scale(1.06); }
+.trek-dash .trip-action-btn:hover { background: oklch(0.22 0 0 / .82); transform: scale(1.06); }
 .trek-dash .trip-action-btn svg { width: 17px; height: 17px; }
-.trek-dash .trip-cover-content { position: absolute; left: 18px; right: 18px; bottom: 16px; z-index: 1; color: #fff; }
-.trek-dash .trip-name { font-size: 26px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.05; margin: 0; text-shadow: 0 1px 7px oklch(0 0 0 / .3), 0 1px 2px oklch(0 0 0 / .38); }
+.trek-dash .trip-cover-content { position: absolute; inset-inline: 18px; bottom: 16px; z-index: 1; color: #fff; }
+.trek-dash .trip-name {
+  font-size: 26px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.12; margin: 0;
+  text-shadow: 0 1px 7px oklch(0 0 0 / .3), 0 1px 2px oklch(0 0 0 / .38);
+  /* The cover is a fixed width and clipped, so the same clamp and ink room as
+     .hero-title: one long word used to run off the card edge as a single line. */
+  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  padding-block: .1em; margin-block: -.1em;
+}
 .trek-dash .trip-where { margin-top: 4px; font-size: 13px; opacity: .85; display: flex; align-items: center; gap: 6px; }
 .trek-dash .trip-where svg { width: 12px; height: 12px; opacity: .8; }
 .trek-dash .trip-body { padding: 18px 20px 20px; }
@@ -511,11 +608,10 @@
   box-shadow: var(--glass-shadow-hover), var(--glass-highlight);
 }
 .trek-dash .add-trip-card .circ {
-  width: 48px; height: 48px; border-radius: 50%; background: #111827; color: #fff;
+  width: 48px; height: 48px; border-radius: 50%; background: var(--ink); color: var(--surface);
   display: grid; place-items: center; margin: 0 auto 14px; box-shadow: var(--sh-sm);
   transition: transform .4s cubic-bezier(0.34,1.56,0.64,1), background .15s;
 }
-.dark .trek-dash .add-trip-card .circ { background: #fff; color: #111827; }
 .trek-dash .add-trip-card:hover .circ { transform: rotate(180deg) scale(1.08); }
 .trek-dash .add-trip-card .ttl { font-size: 16px; font-weight: 500; margin-bottom: 4px; }
 .trek-dash .add-trip-card .sub { font-size: 13px; color: var(--ink-3); }
@@ -558,7 +654,7 @@
 .trek-dash .tool:hover {
   transform: translateY(-2px);
   box-shadow: var(--glass-shadow-hover), var(--glass-highlight);
-  border-color: oklch(0.8 0.01 70 / .8);
+  border-color: oklch(0.8 0 0 / .8);
 }
 .dark .trek-dash .tool:hover { border-color: oklch(1 0 0 / .2); }
 .trek-dash .tool-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
@@ -587,7 +683,7 @@
 .trek-dash .tz-del:hover { background: var(--bg-2); color: #ef4444; }
 .trek-dash .tz-empty { font-size: 12px; color: var(--ink-3); }
 .trek-dash .upc-list { display: flex; flex-direction: column; gap: 12px; }
-.trek-dash .upc-item { display: grid; grid-template-columns: 56px 1fr auto; gap: 14px; padding: 12px; border-radius: 14px; align-items: center; transition: background .12s; cursor: pointer; }
+.trek-dash .upc-item { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 14px; padding: 12px; border-radius: 14px; align-items: center; transition: background .12s; cursor: pointer; }
 .trek-dash .upc-item:hover { background: var(--surface-2); }
 .trek-dash .upc-date { background: var(--surface-2); border-radius: 10px; padding: 8px 4px; text-align: center; }
 .trek-dash .upc-date .d { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; }
@@ -595,10 +691,17 @@
 .trek-dash .upc-info .t { font-size: 14px; font-weight: 500; margin-bottom: 2px; }
 .trek-dash .upc-info .t { display: flex; align-items: center; gap: 7px; }
 /* An unconfirmed booking looked exactly like a confirmed one here (#1934). */
-.trek-dash .upc-pending { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; padding: 2px 6px; border-radius: 999px; background: var(--bg-2); color: var(--ink-3); }
-.trek-dash .upc-info .s { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 6px; }
+/* A pending booking: its status's first letter on a dot at the type icon's corner, the word as its tooltip. */
+.trek-dash .upc-pending { position: absolute; top: -5px; inset-inline-start: -5px; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; font-weight: 700; line-height: 1; background: var(--ink); color: var(--surface); box-shadow: 0 0 0 2px var(--surface); }
+.trek-dash .upc-info .s { font-size: 12px; color: var(--ink-3); display: flex; align-items: center; gap: 5px; margin-top: 3px; min-width: 0; }
+.trek-dash .upc-info .s .upc-chip:first-child { flex-shrink: 0; }
+.trek-dash .upc-info .s .upc-chip { min-width: 0; }
+/* A long trip name ends in an ellipsis inside its badge. */
+.trek-dash .upc-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The time and the where as soft badges instead of a line strung together with dots. */
+.trek-dash .upc-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 8px; border-radius: 999px; background: var(--bg-2); color: var(--ink-2); font-size: 11.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trek-dash .upc-info .s svg { width: 11px; height: 11px; }
-.trek-dash .upc-type { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; }
+.trek-dash .upc-type { position: relative; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; }
 .trek-dash .upc-type.flight { background: oklch(0.95 0.04 230); color: oklch(0.45 0.13 230); }
 .trek-dash .upc-type.hotel { background: oklch(0.95 0.04 145); color: oklch(0.4 0.12 155); }
 .trek-dash .upc-type.food { background: oklch(0.95 0.05 60); color: oklch(0.5 0.13 50); }
@@ -610,9 +713,11 @@
 .trek-dash .col-badges { display: flex; flex-direction: column; gap: 9px; }
 .trek-dash .col-badge {
   position: relative; display: block; width: 100%; height: 56px; border-radius: 14px; overflow: hidden;
-  cursor: pointer; text-align: left; box-shadow: var(--sh-sm); transition: transform .15s cubic-bezier(.2,.7,.2,1), box-shadow .2s;
+  cursor: pointer; text-align: start; box-shadow: var(--sh-sm); transition: transform .15s cubic-bezier(.2,.7,.2,1), box-shadow .2s;
 }
 .trek-dash .col-badge:hover { transform: translateY(-2px); box-shadow: var(--sh-md); }
+.trek-dash .col-badge.col-badge-pending { cursor: default; box-shadow: none; }
+.trek-dash .col-badge.col-badge-pending:hover { transform: none; box-shadow: none; }
 .trek-dash .col-badge-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background-size: cover; background-position: center; }
 .trek-dash .col-badge-tint {
   position: absolute; inset: 0;
@@ -629,7 +734,7 @@
 
 /* ----------------- responsive ----------------- */
 @media (max-width: 1280px) {
-  .trek-dash .page { padding-left: 32px; padding-right: 32px; grid-template-columns: 1fr; }
+  .trek-dash .page { padding-inline: 32px; grid-template-columns: 1fr; }
   .trek-dash .page-sidebar { position: static; flex-direction: row; flex-wrap: wrap; }
   .trek-dash .page-sidebar .tool { flex: 1 1 300px; }
   .trek-dash .hero-title { font-size: 72px; }
@@ -670,9 +775,9 @@
   }
   .trek-dash .pass-card .pass-cell {
     padding: 14px 12px; gap: 8px; flex: none;
-    border-right: 1px dashed var(--line-2); border-bottom: 1px dashed var(--line-2);
+    border-inline-end: 1px dashed var(--line-2); border-bottom: 1px dashed var(--line-2);
   }
-  .trek-dash .pass-card .pass-cell:nth-child(2n) { border-right: 0; }
+  .trek-dash .pass-card .pass-cell:nth-child(2n) { border-inline-end: 0; }
   .trek-dash .pass-card .pass-cell:nth-last-child(-n+2) { border-bottom: 0; }
   .trek-dash .pass-card .pass-cell + .pass-cell::before { display: none; }
   .trek-dash .pass-card .date-num { font-size: 22px; }
@@ -684,12 +789,12 @@
   .trek-dash .pass-card .place-av,
   .trek-dash .pass-card .place-more {
     width: 28px; height: 28px; border-radius: 50%; flex: none;
-    border: 2px solid var(--surface); margin-left: -8px;
+    border: 2px solid var(--surface); margin-inline-start: -8px;
     box-shadow: 0 1px 3px oklch(0 0 0 / .12);
     font-size: 10px; font-weight: 700; line-height: 0;
   }
   .trek-dash .pass-card .buddy-avatar:first-child,
-  .trek-dash .pass-card .place-av:first-child { margin-left: 0; }
+  .trek-dash .pass-card .place-av:first-child { margin-inline-start: 0; }
 
   /* Atlas → single row of stat cards. Passport (countries) and distance are
      hidden on mobile; only Trips total + Days traveled remain. */
@@ -723,11 +828,10 @@
      The counts stay grid-view-only on mobile. */
   .trek-dash .trips.list-view .trip-card { grid-template-columns: 1fr; min-height: 0; }
   .trek-dash .trips.list-view .trip-cover { height: 110px; aspect-ratio: unset; border-radius: 0; }
-  .trek-dash .trips.list-view .trip-cover-content { left: 16px; right: 16px; bottom: 11px; }
-  .trek-dash .trips.list-view .trip-name {
-    font-size: 18px; overflow: hidden; text-overflow: ellipsis;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  }
+  .trek-dash .trips.list-view .trip-cover-content { inset-inline: 16px; bottom: 11px; }
+  /* Taller banner (110px), smaller type and the title 11px off the bottom: two
+     lines end below the badge here, so the phone row keeps them. */
+  .trek-dash .trips.list-view .trip-name { font-size: 18px; -webkit-line-clamp: 2; }
   .trek-dash .trips.list-view .trip-body { display: flex; align-items: center; justify-content: center; padding: 10px 16px; }
   .trek-dash .trips.list-view .trip-dates { margin-bottom: 0; justify-content: center; font-size: 12.5px; }
   .trek-dash .trips.list-view .trip-dates .date-num { font-size: 12.5px; }
@@ -740,15 +844,14 @@
 
 /* Floating action button — Neuer Trip */
 .trek-dash .fab-new-trip {
-  position: fixed; right: 28px; bottom: 28px; z-index: 150;
+  position: fixed; inset-inline-end: 28px; bottom: 28px; z-index: 150;
   display: inline-flex; align-items: center; gap: 9px;
   height: 56px; padding: 0 24px; border: none; border-radius: 999px;
-  cursor: pointer; background: #111827; color: #fff;
+  cursor: pointer; background: var(--ink); color: var(--surface);
   font-size: 15px; font-weight: 600; font-family: inherit;
   box-shadow: 0 6px 16px oklch(0 0 0 / .22), 0 12px 30px oklch(0 0 0 / .18);
   transition: transform .28s cubic-bezier(0.23,1,0.32,1), box-shadow .28s cubic-bezier(0.23,1,0.32,1);
 }
-.dark .trek-dash .fab-new-trip { background: #fff; color: #111827; }
 .trek-dash .fab-new-trip:hover {
   transform: translateY(-3px) scale(1.02);
   box-shadow: 0 10px 24px oklch(0 0 0 / .3), 0 18px 44px oklch(0 0 0 / .22);
@@ -760,3 +863,7 @@
   /* The bottom tab bar's centre "+" replaces the floating FAB on mobile */
   .trek-dash .fab-new-trip { display: none; }
 }
+
+/* A figure's line while the stats load: its real text, invisible under the
+   shimmer, so it wraps as the loaded line will and the cards keep their height (#3009). */
+.trek-dash .atlas-card .delta .delta-pending { color: transparent; border-radius: 4px; }

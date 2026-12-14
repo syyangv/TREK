@@ -1,4 +1,16 @@
+import type { ComponentType } from 'react'
 import { lazyWithRetry } from '../../utils/lazyWithRetry'
+import type { GlStyle } from './glBasemap'
+import type { GlMapProvider } from './glProviders'
+import { pickGlRenderer } from './glSupport'
+import type { MapViewProps } from './mapViewContract'
+
+/** What a caller hands the GL trip map: the shared map contract and which provider's style to load. */
+export type MapViewGLProps = MapViewProps & {
+  glProvider?: GlMapProvider
+  /** A style that replaces the provider's: the offline basemap or a resolved keyword (useEffectiveMapEngine). */
+  styleOverride?: GlStyle
+}
 
 /**
  * The six ways into a GL map, one chunk per engine.
@@ -21,16 +33,23 @@ import { lazyWithRetry } from '../../utils/lazyWithRetry'
 export const MapViewGLMapbox = lazyWithRetry(async () => {
   const [component, engine] = await Promise.all([import('./MapViewGL'), import('./engines/mapbox')])
   const MapViewGL = component.MapViewGL
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { default: (props: any) => <MapViewGL {...props} gl={engine.default} /> }
+  const bound = (props: MapViewGLProps) => <MapViewGL {...props} gl={engine.default} />
+  return { default: bound satisfies ComponentType<MapViewGLProps> }
 })
 
 export const MapViewGLMaplibre = lazyWithRetry(async () => {
   const [component, engine] = await Promise.all([import('./MapViewGL'), import('./engines/maplibre')])
   const MapViewGL = component.MapViewGL
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { default: (props: any) => <MapViewGL {...props} gl={engine.default} /> }
+  const bound = (props: MapViewGLProps) => <MapViewGL {...props} gl={engine.default} />
+  return { default: bound satisfies ComponentType<MapViewGLProps> }
 })
+
+export function preloadTripMapRenderer(provider: string | undefined, token: string | undefined): void {
+  const engine = pickGlRenderer(provider, token)
+  if (!engine) return
+  const view = engine === 'maplibre-gl' ? MapViewGLMaplibre : MapViewGLMapbox
+  void view.preload()
+}
 
 export const JourneyMapGLMapbox = lazyWithRetry(async () => {
   const [component, engine] = await Promise.all([

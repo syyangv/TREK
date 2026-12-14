@@ -32,6 +32,7 @@ export const SCOPES = {
   JOURNEY_READ: 'journey:read',
   JOURNEY_WRITE: 'journey:write',
   JOURNEY_SHARE: 'journey:share',
+  // Fork-only: the connected photo-library (Synology/Immich) surface.
   MEMORIES_READ: 'memories:read',
   FILES_READ: 'files:read',
   FILES_WRITE: 'files:write',
@@ -66,12 +67,12 @@ export const ALL_SCOPES: Scope[] = Object.values(SCOPES) as Scope[];
 /**
  * Scopes a client must ask for BY NAME, never handed out by a default.
  *
- * `files:content` hands a client the bytes of uploaded documents, and
- * `plugins:use` runs third-party code as the caller. Neither should be granted
- * implicitly, so both are excluded from the DCR fallback below and from the
- * client-side presets. Asking for either explicitly still works.
+ * plugins:use runs third-party code as the caller. Nobody registering an MCP
+ * client intends to turn that on implicitly, so it is excluded from the DCR
+ * fallback below and from the client-side presets (see PRESET_OPT_IN_ONLY in
+ * client/src/api/oauthScopes.ts). Asking for it explicitly still works.
  */
-export const OPT_IN_ONLY_SCOPES: readonly Scope[] = ['files:content', 'memories:read', 'plugins:use'];
+export const OPT_IN_ONLY_SCOPES: readonly Scope[] = ['plugins:use'];
 
 /**
  * What a Dynamic Client Registration gets when it names no scopes at all.
@@ -281,10 +282,37 @@ export function canWrite(scopes: string[] | null, group: ScopeGroup): boolean {
   return scopes.includes(`${group}:write`);
 }
 
+/**
+ * The kinds of a person's copies of a place an edit or a vote through this
+ * token may reach: trip places with `places:write`, saved places with
+ * `collections:write` (place-copies.port.ts).
+ */
+export function placeCopyReach(scopes: string[] | null): { trips: boolean; lists: boolean } {
+  return { trips: canWrite(scopes, 'places'), lists: canWrite(scopes, 'collections') };
+}
+
 /** group:read OR group:write grant read access */
 export function canRead(scopes: string[] | null, group: ScopeGroup): boolean {
   if (!scopes) return true;
   return scopes.some((s) => s === `${group}:read` || s === `${group}:write`);
+}
+
+/** The booking fields a stay row carries next to its place, days and times. */
+interface StayBookingFields {
+  confirmation?: string | null;
+  notes?: string | null;
+  reservation_title?: string | null;
+}
+
+/**
+ * Stays as a session may read them. A hotel booking keeps its reference and its
+ * notes on the stay as well, so without reservations read those come back null,
+ * with the title of the linked booking; the place, the days and the check-in and
+ * check-out stay as they are.
+ */
+export function staysForScopes<T extends StayBookingFields>(stays: T[], scopes: string[] | null): T[] {
+  if (canRead(scopes, 'reservations')) return stays;
+  return stays.map((stay) => ({ ...stay, confirmation: null, notes: null, reservation_title: null }));
 }
 
 /** trips:delete is a separate scope from trips:write */

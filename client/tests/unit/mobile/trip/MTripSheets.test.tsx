@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
+import { BedDouble, MapPin } from 'lucide-react'
 import type { BookingExpenseRequest } from '../../../../src/components/Planner/BookingCostsSection.types'
 import type { ExpensePrefill } from '../../../../src/components/Budget/CostsPanel'
+import type { TourListItem } from '@trek/shared'
 import type { MTripShellApi, TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import type { BudgetItem, Reservation, Trip } from '../../../../src/types'
 import { useAuthStore } from '../../../../src/store/authStore'
@@ -11,7 +13,7 @@ import { buildPlanner, buildShell } from '../../../helpers/mobileTrip'
 import { resetAllStores, seedStore } from '../../../helpers/store'
 import { fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-SHOST-001 to FE-MOB-SHOST-027
+// FE-MOB-SHOST-001 to FE-MOB-SHOST-029 and FE-MOB-SHOST-032 to FE-MOB-SHOST-034 (030 and 031 live in MTripSheets.members.test.tsx)
 //
 // Every child sheet is stubbed: this file is about the host — which sheet is
 // mounted for which shell.sheet id, and how the host's own callbacks wire the
@@ -34,6 +36,10 @@ vi.mock('../../../../src/mobile/screens/trip/sheets/MTransportSheet', () => ({ d
 vi.mock('../../../../src/mobile/screens/trip/sheets/MBrowseActionsSheet', () => ({ default: selfRouted('stub-bract') }))
 vi.mock('../../../../src/mobile/screens/trip/sheets/MMehrSheet', () => ({ default: selfRouted('stub-mehr') }))
 vi.mock('../../../../src/mobile/screens/trip/sheets/MExportSheet', () => ({ default: selfRouted('stub-export') }))
+vi.mock('../../../../src/mobile/screens/trip/roadtrip/MRtCorridorSheet', () => ({ default: selfRouted('stub-rtsearch') }))
+vi.mock('../../../../src/mobile/screens/trip/roadtrip/MRtDraftSheet', () => ({
+  default: ({ planner }: { planner: TripPlanner }) => <div data-testid="stub-rtdraft" data-trip={planner.tripId} />,
+}))
 
 vi.mock('../../../../src/mobile/screens/trip/sheets/MNoteSheet', () => ({
   default: ({ open, payload, onClose }: { open: boolean; payload?: { dayId?: number }; onClose: () => void }) => (
@@ -97,12 +103,14 @@ vi.mock('../../../../src/mobile/screens/trip/sheets/MCostSheet', () => ({
 }))
 
 vi.mock('../../../../src/mobile/screens/settings/MConfirmSheet', () => ({
-  default: ({ open, title, message, onClose, onConfirm }: {
+  default: ({ open, title, message, onClose, onConfirm, danger, confirmLabel, children }: {
     open: boolean; title: string; message: ReactNode; onClose: () => void; onConfirm?: () => void
+    danger?: boolean; confirmLabel?: string; children?: ReactNode
   }) =>
     open ? (
-      <div data-testid="stub-confirm" data-title={title}>
+      <div data-testid="stub-confirm" data-title={title} data-danger={String(!!danger)} data-confirm={confirmLabel}>
         <span>{message}</span>
+        {children}
         <button type="button" onClick={onConfirm}>confirm delete</button>
         <button type="button" onClick={onClose}>cancel delete</button>
       </div>
@@ -125,9 +133,9 @@ vi.mock('../../../../src/components/Planner/AirTrailImportModal', () => ({
   ),
 }))
 
-vi.mock('../../../../src/components/Trips/TripFormModal', () => ({
-  default: ({ isOpen, onClose, onSave, trip, onCoverUpdate }: {
-    isOpen: boolean; onClose: () => void
+vi.mock('../../../../src/mobile/screens/dashboard/MNewTripSheet', () => ({
+  default: ({ open: isOpen, onClose, onSave, trip, onCoverUpdate }: {
+    open: boolean; onClose: () => void
     onSave: (data: Record<string, unknown>) => Promise<void>
     trip?: Trip | null
     onCoverUpdate: (id: number, coverUrl: string) => void
@@ -140,9 +148,9 @@ vi.mock('../../../../src/components/Trips/TripFormModal', () => ({
   ),
 }))
 
-vi.mock('../../../../src/components/Trips/TripMembersModal', () => ({
-  default: ({ isOpen, onClose, tripTitle, onMembersChanged }: {
-    isOpen: boolean; onClose: () => void; tripTitle?: string; onMembersChanged: () => void
+vi.mock('../../../../src/mobile/screens/trip/sheets/MTripSettingsSheet', () => ({
+  default: ({ open: isOpen, onClose, tripTitle, onMembersChanged }: {
+    open: boolean; onClose: () => void; tripTitle?: string; onMembersChanged: () => void
   }) => (
     <div data-testid="stub-members" data-open={String(isOpen)} data-title={tripTitle ?? 'none'}>
       <button type="button" onClick={onMembersChanged}>members changed</button>
@@ -151,19 +159,21 @@ vi.mock('../../../../src/components/Trips/TripMembersModal', () => ({
   ),
 }))
 
-vi.mock('../../../../src/components/Planner/TransitJourneyModal', () => ({
-  default: ({ reservation, canEdit, onClose, onSave, onDelete, onChangeRoute }: {
+vi.mock('../../../../src/mobile/screens/trip/sheets/MTransitJourneySheet', () => ({
+  default: ({ reservation, canEdit, onClose, onSave, onDelete, onChangeRoute, onEditDetails }: {
     reservation: Reservation
     canEdit: boolean
     onClose: () => void
     onSave: (fields: Record<string, unknown>) => Promise<void>
     onDelete: () => Promise<void>
     onChangeRoute: () => void
+    onEditDetails: () => void
   }) => (
     <div data-testid="stub-transit" data-title={reservation.title} data-canedit={String(canEdit)}>
       <button type="button" onClick={() => void onSave({ title: 'Renamed' })}>save transit</button>
       <button type="button" onClick={() => void onDelete()}>delete transit</button>
       <button type="button" onClick={onChangeRoute}>change route</button>
+      <button type="button" onClick={onEditDetails}>edit details</button>
       <button type="button" onClick={onClose}>close transit</button>
     </div>
   ),
@@ -180,7 +190,7 @@ const JOURNEY = {
 } as unknown as Reservation
 
 function renderHost(plannerOverrides: Partial<TripPlanner> = {}, shellOverrides: Partial<MTripShellApi> = {}) {
-  const planner = buildPlanner(plannerOverrides)
+  const planner = buildPlanner({ isTourPlace: vi.fn(() => false), ...plannerOverrides })
   const shell = buildShell(shellOverrides)
   render(<MTripSheets planner={planner} shell={shell} />)
   return { planner, shell }
@@ -228,6 +238,11 @@ describe('MTripSheets', () => {
     for (const other of hostRouted) {
       expect(screen.getByTestId(other)).toHaveAttribute('data-open', String(other === testid))
     }
+  })
+
+  it('FE-MOB-SHOST-033: hosts no places filter of its own any more; the places tab carries it', () => {
+    renderHost({}, { sheet: { id: 'placesFilter' } })
+    expect(screen.queryByRole('dialog', { name: 'Filters' })).not.toBeInTheDocument()
   })
 
   it('FE-MOB-SHOST-004: hands the note payload to the note sheet and only for that id', () => {
@@ -353,6 +368,16 @@ describe('MTripSheets', () => {
     expect(planner.setTransportModalDayId).toHaveBeenCalledWith(null)
   })
 
+  it('FE-MOB-SHOST-034: editing the details opens the transport editor on the newer store copy', () => {
+    const fresh = { ...JOURNEY, title: 'Tokyo → Kyoto (saved)' } as Reservation
+    const { planner } = renderHost({ transitJourney: JOURNEY, reservations: [fresh] })
+    fireEvent.click(screen.getByText('edit details'))
+    expect(planner.openTransportEditor).toHaveBeenCalledWith(fresh)
+    expect(planner.setEditingTransport).toHaveBeenCalledWith(fresh)
+    expect(planner.setTransportModalAutomated).toHaveBeenCalledWith(false)
+    expect(planner.setShowTransportModal).toHaveBeenCalledWith(true)
+  })
+
   it('FE-MOB-SHOST-020: a booking opens the expense editor for its linked item and closes again', () => {
     renderHost()
     expect(screen.queryByTestId('stub-cost')).not.toBeInTheDocument()
@@ -411,6 +436,44 @@ describe('MTripSheets', () => {
     expect(screen.getByTestId('stub-cost')).toHaveAttribute('data-me', '-1')
   })
 
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    'keeps the mobile Tour host View/Attach-only with place_edit=%s day_edit=%s', (placeEdit, dayEdit) => {
+      const mobilePlace = {
+        id: 42, trip_id: 1, name: 'Mobile ridge', lat: 48, lng: 11,
+        route_geometry: '[[48,11,500],[48.01,11.01,510]]', route_color: '#ff0000',
+      } as never
+      const mobileTour = {
+        place_id: 42, name: 'Mobile ridge', tour_type: 'hike', distance: 1,
+        elevation_gain: 10, elevation_loss: 0, duration: null, difficulty: null,
+        wanderer_ref: null, match_confidence: 1,
+        max_hiking_difficulty: 2, planned: false, caution: false,
+      } as TourListItem
+      const readOnlyFile = {
+        id: 19, trip_id: 1, place_id: 42, filename: 'ridge.gpx', original_name: 'ridge.gpx',
+        file_size: 32, mime_type: 'application/gpx+xml', url: '/api/files/19', created_at: '2026-01-01',
+      }
+      const can = vi.fn((permission: string) => permission === 'place_edit' ? placeEdit : permission === 'day_edit' && dayEdit)
+      renderHost({
+        selectedPlace: mobilePlace,
+        selectedTour: mobileTour,
+        selectedDayId: 7,
+        days: [{ id: 7, trip_id: 1, day_number: 1, title: 'Day one' } as never],
+        files: [readOnlyFile as never],
+        can: can as TripPlanner['can'],
+        canUploadFiles: true,
+      })
+
+      expect(document.querySelectorAll('[aria-modal="true"]')).toHaveLength(1)
+      expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Upload' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Edit track colour' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '1 file' }))
+      expect(screen.getByText('ridge.gpx')).toBeInTheDocument()
+      expect(Boolean(screen.queryByRole('button', { name: /Add to day/i }))).toBe(dayEdit)
+    },
+  )
+
   it('FE-MOB-SHOST-025: the delete-place confirm runs the planner confirmation and disarms', () => {
     const { planner } = renderHost({ deletePlaceId: 101 })
     expect(screen.getByTestId('stub-confirm')).toHaveAttribute('data-title', 'common.delete')
@@ -421,6 +484,29 @@ describe('MTripSheets', () => {
     expect(planner.setDeletePlaceId).toHaveBeenCalledWith(null)
   })
 
+  it('shows permanent Tour deletion language in the mobile confirmation', () => {
+    const { planner } = renderHost({ deletePlaceId: 101, isTourPlace: vi.fn(() => true) })
+    const confirm = screen.getByTestId('stub-confirm')
+
+    expect(confirm).toHaveAttribute('data-confirm', 'tours.delete.confirmAction')
+    expect(confirm).toHaveTextContent('tours.delete.confirmBody')
+    expect(confirm).not.toHaveTextContent('Undo')
+    fireEvent.click(screen.getByText('confirm delete'))
+    expect(planner.confirmDeletePlace).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-SHOST-029: a night booked at the place is said before the yes, and only then', () => {
+    // The server takes the night down with the place, and the booking and the
+    // expense with the night. The planner builds the sentence; the sheet has to
+    // show it under the question.
+    const note = 'The booking at Hotel Okura and its expense go with it.'
+    renderHost({ deletePlaceId: 101, deletePlaceNote: note })
+
+    const confirm = screen.getByTestId('stub-confirm')
+    expect(confirm).toHaveTextContent('trip.confirm.deletePlace')
+    expect(screen.getByText(note)).toBeInTheDocument()
+  })
+
   it('FE-MOB-SHOST-026: cancelling the confirm only disarms the flag', () => {
     const { planner } = renderHost({ deletePlaceId: 101 })
     fireEvent.click(screen.getByText('cancel delete'))
@@ -428,8 +514,43 @@ describe('MTripSheets', () => {
     expect(planner.setDeletePlaceId).toHaveBeenCalledWith(null)
   })
 
+  it('FE-MOB-SHOST-032: the delete-day confirm names the day, lists what goes with it and runs the planner confirmation', () => {
+    const lines = [
+      { key: 'stay-9', icon: BedDouble, tone: 'danger' as const, text: 'Stay at Harbour Hotel', hint: 'Cancelled with its booking.' },
+      { key: 'places', icon: MapPin, tone: 'neutral' as const, text: 'Planned places: 2' },
+    ]
+    const { planner } = renderHost({ deleteDayId: 12, deleteDayTitle: 'Delete Tue, Oct 13?', deleteDayLines: lines })
+
+    const confirm = screen.getByTestId('stub-confirm')
+    expect(confirm).toHaveAttribute('data-title', 'Delete Tue, Oct 13?')
+    expect(confirm).toHaveAttribute('data-danger', 'true')
+    expect(confirm).toHaveAttribute('data-confirm', 'dayplan.deleteDay')
+    expect(confirm).toHaveTextContent('dayplan.deleteDayBody')
+    const list = screen.getByRole('list', { name: 'Delete Tue, Oct 13?' })
+    expect(list).toHaveTextContent('Stay at Harbour Hotel')
+    expect(list).toHaveTextContent('Planned places: 2')
+
+    fireEvent.click(screen.getByText('confirm delete'))
+    expect(planner.confirmDeleteDay).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('cancel delete'))
+    expect(planner.setDeleteDayId).toHaveBeenCalledWith(null)
+  })
+
   it('FE-MOB-SHOST-027: the place edit sheet owns the confirm while its own form is open', () => {
     renderHost({ deletePlaceId: 101, showPlaceForm: true })
     expect(screen.queryByTestId('stub-confirm')).not.toBeInTheDocument()
   })
+
+  it('FE-MOB-SHOST-028: the search sheet is mounted before the draft it opens', () => {
+    renderHost({}, { sheet: null })
+
+    const order = [...document.querySelectorAll('[data-testid]')]
+      .map(el => el.getAttribute('data-testid'))
+      .filter(id => id === 'stub-rtsearch' || id === 'stub-rtdraft')
+
+    // Both sit at the same z. Portal order is what decides which paints on top, and
+    // taking a hit onto the trip has to open the draft OVER the search it came from.
+    expect(order).toEqual(['stub-rtsearch', 'stub-rtdraft'])
+  })
+
 })

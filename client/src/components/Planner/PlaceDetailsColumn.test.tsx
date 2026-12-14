@@ -86,6 +86,20 @@ describe('PlaceDetailsColumn', () => {
     expect(placeEnrichment).not.toHaveBeenCalled()
   })
 
+  it('lets a mobile user upload a picture without opening an empty details group', () => {
+    renderColumn({
+      selection: null,
+      variant: 'mobile',
+      image: {
+        chosen: { kind: 'none' },
+        own: { currentUrl: null, attached: [], pendingPreview: null, canUpload: true, onUpload: vi.fn(), onPickAttached: vi.fn(), onRemove: vi.fn() },
+      },
+    })
+    expect(screen.getByRole('button', { name: 'places.uploadImage' })).toHaveTextContent('places.uploadImage')
+    expect(screen.queryByText('places.details.empty')).not.toBeInTheDocument()
+    expect(placeEnrichment).not.toHaveBeenCalled()
+  })
+
   it('FE-PDC-002: shows a loading state, then the result', async () => {
     let settle: (v: MapsPlaceEnrichmentResult) => void = () => {}
     placeEnrichment.mockReturnValue(new Promise<MapsPlaceEnrichmentResult>((r) => { settle = r }))
@@ -110,8 +124,8 @@ describe('PlaceDetailsColumn', () => {
     })
   })
 
-  it('FE-PDC-004: renders author and licence under every Commons picture', async () => {
-    renderColumn()
+  it('FE-PDC-004: renders author and licence under the Commons picture in play', async () => {
+    renderColumn({ selectedImageUrl: COMMONS_PHOTO.url })
 
     const credit = await screen.findByText('Alice')
     // Links to the file description page, where the full terms are.
@@ -122,9 +136,11 @@ describe('PlaceDetailsColumn', () => {
 
   it('FE-PDC-005: names the source when a picture has no author, instead of inventing one', async () => {
     placeEnrichment.mockResolvedValue({ photos: [GOOGLE_PHOTO], description: null, facts: [] })
-    renderColumn()
+    renderColumn({ selectedImageUrl: GOOGLE_PHOTO.url })
 
     expect(await screen.findByText('Google')).toBeInTheDocument()
+    // The tile's name carries the credit too, after a colon.
+    expect(screen.getByRole('button', { name: 'places.details.pickImage: Google' })).toBeInTheDocument()
   })
 
   it('FE-PDC-006: picking a picture reports its proxy URL', async () => {
@@ -167,6 +183,28 @@ describe('PlaceDetailsColumn', () => {
     // The photo credit carries the same licence string, so scope to the source
     // line that sits directly under the description.
     expect(link.parentElement).toHaveTextContent('CC BY-SA 4.0')
+  })
+
+  it('FE-PDC-010b: credits a website description by host', async () => {
+    // The source labels used to be a ternary chain ending in 'Wikipedia', so a
+    // restaurant's own marketing copy would have been credited to an
+    // encyclopaedia. There is no fixed name for "the place's own website", and
+    // the host is the honest one.
+    placeEnrichment.mockResolvedValue({
+      photos: [],
+      facts: [],
+      description: {
+        text: 'Pizza in Rostock, seit 2015.',
+        source: 'website',
+        sourceUrl: 'https://www.losteria.net/rostock',
+        license: null,
+      },
+    })
+    renderColumn()
+
+    const link = await screen.findByRole('link', { name: /losteria\.net/ })
+    expect(link).toHaveAttribute('href', 'https://www.losteria.net/rostock')
+    expect(screen.queryByText(/Wikipedia/)).not.toBeInTheDocument()
   })
 
   it('FE-PDC-011: says so when the admin switched enrichment off', async () => {
@@ -255,7 +293,10 @@ describe('PlaceDetailsColumn', () => {
     placeEnrichment.mockRejectedValue(new Error('network'))
     renderColumn()
 
-    expect(await screen.findByText('places.details.error')).toBeInTheDocument()
+    // The load retries once after 1.5 s before showing the error, so the
+    // default 1 s findBy timeout is too short.
+    expect(await screen.findByText('places.details.error', undefined, { timeout: 4000 })).toBeInTheDocument()
+    expect(placeEnrichment).toHaveBeenCalledTimes(2)
   })
 
   it('FE-PDC-014: serves a second look at the same place from cache', async () => {
@@ -445,41 +486,32 @@ describe('PlaceDetailsColumn — hours and rating', () => {
   })
 })
 /**
- * FE-PDC-027..029 — the nudge towards a Google key.
+ * FE-PDC-027 — nothing came back for this place.
  *
- * Deliberately narrow: it appears only when the free sources came up empty AND
- * no key is configured. On an instance with a key there is nothing to suggest,
- * and on a place the free sources described it would read as an advert.
+ * It used to be a line of grey text plus, when no Google key was set, a panel
+ * telling the reader to go and ask an administrator for one. One quiet line says
+ * that nothing came back, and whose key is missing is not this panel's business.
  */
-describe('PlaceDetailsColumn — no Google key', () => {
-  const empty = () => placeEnrichment.mockResolvedValue({ photos: [], facts: [], description: null })
+describe('PlaceDetailsColumn — nothing found', () => {
+  it('FE-PDC-027: shows the empty state once, and no advice about API keys', async () => {
+    placeEnrichment.mockResolvedValue({ photos: [], facts: [], description: null })
+    renderColumn()
 
-  it('FE-PDC-027: suggests a key when nothing was found and none is set', async () => {
-    empty()
-    renderColumn({ hasMapsKey: false })
-
-    expect(await screen.findByText('places.details.noKeyTitle')).toBeInTheDocument()
-    expect(screen.getByText('places.details.noKeyHint')).toBeInTheDocument()
-  })
-
-  it('FE-PDC-028: stays quiet when a key is already configured', async () => {
-    empty()
-    renderColumn({ hasMapsKey: true })
-
-    await screen.findByText('places.details.nothing')
+    expect(await screen.findByText('places.details.nothing')).toBeInTheDocument()
     expect(screen.queryByText('places.details.noKeyTitle')).not.toBeInTheDocument()
+    expect(screen.queryByText('places.details.noKeyHint')).not.toBeInTheDocument()
   })
 
-  it('FE-PDC-029: stays quiet when the free sources did find something', async () => {
+  it('FE-PDC-028: stays quiet when the free sources did find something', async () => {
     placeEnrichment.mockResolvedValue({
       photos: [],
       facts: [],
       description: { text: 'Ein Museum.', source: 'wikipedia', sourceUrl: null, license: 'CC BY-SA 4.0' },
     })
-    renderColumn({ hasMapsKey: false })
+    renderColumn()
 
     await screen.findByText('Ein Museum.')
-    expect(screen.queryByText('places.details.noKeyTitle')).not.toBeInTheDocument()
+    expect(screen.queryByText('places.details.nothing')).not.toBeInTheDocument()
   })
 })
 /**
@@ -594,17 +626,24 @@ describe('PlaceDetailsColumn — picture layout', () => {
     withPhotos(3)
     const { onPickImage } = renderColumn()
 
+    // Nothing is picked and there is no own picture to remove, so 'No picture'
+    // stays away and the first photo is credited.
     await screen.findByText('Author 0')
+    expect(screen.queryByText('places.image.none')).not.toBeInTheDocument()
     const tiles = screen.getAllByRole('button', { name: /places.details.pickImage/ })
     fireEvent.mouseEnter(tiles[2])
 
     expect(screen.getByText('Author 2')).toBeInTheDocument()
+    expect(screen.queryByText('Author 0')).not.toBeInTheDocument()
     expect(onPickImage).not.toHaveBeenCalled()
+    fireEvent.mouseLeave(tiles[2])
+    expect(screen.queryByText('Author 2')).not.toBeInTheDocument()
+    expect(screen.getByText('Author 0')).toBeInTheDocument()
   })
 
   it('FE-PDC-037: credits the picture in play, licence included', async () => {
     withPhotos(2)
-    renderColumn()
+    renderColumn({ selectedImageUrl: '/api/maps/place-photo/p0/bytes' })
 
     expect(await screen.findByText('Author 0')).toBeInTheDocument()
     expect(screen.getByText('Author 0').closest('a')).toHaveAttribute(
@@ -615,5 +654,200 @@ describe('PlaceDetailsColumn — picture layout', () => {
       'href',
       'https://creativecommons.org/licenses/by-sa/4.0/',
     )
+  })
+})
+
+/**
+ * FE-PDC-040..049 — the desktop dialog's look (variant="dialog").
+ *
+ * The phone sheet keeps the default look, which every case above pins. The
+ * dialog draws the same content on white cards under eyebrows, with a quiet
+ * hint card for the empty states, no native tooltips, and no dot between two
+ * credits.
+ */
+describe('PlaceDetailsColumn — dialog variant', () => {
+  const renderDialog = (props: Partial<React.ComponentProps<typeof PlaceDetailsColumn>> = {}) =>
+    renderColumn({ variant: 'dialog', ...props })
+
+  it('FE-PDC-040: waits with a hint card under the column eyebrow while nothing is picked', () => {
+    const { container } = renderDialog({ selection: null })
+
+    expect(screen.getByRole('heading', { name: 'places.details.title' })).toBeInTheDocument()
+    expect(screen.getByText('places.details.empty')).toBeInTheDocument()
+    expect(container.querySelector('aside')).toHaveClass('sm:w-80')
+    expect(placeEnrichment).not.toHaveBeenCalled()
+  })
+
+  it('FE-PDC-041: says it is loading, then shows the content on cards', async () => {
+    let settle: (v: MapsPlaceEnrichmentResult) => void = () => {}
+    placeEnrichment.mockReturnValue(new Promise<MapsPlaceEnrichmentResult>((r) => { settle = r }))
+    renderDialog()
+
+    expect(screen.getByText('places.details.loading')).toBeInTheDocument()
+    settle(RESULT)
+    expect(await screen.findByText('Ein Museum in Köln.')).toBeInTheDocument()
+    expect(screen.getByText('places.details.pickImage')).toBeInTheDocument()
+  })
+
+  it('FE-PDC-042: credits a picture and its licence side by side, without a dot or a native tooltip', async () => {
+    const { onPickImage } = renderDialog()
+
+    const tile = await screen.findByRole('button', { name: /places.details.pickImage/ })
+    expect(tile).not.toHaveAttribute('title')
+    // Hovering the tile moves the credit line to it.
+    fireEvent.mouseEnter(tile)
+    const licence = screen.getByText('CC BY-SA 4.0', { selector: 'a[href*="creativecommons"]' })
+    const line = licence.parentElement?.parentElement as HTMLElement
+    expect(line).toHaveTextContent('Alice')
+    expect(line.textContent).not.toContain('·')
+
+    fireEvent.click(tile)
+    expect(onPickImage).toHaveBeenCalledWith(COMMONS_PHOTO.url)
+  })
+
+  it('FE-PDC-043: a picture without a licence link or source page is still credited', async () => {
+    placeEnrichment.mockResolvedValue({
+      photos: [{ ...COMMONS_PHOTO, sourceUrl: null, licenseUrl: null }],
+      facts: [],
+      description: null,
+    })
+    renderDialog({ selectedImageUrl: COMMONS_PHOTO.url })
+
+    const tile = await screen.findByRole('button', { name: /places.details.pickImage/ })
+    expect(tile).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Alice')).toBeInTheDocument()
+    expect(screen.getByText('CC BY-SA 4.0')).toBeInTheDocument()
+  })
+
+  it('FE-PDC-044: the adopt button is a white button, blocked with the reason under it', async () => {
+    const first = renderDialog()
+    const adopt = await screen.findByRole('button', { name: 'places.details.adopt' })
+    expect(adopt).toHaveClass('bg-surface-input')
+    expect(adopt).not.toHaveAttribute('aria-describedby')
+    fireEvent.click(adopt)
+    expect(first.onAdoptDescription).toHaveBeenCalledWith('Ein Museum in Köln.')
+    first.unmount()
+
+    renderDialog({ hasDescription: true })
+    const blocked = await screen.findByRole('button', { name: 'places.details.adopt' })
+    expect(blocked).toBeDisabled()
+    expect(blocked).not.toHaveAttribute('title')
+    // The line under it is what assistive tech reads as the reason.
+    expect(blocked).toHaveAccessibleDescription('places.details.adoptBlocked')
+  })
+
+  it('FE-PDC-045: names the description source and its licence apart, not joined by a dot', async () => {
+    renderDialog()
+
+    const link = await screen.findByRole('link', { name: /Wikipedia/ })
+    expect(link.parentElement).toHaveTextContent('CC BY-SA 4.0')
+    expect(link.parentElement?.textContent).not.toContain('·')
+  })
+
+  it('FE-PDC-046: facts are white pills without native tooltips; only a safe url becomes a link', async () => {
+    placeEnrichment.mockResolvedValue({
+      photos: [],
+      description: null,
+      facts: [
+        { kind: 'cuisine', value: 'regional', url: null },
+        { kind: 'menu', value: null, url: 'https://example.org/menu' },
+        { kind: 'takeaway', value: null, url: 'javascript:alert(1)' },
+      ],
+    })
+    renderDialog()
+
+    const chip = await screen.findByText('regional')
+    expect(chip.parentElement).not.toHaveAttribute('title')
+    const menu = screen.getByRole('link', { name: /places.details.fact.menu/ })
+    expect(menu).toHaveAttribute('href', 'https://example.org/menu')
+    expect(menu).not.toHaveAttribute('title')
+    expect(screen.queryByRole('link', { name: /places.details.fact.takeaway/ })).not.toBeInTheDocument()
+  })
+
+  it('FE-PDC-047: hours and the rating keep working on the cards', async () => {
+    placeEnrichment.mockResolvedValue({
+      photos: [],
+      facts: [],
+      description: null,
+      rating: { value: 3.8, count: 873 },
+      hours: { weekdayDescriptions: ['Monday: 09:00-18:00', 'Tuesday: 09:00-18:00', 'Wednesday: 09:00-18:00', 'Thursday: 09:00-18:00', 'Friday: 09:00-18:00', 'Saturday: 10:00-14:00', 'Sunday: ?'], periods: null, specialDays: null },
+    })
+    renderDialog()
+
+    expect(await screen.findByText('3.8')).toBeInTheDocument()
+    expect(screen.getByText('(873)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(7)
+  })
+
+  it('FE-PDC-048: a chain description says so on its card', async () => {
+    placeEnrichment.mockResolvedValue({
+      photos: [],
+      facts: [],
+      description: { text: 'Eine Kette.', source: 'website', sourceUrl: null, license: null, aboutBrand: true },
+    })
+    renderDialog()
+
+    expect(await screen.findByText('places.details.aboutBrand')).toBeInTheDocument()
+    expect(screen.getByText('places.details.aboutBrandNote')).toBeInTheDocument()
+    expect(screen.getByText('Website')).toBeInTheDocument()
+  })
+
+  it('FE-PDC-049: nothing found, switched off and failed each say so in a hint card', async () => {
+    placeEnrichment.mockResolvedValue({ photos: [], description: null, facts: [] })
+    const nothing = renderDialog()
+    expect(await screen.findByText('places.details.nothing')).toBeInTheDocument()
+    nothing.unmount()
+    __clearEnrichmentCacheForTests()
+    sessionStorage.clear()
+
+    placeEnrichment.mockResolvedValue({ photos: [], description: null, facts: [], disabled: true })
+    const off = renderDialog()
+    expect(await screen.findByText('places.details.disabled')).toBeInTheDocument()
+    off.unmount()
+    __clearEnrichmentCacheForTests()
+    sessionStorage.clear()
+
+    placeEnrichment.mockRejectedValue(new Error('network'))
+    renderDialog()
+    expect(await screen.findByText('places.details.error', undefined, { timeout: 4000 })).toBeInTheDocument()
+  })
+})
+
+/**
+ * FE-PDC-050..051 — the editor's own pictures beside the sources' ones.
+ */
+describe('PlaceDetailsColumn — the place\'s own pictures', () => {
+  const own = (over: Record<string, unknown> = {}) => ({
+    currentUrl: '/uploads/places/own.jpg',
+    attached: [],
+    pendingPreview: null,
+    canUpload: true,
+    onUpload: vi.fn(),
+    onPickAttached: vi.fn(),
+    onRemove: vi.fn(),
+    ...over,
+  })
+
+  it('FE-PDC-050: offers the upload and the current picture even while nothing is selected', () => {
+    const mine = own()
+    renderColumn({ selection: null, image: { own: mine, chosen: { kind: 'current' } } })
+
+    expect(screen.getByText('places.details.pickImage')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'places.uploadImage' })).toBeInTheDocument()
+    const current = screen.getByRole('button', { name: 'places.image.current' })
+    expect(current).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(current)
+    expect(mine.onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-PDC-051: the sources\' photos join the own ones once they arrive, the choice following the image prop', async () => {
+    const { onPickImage } = renderColumn({ image: { own: own(), chosen: { kind: 'url', url: COMMONS_PHOTO.url } } })
+
+    const tile = await screen.findByRole('button', { name: 'places.details.pickImage: Alice' })
+    expect(tile).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'places.image.current' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(tile)
+    expect(onPickImage).toHaveBeenCalledWith(null)
   })
 })

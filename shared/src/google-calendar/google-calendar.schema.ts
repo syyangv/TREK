@@ -23,3 +23,10 @@ export const googleCalendarSyncResultSchema = z.object({
   errors: z.array(z.string()).optional(),
 });
 export type GoogleCalendarSyncResult = z.infer<typeof googleCalendarSyncResultSchema>;
+
+/** The consent URL a user is sent to, and the redirect it comes back to. */
+export const googleCalendarAuthUrlSchema = z.object({
+  url: z.string(),
+  redirect_uri: z.string(),
+});
+export type GoogleCalendarAuthUrl = z.infer<typeof googleCalendarAuthUrlSchema>;

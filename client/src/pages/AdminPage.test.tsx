@@ -166,7 +166,8 @@ describe('AdminPage', () => {
       // Other tabs
       expect(screen.getByRole('button', { name: /personalization/i })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /addons/i })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /settings/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^security$/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^services$/i })).toBeInTheDocument();
     });
   });
 
@@ -301,7 +302,7 @@ describe('AdminPage', () => {
 
       fireEvent.change(screen.getByPlaceholderText('Username'), { target: { value: 'newuser' } });
       fireEvent.change(screen.getByPlaceholderText('Email'), { target: { value: 'newuser@example.com' } });
-      fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'securepassword123' } });
+      fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'SecurePassw0rd!23' } });
 
       // The modal footer has a second "Create User" button
       const createButtons = screen.getAllByRole('button', { name: /create user/i });
@@ -321,7 +322,7 @@ describe('AdminPage', () => {
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
       // MSW returns [admin, alice] — alice's edit button is at index 1
-      const editButtons = screen.getAllByTitle('Edit User');
+      const editButtons = screen.getAllByLabelText('Edit User');
       fireEvent.click(editButtons[1]);
 
       await waitFor(() => {
@@ -354,7 +355,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
 
-      expect(screen.queryByRole('button', { name: /mcp access/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^mcp$/i })).not.toBeInTheDocument();
     });
 
     it('shows MCP Tokens tab button when MCP addon is enabled', async () => {
@@ -370,7 +371,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => {
-        expect(screen.getByRole('button', { name: /mcp access/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^mcp$/i })).toBeInTheDocument();
       });
     });
   });
@@ -390,10 +391,10 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
 
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       const heading = await screen.findByRole('heading', { name: /authentication methods/i });
-      const card = heading.closest<HTMLElement>('.bg-white');
+      const card = heading.closest<HTMLElement>('section');
       const toggles = within(card!).getAllByRole('button');
       fireEvent.click(toggles[0]); // First toggle = password_login
 
@@ -439,8 +440,11 @@ describe('AdminPage', () => {
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
       // MSW returns [admin, alice]; alice's delete button is index 1
-      const deleteButtons = screen.getAllByTitle(/delete/i);
+      const deleteButtons = screen.getAllByLabelText(/delete/i);
       fireEvent.click(deleteButtons[1]);
+      // The desktop tab asks in its own dialog; its confirm button renders last.
+      const confirmButtons = await screen.findAllByRole('button', { name: /^delete$/i });
+      fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 
       await waitFor(() => {
         expect(screen.queryByText('alice')).not.toBeInTheDocument();
@@ -455,7 +459,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
-      const editButtons = screen.getAllByTitle('Edit User');
+      const editButtons = screen.getAllByLabelText('Edit User');
       fireEvent.click(editButtons[1]);
 
       await waitFor(() => expect(screen.getByDisplayValue('alice')).toBeInTheDocument());
@@ -477,7 +481,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
-      const editButtons = screen.getAllByTitle('Edit User');
+      const editButtons = screen.getAllByLabelText('Edit User');
       fireEvent.click(editButtons[1]);
 
       await waitFor(() => expect(screen.getByDisplayValue('alice')).toBeInTheDocument());
@@ -505,16 +509,119 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
-      const mfaHeading = await screen.findByRole('heading', { name: /require two-factor/i });
-      const mfaCard = mfaHeading.closest<HTMLElement>('.bg-white');
-      const mfaToggle = within(mfaCard!).getByRole('button');
-      fireEvent.click(mfaToggle);
+      // The 2FA rule is a row of the sign-in card: its label left, its switch right.
+      const mfaLabel = await screen.findByText('Require 2FA', { selector: 'label' });
+      const mfaRow = mfaLabel.closest<HTMLElement>('.flex-wrap');
+      fireEvent.click(within(mfaRow!).getByRole('button'));
 
       await waitFor(() => {
         expect(capturedBody).toEqual(expect.objectContaining({ require_mfa: true }));
       });
+    });
+  });
+
+  /**
+   * The transit-provider trigger. CustomSelect renders a plain button whose accessible
+   * name is the selected option, so it is found through its own card rather than by
+   * role and label the way the native select was.
+   */
+  function transitTrigger(): HTMLElement {
+    const block = screen.getByText('Transit Provider').closest<HTMLElement>('section');
+    return within(block!).getByRole('button');
+  }
+
+  describe('FE-PAGE-ADMIN-023b: Transit provider select in Settings tab (#1699)', () => {
+    it('choosing Google calls PUT /api/admin/transit-provider', async () => {
+      let capturedBody: Record<string, unknown> | null = null;
+      server.use(
+        http.get('/api/admin/transit-provider', () =>
+          HttpResponse.json({ provider: 'transitous', googleKeySource: 'instance' })),
+        http.put('/api/admin/transit-provider', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json({ provider: 'google', googleKeySource: 'instance' });
+        })
+      );
+
+      seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
+      render(<AdminPage />);
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
+
+      await screen.findByText('Transit Provider');
+      await waitFor(() => expect(transitTrigger()).toHaveTextContent('Transitous'));
+      fireEvent.click(transitTrigger());
+      fireEvent.click(screen.getByText('Google'));
+
+      await waitFor(() => expect(capturedBody).toEqual({ provider: 'google' }));
+      expect(transitTrigger()).toHaveTextContent('Google');
+    });
+
+    it('FE-PAGE-ADMIN-023d: re-picking the provider already selected sends no request', async () => {
+      let puts = 0;
+      server.use(
+        http.get('/api/admin/transit-provider', () =>
+          HttpResponse.json({ provider: 'transitous', googleKeySource: 'instance' })),
+        http.put('/api/admin/transit-provider', () => {
+          puts += 1;
+          return HttpResponse.json({ provider: 'google', googleKeySource: 'instance' });
+        })
+      );
+
+      seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
+      render(<AdminPage />);
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
+      await screen.findByText('Transit Provider');
+
+      // A real change first, so the counter is proven to move at all.
+      fireEvent.click(transitTrigger());
+      fireEvent.click(screen.getByText('Google'));
+      await waitFor(() => expect(puts).toBe(1));
+
+      // Picking the same option again must not send a second PUT. Trigger and menu
+      // entry carry the same label, so the entry is the one that is not the trigger.
+      const trigger = transitTrigger();
+      fireEvent.click(trigger);
+      const entry = screen.getAllByRole('button', { name: /^google$/i }).find(b => b !== trigger);
+      fireEvent.click(entry!);
+
+      await waitFor(() => expect(transitTrigger()).toHaveTextContent('Google'));
+      expect(puts).toBe(1);
+    });
+  });
+
+  describe('FE-PAGE-ADMIN-023c: Transit provider key warnings (#1699)', () => {
+    async function openSettingsWith(googleKeySource: string | null) {
+      server.use(
+        http.get('/api/admin/transit-provider', () =>
+          HttpResponse.json({ provider: 'google', googleKeySource })),
+      );
+      seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
+      render(<AdminPage />);
+      await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
+      await screen.findByText('Transit Provider');
+      await waitFor(() => expect(transitTrigger()).toHaveTextContent('Google'));
+    }
+
+    it('warns that Google is selected but no key is configured', async () => {
+      await openSettingsWith(null);
+      expect(await screen.findByText(/no google api key is configured/i)).toBeInTheDocument();
+    });
+
+    it('warns that only the admin\'s own key is set, so others fall back', async () => {
+      await openSettingsWith('user-row');
+      expect(await screen.findByText(/only your own google key is set/i)).toBeInTheDocument();
+    });
+
+    it('stays quiet when an instance-wide key resolves', async () => {
+      await openSettingsWith('instance');
+      expect(screen.queryByText(/no google api key is configured/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/only your own google key is set/i)).not.toBeInTheDocument();
     });
   });
 
@@ -524,7 +631,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       const rotateBtn = await screen.findByRole('button', { name: /^rotate$/i });
       fireEvent.click(rotateBtn);
@@ -596,7 +703,10 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText(/abcdef123456/)).toBeInTheDocument());
 
-      fireEvent.click(screen.getByTitle('Delete'));
+      fireEvent.click(screen.getByLabelText('Delete'));
+      // The invite is only deleted once the confirm dialog is answered; its button renders last.
+      const confirmButtons = await screen.findAllByRole('button', { name: /^delete$/i });
+      fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 
       await waitFor(() => {
         expect(screen.queryByText(/abcdef123456/)).not.toBeInTheDocument();
@@ -635,7 +745,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText(/abcdef123456/)).toBeInTheDocument());
 
-      fireEvent.click(screen.getByTitle(/copy link/i));
+      fireEvent.click(screen.getByLabelText(/copy link/i));
 
       await waitFor(() => {
         expect(writeTextSpy).toHaveBeenCalledWith(expect.stringContaining('abcdef123456789'));
@@ -692,9 +802,9 @@ describe('AdminPage', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
       fireEvent.click(screen.getByRole('button', { name: /^notifications$/i }));
 
-      // AdminNotificationsPanel heading for admin notifications
+      // The admin matrix sits in the admin alerts card, under its targets
       await waitFor(() => {
-        expect(screen.getByRole('heading', { name: /^notifications$/i })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /^admin alerts$/i })).toBeInTheDocument();
       });
     });
   });
@@ -713,9 +823,9 @@ describe('AdminPage', () => {
       seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
       render(<AdminPage />);
 
-      await waitFor(() => expect(screen.getByRole('button', { name: /mcp access/i })).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('button', { name: /^mcp$/i })).toBeInTheDocument());
 
-      fireEvent.click(screen.getByRole('button', { name: /mcp access/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^mcp$/i }));
 
       expect(screen.getByTestId('mcp-tokens-panel')).toBeInTheDocument();
     });
@@ -768,7 +878,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
 
       // Maps is the first 'Enter key...' input (Unsplash is the second).
       const keyInput = (await screen.findAllByPlaceholderText('Enter key...'))[0];
@@ -799,7 +909,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
 
       // Find the file types input by placeholder
       const fileTypesInput = await screen.findByPlaceholderText(/jpg,png,pdf/i);
@@ -807,7 +917,7 @@ describe('AdminPage', () => {
 
       // Find and click the Save button in the file types section
       const fileTypesHeading = screen.getByRole('heading', { name: /allowed file types/i });
-      const fileTypesCard = fileTypesHeading.closest<HTMLElement>('.bg-white');
+      const fileTypesCard = fileTypesHeading.closest<HTMLElement>('section');
       const saveBtn = within(fileTypesCard!).getByRole('button', { name: /save/i });
       fireEvent.click(saveBtn);
 
@@ -829,14 +939,14 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       // Wait for OIDC section to appear
       const oidcHeading = await screen.findByRole('heading', { name: /single sign-on/i });
-      const oidcCard = oidcHeading.closest<HTMLElement>('.bg-white');
+      const oidcCard = oidcHeading.closest<HTMLElement>('section');
 
-      // Type in the display name field (placeholder is 'z.B. Google, Authentik, Keycloak')
-      const displayNameInput = within(oidcCard!).getByPlaceholderText('z.B. Google, Authentik, Keycloak');
+      // Type in the display name field (placeholder is 'e.g. Google, Authentik, Keycloak')
+      const displayNameInput = within(oidcCard!).getByPlaceholderText('e.g. Google, Authentik, Keycloak');
       fireEvent.change(displayNameInput, { target: { value: 'Google' } });
 
       // Click the Save button in the OIDC section
@@ -868,7 +978,7 @@ describe('AdminPage', () => {
 
       // The Email (SMTP) panel header has the enable toggle
       const emailHeading = await screen.findByRole('heading', { name: /email \(smtp\)/i });
-      const emailPanel = emailHeading.closest<HTMLElement>('.bg-white');
+      const emailPanel = emailHeading.closest<HTMLElement>('section');
       const emailToggle = within(emailPanel!).getAllByRole('button')[0];
       fireEvent.click(emailToggle);
 
@@ -910,7 +1020,7 @@ describe('AdminPage', () => {
 
       // Click Save in the email panel
       const emailHeading = screen.getByRole('heading', { name: /email \(smtp\)/i });
-      const emailPanel = emailHeading.closest<HTMLElement>('.bg-white');
+      const emailPanel = emailHeading.closest<HTMLElement>('section');
       const saveBtn = within(emailPanel!).getByRole('button', { name: /^save$/i });
       fireEvent.click(saveBtn);
 
@@ -960,8 +1070,9 @@ describe('AdminPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /how to update/i }));
       await waitFor(() => expect(screen.getByText(/docker pull/i)).toBeInTheDocument());
 
-      // Click the Close button to dismiss the modal
-      fireEvent.click(screen.getByRole('button', { name: /close/i }));
+      // Click the footer's Close button to dismiss the modal (the head band's X is the other one)
+      const closeButtons = screen.getAllByRole('button', { name: /^close$/i });
+      fireEvent.click(closeButtons[closeButtons.length - 1]);
 
       await waitFor(() => {
         expect(screen.queryByText(/docker pull/i)).not.toBeInTheDocument();
@@ -975,7 +1086,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       const rotateBtn = await screen.findByRole('button', { name: /^rotate$/i });
       fireEvent.click(rotateBtn);
@@ -999,7 +1110,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
-      const editButtons = screen.getAllByTitle('Edit User');
+      const editButtons = screen.getAllByLabelText('Edit User');
       fireEvent.click(editButtons[1]);
 
       await waitFor(() => expect(screen.getByDisplayValue('alice')).toBeInTheDocument());
@@ -1029,11 +1140,11 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
 
       // Wait for the API Keys section to appear
       const apiKeysHeading = await screen.findByRole('heading', { name: /^api keys$/i });
-      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('.bg-white');
+      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('section');
 
       // Type in the maps key field (type="password" by default)
       const keyInputs = within(apiKeysCard!).getAllByPlaceholderText('Enter key...');
@@ -1061,19 +1172,53 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
 
       const apiKeysHeading = await screen.findByRole('heading', { name: /^api keys$/i });
-      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('.bg-white');
+      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('section');
 
-      // The Unsplash key is the second 'Enter key...' input (after Maps).
-      const keyInputs = within(apiKeysCard!).getAllByPlaceholderText('Enter key...');
-      fireEvent.change(keyInputs[1], { target: { value: 'test-unsplash-key' } });
+      // By accessible name, not by position: the card gained an Amap field
+      // between Maps and Unsplash, and an index would have kept passing while
+      // asserting about the wrong input. The name sits on the show/hide toggle;
+      // the input is its sibling.
+      const unsplashToggle = within(apiKeysCard!).getByLabelText('Unsplash API Key');
+      fireEvent.change(unsplashToggle.parentElement!.querySelector('input')!, {
+        target: { value: 'test-unsplash-key' },
+      });
 
       fireEvent.click(within(apiKeysCard!).getByRole('button', { name: /^save$/i }));
 
       await waitFor(() => {
         expect(capturedBody?.unsplash_api_key).toBe('test-unsplash-key');
+      });
+    });
+
+    it('typing in the Amap API key and clicking Save sends amap_api_key', async () => {
+      let capturedBody: Record<string, unknown> | undefined;
+      server.use(
+        http.put('/api/auth/me/api-keys', async ({ request }) => {
+          capturedBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json({ success: true });
+        })
+      );
+
+      seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
+      render(<AdminPage />);
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
+
+      const apiKeysHeading = await screen.findByRole('heading', { name: /^api keys$/i });
+      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('section');
+
+      const amapToggle = within(apiKeysCard!).getByLabelText(/Amap/);
+      fireEvent.change(amapToggle.parentElement!.querySelector('input')!, {
+        target: { value: 'test-amap-key' },
+      });
+      fireEvent.click(within(apiKeysCard!).getByRole('button', { name: /^save$/i }));
+
+      await waitFor(() => {
+        expect(capturedBody?.amap_api_key).toBe('test-amap-key');
       });
     });
   });
@@ -1093,19 +1238,19 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^services$/i }));
 
       // Wait for the API Keys section
       const apiKeysHeading = await screen.findByRole('heading', { name: /^api keys$/i });
-      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('.bg-white');
+      const apiKeysCard = apiKeysHeading.closest<HTMLElement>('section');
 
       // Type a key value to enable the Test button
       const keyInputs = within(apiKeysCard!).getAllByPlaceholderText('Enter key...');
       fireEvent.change(keyInputs[0], { target: { value: 'test-maps-key' } });
 
-      // Click the validate (Test) button for maps key — first "Test" button in the card
-      const testBtns = within(apiKeysCard!).getAllByRole('button', { name: /^test$/i });
-      fireEvent.click(testBtns[0]);
+      // The maps key is the only one with a Test button now: weather left the card
+      // when it stopped needing a key at all.
+      fireEvent.click(within(apiKeysCard!).getByRole('button', { name: /^test$/i }));
 
       await waitFor(() => {
         // After validation, valid indicator appears (admin.keyValid = 'Connected')
@@ -1121,7 +1266,7 @@ describe('AdminPage', () => {
 
       await waitFor(() => expect(screen.getByText('alice')).toBeInTheDocument());
 
-      const editButtons = screen.getAllByTitle('Edit User');
+      const editButtons = screen.getAllByLabelText('Edit User');
       fireEvent.click(editButtons[1]); // click alice's edit button
 
       await waitFor(() => expect(screen.getByDisplayValue('alice')).toBeInTheDocument());
@@ -1159,8 +1304,10 @@ describe('AdminPage', () => {
       vi.spyOn(window, 'confirm').mockReturnValue(true);
 
       // Click delete for alice (second user — non-self)
-      const deleteButtons = screen.getAllByTitle('Delete user');
+      const deleteButtons = screen.getAllByLabelText('Delete user');
       fireEvent.click(deleteButtons[deleteButtons.length - 1]); // last button = alice
+      const confirmButtons = await screen.findAllByRole('button', { name: /^delete$/i });
+      fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 
       await waitFor(() => {
         expect(deletedId).toBeDefined();
@@ -1184,7 +1331,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       const rotateBtn = await screen.findByRole('button', { name: /^rotate$/i });
       fireEvent.click(rotateBtn);
@@ -1268,7 +1415,7 @@ describe('AdminPage', () => {
 
       // Find the email panel and click its "Send test email" button (scoped to avoid admin webhook panel)
       const emailHeading = screen.getByRole('heading', { name: /email \(smtp\)/i });
-      const emailPanel = emailHeading.closest<HTMLElement>('.bg-white');
+      const emailPanel = emailHeading.closest<HTMLElement>('section');
       const testBtn = within(emailPanel!).getByRole('button', { name: /send test email/i });
       fireEvent.click(testBtn);
 
@@ -1303,12 +1450,9 @@ describe('AdminPage', () => {
       // Wait for notifications tab to load
       await screen.findByPlaceholderText('mail.example.com');
 
-      // Find the webhook panel heading ('Webhook') — exact match to avoid 'Admin Webhook'
-      const webhookHeading = screen.getByRole('heading', { name: /^webhook$/i });
-      const webhookCard = webhookHeading.closest<HTMLElement>('.bg-white');
-      // Find the toggle button in webhook card
-      const webhookToggle = within(webhookCard!).getByRole('button');
-      fireEvent.click(webhookToggle);
+      // Each channel is a row of the channels card, its switch named after it;
+      // the exact name keeps it apart from the Admin Webhook target.
+      fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
 
       await waitFor(() => {
         expect(appSettingsCalled).toBe(true);
@@ -1343,7 +1487,7 @@ describe('AdminPage', () => {
 
       // Find the Save button in the admin webhook panel
       const adminWebhookHeading = screen.getByRole('heading', { name: /admin webhook/i });
-      const adminWebhookCard = adminWebhookHeading.closest<HTMLElement>('.bg-white');
+      const adminWebhookCard = adminWebhookHeading.closest<HTMLElement>('section');
       const saveBtn = within(adminWebhookCard!).getByRole('button', { name: /save/i });
       fireEvent.click(saveBtn);
 
@@ -1385,18 +1529,17 @@ describe('AdminPage', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
       fireEvent.click(screen.getByRole('button', { name: /^notifications$/i }));
 
-      // Wait for the AdminNotificationsPanel matrix to appear
-      // The panel heading is t('admin.tabs.notifications') = 'Notifications'
-      // The channel column header is t('settings.notificationPreferences.email') = 'Email' (CSS uppercases it)
-      // Find the AdminNotificationsPanel by its h2 heading role='heading'
-      const matrixHeading = await screen.findByRole('heading', { name: /^notifications$/i });
-      const matrixCard = matrixHeading.closest<HTMLElement>('.bg-white');
+      // Wait for the AdminNotificationsPanel matrix to appear. It sits bare in the
+      // admin alerts card (t('admin.notifications.adminAlerts') = 'Admin alerts'),
+      // whose h2 heading finds it.
+      const matrixHeading = await screen.findByRole('heading', { name: /^admin alerts$/i });
+      const matrixCard = matrixHeading.closest<HTMLElement>('section');
 
-      // The matrix toggle button is inside the card (not a checkbox — it's a button toggle)
-      const matrixToggle = matrixCard?.querySelector('button');
-      if (matrixToggle) {
-        fireEvent.click(matrixToggle);
-      }
+      // The matrix switch is named after its event and channel; the card's first
+      // buttons belong to the webhook and ntfy targets above the matrix. The card's
+      // heading renders before the matrix fetch lands (a loading row stands in until
+      // then), so wait for the switch itself.
+      fireEvent.click(await within(matrixCard!).findByRole('button', { name: /, email$/i }));
 
       await waitFor(() => {
         expect(prefUpdateCalled).toBe(true);
@@ -1410,11 +1553,11 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       await waitFor(() => expect(screen.getByRole('button', { name: /^users$/i })).toBeInTheDocument());
-      fireEvent.click(screen.getByRole('button', { name: /settings/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^security$/i }));
 
       // Wait for the OIDC section — heading is 'Single Sign-On (OIDC)'
       const oidcHeading = await screen.findByRole('heading', { name: /single sign-on/i });
-      const oidcCard = oidcHeading.closest<HTMLElement>('.bg-white');
+      const oidcCard = oidcHeading.closest<HTMLElement>('section');
 
       // Issuer field (placeholder: https://accounts.google.com)
       const issuerInput = within(oidcCard!).getByPlaceholderText('https://accounts.google.com');
@@ -1641,7 +1784,7 @@ describe('AdminPage', () => {
       fireEvent.click(screen.getByRole('button', { name: /^plugins$/i }));
       expect(screen.getByTestId('plugins-panel')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: /user defaults/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^defaults$/i }));
       expect(screen.getByTestId('default-user-settings')).toBeInTheDocument();
     });
   });
@@ -1658,7 +1801,7 @@ describe('AdminPage', () => {
       render(<AdminPage />);
 
       const filesLabel = await screen.findByText('Files');
-      expect(within(filesLabel.closest<HTMLElement>('div.rounded-xl')!).getByText('0')).toBeInTheDocument();
+      expect(within(filesLabel.parentElement!).getByText('0')).toBeInTheDocument();
     });
 
     it('hides the stats grid entirely when stats cannot be loaded', async () => {
@@ -1685,5 +1828,13 @@ describe('AdminPage', () => {
     render(<AdminPage />);
     await screen.findByRole('button', { name: /^users$/i });
     expect(screen.queryByRole('button', { name: /^storage$/i })).not.toBeInTheDocument();
+  });
+
+  it('FE-PAGE-ADMIN-STOR-003: managed mode hides the Plugins tab, and ?tab=plugins falls back to Users', async () => {
+    seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin(), managed: true });
+    render(<AdminPage />, { initialEntries: ['/admin?tab=plugins'] });
+    await screen.findByRole('button', { name: /^users$/i });
+    expect(screen.queryByRole('button', { name: /^plugins$/i })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('heading', { name: /plugins/i })).not.toBeInTheDocument());
   });
 });

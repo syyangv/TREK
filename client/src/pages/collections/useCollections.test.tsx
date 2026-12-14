@@ -1,4 +1,4 @@
-// FE-PAGE-COLL-001 to FE-PAGE-COLL-061
+// FE-PAGE-COLL-001 to FE-PAGE-COLL-101
 // The Collections page hook. The collection store is replaced by a fixture so
 // every handler/branch can be driven directly; the categories request goes
 // through MSW, and the websocket module is already mocked in tests/setup.ts.
@@ -16,9 +16,14 @@ import { useCollections } from './useCollections'
 
 const navigate = vi.fn()
 let routeParams: { id?: string } = {}
+let onLibrary = false
+let searchParams = new URLSearchParams()
+const setSearchParams = vi.fn()
 vi.mock('react-router', () => ({
   useNavigate: () => navigate,
   useParams: () => routeParams,
+  useMatch: () => (onLibrary ? { params: {} } : null),
+  useSearchParams: () => [searchParams, setSearchParams],
 }))
 
 // The fixture is handed out by the mocked store hook; tests mutate it and rerender.
@@ -27,6 +32,17 @@ vi.mock('../../store/collectionStore', () => ({
   ALL_SAVED: 'all',
   useCollectionStore: () => hoisted.store,
 }))
+// The download itself is the browser's job and is covered in collectionFile.test.ts;
+// here the question is only whether the hook hands it the file it fetched.
+vi.mock('../../components/Collections/collectionFile', () => ({
+  downloadCollectionFile: vi.fn(),
+  downloadCollectionGpx: vi.fn(),
+  downloadCollectionKml: vi.fn(),
+}))
+import { downloadCollectionFile, downloadCollectionGpx, downloadCollectionKml } from '../../components/Collections/collectionFile'
+
+/** How long useCollections lets a run of collections:* events settle before it reloads. */
+const WS_SETTLE_MS = 400
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 function makeStore() {
@@ -66,6 +82,7 @@ function makeStore() {
     moveToList: vi.fn(async (_ids: number[], _target: number) => {}),
     duplicateToList: vi.fn(async (_ids: number[], _target: number) => {}),
     setSelectedIds: vi.fn((_ids: number[]) => {}),
+    reorderPlaces: vi.fn(async (_ids: number[]) => {}),
     createLabel: vi.fn(async (_name: string, _color?: string) => {}),
     updateLabel: vi.fn(async (_id: number, _body: Record<string, unknown>) => {}),
     deleteLabel: vi.fn(async (_id: number) => {}),
@@ -142,10 +159,16 @@ beforeEach(() => {
   store = makeStore()
   hoisted.store = store
   routeParams = {}
+  onLibrary = false
+  searchParams = new URLSearchParams()
+  setSearchParams.mockClear()
   wideMedia = false
   darkMedia = false
   navigate.mockClear()
   addToast.mockClear()
+  vi.mocked(downloadCollectionFile).mockClear()
+  vi.mocked(downloadCollectionGpx).mockClear()
+  vi.mocked(downloadCollectionKml).mockClear()
   vi.mocked(addListener).mockClear()
   vi.mocked(removeListener).mockClear()
   installMatchMedia()
@@ -155,6 +178,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   delete window.__addToast
@@ -262,13 +286,13 @@ describe('useCollections — active list and permissions', () => {
     expect(result.current.canShare).toBe(true)
   })
 
-  it('FE-PAGE-COLL-012: the All-saved union has no collection and stays permissive', async () => {
+  it('FE-PAGE-COLL-012: the empty All-saved union has no collection and nothing to delete', async () => {
     store.activeId = 'all'
     const { result } = await setup()
     expect(result.current.activeCollection).toBeNull()
     expect(result.current.isAllSaved).toBe(true)
     expect(result.current.canEdit).toBe(true)
-    expect(result.current.canDelete).toBe(true)
+    expect(result.current.canDelete).toBe(false)
     expect(result.current.canShare).toBe(false)
   })
 
@@ -361,7 +385,7 @@ describe('useCollections — derived place lists', () => {
   it('FE-PAGE-COLL-020: visiblePlaces keeps the saved order by default', async () => {
     const { result } = await setup()
     expect(result.current.visiblePlaces.map(p => p.id)).toEqual([2, 1, 3])
-    expect(result.current.counts).toEqual({ all: 3, idea: 1, want: 1, visited: 1 })
+    expect(result.current.counts).toEqual({ all: 3, idea: 1, want: 1, visited: 1, revisit: 0 })
     expect(result.current.mappable.map(p => p.id)).toEqual([1, 3])
   })
 
@@ -459,28 +483,34 @@ describe('useCollections — list handlers', () => {
     expect(result.current.mobileRailOpen).toBe(true)
 
     act(() => result.current.handleSelectList(4))
-    expect(navigate).toHaveBeenCalledWith('/collections/4')
+    expect(navigate).toHaveBeenCalledWith('/places/4')
     expect(result.current.mobileRailOpen).toBe(false)
   })
 
   it('FE-PAGE-COLL-032: the All-saved entry and a null id both go to the index route', async () => {
     const { result } = await setup()
     act(() => result.current.handleSelectList('all'))
-    expect(navigate).toHaveBeenLastCalledWith('/collections')
+    expect(navigate).toHaveBeenLastCalledWith('/places/saved')
 
     act(() => result.current.handleSelectList(null))
-    expect(navigate).toHaveBeenLastCalledWith('/collections')
+    expect(navigate).toHaveBeenLastCalledWith('/places/saved')
   })
 
   it('FE-PAGE-COLL-033: a freshly created list is opened', async () => {
     const { result } = await setup()
     act(() => result.current.handleEditorCreated(11))
-    expect(navigate).toHaveBeenCalledWith('/collections/11')
+    expect(navigate).toHaveBeenCalledWith('/places/11')
   })
 
   it('FE-PAGE-COLL-034: adding a place refreshes the active list', async () => {
     const { result } = await setup()
     act(() => result.current.handlePlaceAdded())
+    expect(store.refreshActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-PAGE-COLL-101: a tag, note or picture written from the place sheet refreshes the active list', async () => {
+    const { result } = await setup()
+    act(() => result.current.handlePlaceChanged())
     expect(store.refreshActive).toHaveBeenCalledTimes(1)
   })
 
@@ -497,7 +527,7 @@ describe('useCollections — list handlers', () => {
     await act(async () => { await result.current.handleDeleteList() })
 
     expect(store.deleteCollection).toHaveBeenCalledWith(3)
-    expect(navigate).toHaveBeenCalledWith('/collections')
+    expect(navigate).toHaveBeenCalledWith('/places/saved')
     expect(result.current.confirmDeleteList).toBeNull()
   })
 
@@ -523,12 +553,14 @@ describe('useCollections — list handlers', () => {
 
 describe('useCollections — place handlers', () => {
   it('FE-PAGE-COLL-039: status changes forward to the store', async () => {
+    store.activeId = 1
     const { result } = await setup()
     await act(async () => { await result.current.handleStatusChange(5, 'visited') })
     expect(store.setStatus).toHaveBeenCalledWith(5, 'visited')
   })
 
   it('FE-PAGE-COLL-040: a failing status change toasts the error', async () => {
+    store.activeId = 1
     store.setStatus.mockRejectedValueOnce(new Error('offline'))
     const { result } = await setup()
     await act(async () => { await result.current.handleStatusChange(5, 'visited') })
@@ -536,6 +568,7 @@ describe('useCollections — place handlers', () => {
   })
 
   it('FE-PAGE-COLL-041: deleting a place forwards, and failures toast', async () => {
+    store.activeId = 1
     const { result } = await setup()
     await act(async () => { await result.current.handleDeletePlace(5) })
     expect(store.deletePlace).toHaveBeenCalledWith(5)
@@ -562,6 +595,7 @@ describe('useCollections — place handlers', () => {
   })
 
   it('FE-PAGE-COLL-044: bulk delete forwards the selection and toasts failures', async () => {
+    store.activeId = 1
     store.selectedIds = [1, 2]
     const { result } = await setup()
     await act(async () => { await result.current.handleDeleteSelected() })
@@ -699,7 +733,7 @@ describe('useCollections — invites and leaving', () => {
     const { result } = await setup()
     await act(async () => { await result.current.handleAcceptInvite(12) })
     expect(store.acceptInvite).toHaveBeenCalledWith(12)
-    expect(navigate).toHaveBeenCalledWith('/collections/12')
+    expect(navigate).toHaveBeenCalledWith('/places/12')
   })
 
   it('FE-PAGE-COLL-057: a failing accept toasts and does not navigate', async () => {
@@ -726,7 +760,7 @@ describe('useCollections — invites and leaving', () => {
     act(() => result.current.handleAfterLeave())
 
     expect(result.current.showShare).toBe(false)
-    expect(navigate).toHaveBeenCalledWith('/collections')
+    expect(navigate).toHaveBeenCalledWith('/places/saved')
   })
 })
 
@@ -748,6 +782,7 @@ describe('useCollections — detail panel and copy to trip', () => {
   })
 
   it('FE-PAGE-COLL-062: the detail status button sets the status of the open place', async () => {
+    store.activeId = 1
     store.selectedPlaceId = 4
     const { result } = await setup()
     await act(async () => { result.current.handleDetailStatus('want') })
@@ -755,11 +790,30 @@ describe('useCollections — detail panel and copy to trip', () => {
   })
 
   it('FE-PAGE-COLL-063: removing from the detail deletes and closes it', async () => {
+    store.activeId = 1
     store.selectedPlaceId = 4
     const { result } = await setup()
     await act(async () => { await result.current.handleDetailRemove() })
     expect(store.deletePlace).toHaveBeenCalledWith(4)
     expect(store.setSelectedPlaceId).toHaveBeenCalledWith(null)
+  })
+
+  it('FE-PAGE-COLL-064b: the place view props act on the open place and on nothing without one', async () => {
+    store.activeId = 1
+    const { result } = await setup()
+    await act(async () => { await result.current.placeDetailProps.onSave({ notes: 'x' }) })
+    expect(store.updatePlace).not.toHaveBeenCalled()
+
+    store.selectedPlaceId = 4
+    const { result: open } = await setup()
+    const file = new File(['x'], 'cover.png')
+    await act(async () => {
+      await open.current.placeDetailProps.onSave({ notes: 'x' })
+      await open.current.placeDetailProps.onUploadImage(file)
+    })
+    expect(store.updatePlace).toHaveBeenCalledWith(4, { notes: 'x' })
+    expect(store.uploadPlaceImage).toHaveBeenCalledWith(4, file)
+    expect(open.current.placeDetailProps.onClose).toBe(open.current.handleCloseDetail)
   })
 
   it('FE-PAGE-COLL-064: removing without a selected place does nothing', async () => {
@@ -806,7 +860,7 @@ describe('useCollections — detail panel and copy to trip', () => {
     let res: { copied: number } | undefined
     await act(async () => { res = await result.current.handleCopyToTrip(20) })
 
-    expect(store.copyToTrip).toHaveBeenCalledWith(20, [4, 5])
+    expect(store.copyToTrip).toHaveBeenCalledWith(20, [4, 5], undefined, {})
     expect(res?.copied).toBe(2)
     expect(store.clearSelection).toHaveBeenCalled()
   })
@@ -814,7 +868,7 @@ describe('useCollections — detail panel and copy to trip', () => {
   it('FE-PAGE-COLL-070: copying without an open modal sends an empty id list', async () => {
     const { result } = await setup()
     await act(async () => { await result.current.handleCopyToTrip(20) })
-    expect(store.copyToTrip).toHaveBeenCalledWith(20, [])
+    expect(store.copyToTrip).toHaveBeenCalledWith(20, [], undefined, {})
     expect(store.clearSelection).not.toHaveBeenCalled()
   })
 })
@@ -833,7 +887,7 @@ describe('useCollections — websocket sync', () => {
     store.loadAll.mockClear()
     act(() => wsHandler()({ type: 'collections:deleted', collectionId: 4 }))
 
-    expect(navigate).toHaveBeenCalledWith('/collections')
+    expect(navigate).toHaveBeenCalledWith('/places/saved')
     expect(store.loadAll).toHaveBeenCalledTimes(1)
   })
 
@@ -860,7 +914,9 @@ describe('useCollections — websocket sync', () => {
     store.loadAll.mockClear()
     // The route sync already activated the union on mount; only the WS effect counts here.
     store.setActive.mockClear()
+    vi.useFakeTimers()
     act(() => wsHandler()({ type: 'collections:updated', collectionId: 4 }))
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
 
     expect(store.loadAll).toHaveBeenCalledTimes(1)
     expect(store.loadCollection).toHaveBeenCalledWith(4)
@@ -872,7 +928,9 @@ describe('useCollections — websocket sync', () => {
     store.activeId = null
     await setup()
     store.loadAll.mockClear()
+    vi.useFakeTimers()
     act(() => wsHandler()({ type: 'collections:left' }))
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
 
     expect(store.loadAll).toHaveBeenCalledTimes(1)
     expect(store.loadCollection).not.toHaveBeenCalled()
@@ -882,9 +940,60 @@ describe('useCollections — websocket sync', () => {
   it('FE-PAGE-COLL-076: an update on the All-saved union re-unions the lists', async () => {
     store.activeId = 'all'
     await setup()
+    store.setActive.mockClear()
+    vi.useFakeTimers()
     act(() => wsHandler()({ type: 'collections:accepted' }))
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
 
-    expect(store.setActive).toHaveBeenCalledWith('all')
+    // A refresh, so the open place and the selection survive the re-union.
+    expect(store.refreshActive).toHaveBeenCalledTimes(1)
+    expect(store.setActive).not.toHaveBeenCalled()
+    expect(store.loadCollection).not.toHaveBeenCalled()
+  })
+
+  it('FE-PAGE-COLL-091: a burst of updates reloads once, after it has settled (#2559)', async () => {
+    store.activeId = 4
+    await setup()
+    store.loadAll.mockClear()
+    vi.useFakeTimers()
+    act(() => {
+      for (let i = 0; i < 20; i++) {
+        wsHandler()({ type: 'collections:updated', collectionId: 4 })
+        vi.advanceTimersByTime(50)
+      }
+    })
+    expect(store.loadAll).not.toHaveBeenCalled()
+    expect(store.loadCollection).not.toHaveBeenCalled()
+
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
+    expect(store.loadAll).toHaveBeenCalledTimes(1)
+    expect(store.loadCollection).toHaveBeenCalledTimes(1)
+    expect(store.loadCollection).toHaveBeenCalledWith(4)
+  })
+
+  it('FE-PAGE-COLL-092: the settled reload reads the list that is open by then', async () => {
+    store.activeId = 4
+    const view = await setup()
+    vi.useFakeTimers()
+    act(() => wsHandler()({ type: 'collections:updated', collectionId: 4 }))
+    store.activeId = 'all'
+    view.rerender()
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
+
+    expect(store.loadCollection).not.toHaveBeenCalled()
+    expect(store.refreshActive).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-PAGE-COLL-093: a reload still pending on unmount is dropped', async () => {
+    store.activeId = 4
+    const view = await setup()
+    store.loadAll.mockClear()
+    vi.useFakeTimers()
+    act(() => wsHandler()({ type: 'collections:updated', collectionId: 4 }))
+    view.unmount()
+    act(() => { vi.advanceTimersByTime(WS_SETTLE_MS) })
+
+    expect(store.loadAll).not.toHaveBeenCalled()
     expect(store.loadCollection).not.toHaveBeenCalled()
   })
 })
@@ -967,5 +1076,477 @@ describe('useCollections — local UI state', () => {
     expect(result.current.setRatingFilter).toBe(store.setRatingFilter)
     expect(result.current.toggleSelect).toBe(store.toggleSelect)
     expect(result.current.uploadPlaceImage).toBe(store.uploadPlaceImage)
+  })
+})
+
+// ── Export / import as a file (#2198) ────────────────────────────────────────
+
+describe('useCollections — export and import as a file', () => {
+  const listFile = {
+    format: 'trek.collection', version: 1, name: 'Lisbon',
+    places: [{ name: 'Time Out Market' }, { name: 'Miradouro' }],
+  }
+
+  it('FE-PAGE-COLL-070: downloads the active list, and says so while it is fetching', async () => {
+    let release: ((v: unknown) => void) | null = null
+    server.use(http.get('/api/addons/collections/:id/export', async () => {
+      await new Promise(r => { release = r })
+      return HttpResponse.json(listFile)
+    }))
+    store.activeId = 11
+    const { result } = await setup()
+    expect(result.current.exporting).toBe(false)
+
+    let finished: Promise<void>
+    act(() => { finished = result.current.handleExportList() })
+    await waitFor(() => expect(result.current.exporting).toBe(true))
+
+    act(() => { release!(null) })
+    await act(async () => { await finished })
+    await waitFor(() => expect(result.current.exporting).toBe(false))
+    expect(downloadCollectionFile).toHaveBeenCalledWith(expect.objectContaining({ name: 'Lisbon' }))
+  })
+
+  it('FE-PAGE-COLL-071: does not try to export the All-saved view, which is not a list', async () => {
+    store.activeId = 'all'
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList() })
+
+    expect(downloadCollectionFile).not.toHaveBeenCalled()
+    expect(result.current.exporting).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-072: a failed export says so and leaves the button usable again', async () => {
+    server.use(http.get('/api/addons/collections/:id/export', () => HttpResponse.json({ error: 'Nope' }, { status: 500 })))
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList() })
+
+    expect(downloadCollectionFile).not.toHaveBeenCalled()
+    expect(addToast).toHaveBeenCalledWith('Nope', 'error', undefined)
+    expect(result.current.exporting).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-073: an import reloads the rail, opens the new list and reports the count', async () => {
+    server.use(http.post('/api/addons/collections/import', () =>
+      HttpResponse.json({ collection: { id: 42, name: 'Lisbon' }, imported: 2, skipped: 0 })))
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleImportFile(listFile as never) })
+
+    expect(store.loadAll).toHaveBeenCalled()
+    expect(navigate).toHaveBeenCalledWith('/places/42')
+    expect(addToast).toHaveBeenCalledWith('2 places imported', 'success', undefined)
+    expect(result.current.showImportFile).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-074: an import that had to drop places says how many', async () => {
+    server.use(http.post('/api/addons/collections/import', () =>
+      HttpResponse.json({ collection: { id: 43, name: 'Lisbon' }, imported: 8, skipped: 2 })))
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleImportFile(listFile as never) })
+
+    expect(addToast).toHaveBeenCalledWith('8 places imported, 2 skipped', 'info', undefined)
+  })
+
+  it('FE-PAGE-COLL-075: a failed import leaves the dialog open for the modal to explain', async () => {
+    server.use(http.post('/api/addons/collections/import', () => HttpResponse.json({ error: 'Nope' }, { status: 500 })))
+    const { result } = await setup()
+    act(() => { result.current.setShowImportFile(true) })
+
+    await expect(act(async () => { await result.current.handleImportFile(listFile as never) })).rejects.toBeTruthy()
+
+    expect(navigate).not.toHaveBeenCalledWith(expect.stringContaining('/places/'))
+    expect(result.current.showImportFile).toBe(true)
+  })
+
+  it('FE-PAGE-COLL-082: a file added to another list lands on it and says what it did', async () => {
+    const seen: unknown[] = []
+    server.use(http.post('/api/addons/collections/:id/import', async ({ request, params }) => {
+      seen.push({ id: params.id, body: await request.json() })
+      return HttpResponse.json({ collection: { id: 11, name: 'Lisbon 2027' }, imported: 2, skipped: 0, duplicates: 1 })
+    }))
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleImportFileInto(listFile as never, 11) })
+
+    expect(seen[0]).toEqual({ id: '11', body: { file: listFile } })
+    expect(store.loadAll).toHaveBeenCalled()
+    expect(navigate).toHaveBeenCalledWith('/places/11')
+    expect(addToast).toHaveBeenCalledWith('2 added to Lisbon 2027, 1 were already there', 'success', undefined)
+    expect(result.current.showImportFile).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-083: adding to the list that is open refreshes it instead of navigating', async () => {
+    server.use(http.post('/api/addons/collections/:id/import', () =>
+      HttpResponse.json({ collection: { id: 11, name: 'Lisbon 2027' }, imported: 2, skipped: 0, duplicates: 0 })))
+    store.activeId = 11
+    const { result } = await setup()
+    navigate.mockClear()
+
+    await act(async () => { await result.current.handleImportFileInto(listFile as never, 11) })
+
+    expect(store.refreshActive).toHaveBeenCalled()
+    expect(navigate).not.toHaveBeenCalledWith('/places/11')
+    expect(addToast).toHaveBeenCalledWith('2 places added to Lisbon 2027', 'success', undefined)
+  })
+
+  it('FE-PAGE-COLL-084: a file whose places were all there already says so instead of claiming a success', async () => {
+    server.use(http.post('/api/addons/collections/:id/import', () =>
+      HttpResponse.json({ collection: { id: 11, name: 'Lisbon 2027' }, imported: 0, skipped: 0, duplicates: 2 })))
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleImportFileInto(listFile as never, 11) })
+
+    expect(addToast).toHaveBeenCalledWith('Every place in the file is already in Lisbon 2027', 'info', undefined)
+  })
+
+  it('FE-PAGE-COLL-085: only lists this person may write to are offered as a target', async () => {
+    const shared = (id: number, role: string | null) => ({
+      ...collection({ id, is_owner: false }),
+      members: role === null ? [] : [{ user_id: 7, username: 'me', status: 'accepted', role }],
+    }) as unknown as Collection
+    store.collections = [
+      collection({ id: 1 }),
+      shared(2, 'editor'),
+      shared(3, 'admin'),
+      shared(4, 'viewer'),
+      shared(5, null),
+      { ...shared(6, 'editor'), members: [{ user_id: 7, username: 'me', status: 'pending', role: 'editor' }] } as unknown as Collection,
+    ]
+    const { result } = await setup()
+
+    expect(result.current.writableLists.map(l => l.id)).toEqual([1, 2, 3])
+  })
+
+  it('FE-PAGE-COLL-076: a renamed import carries the new name to the server', async () => {
+    const seen: unknown[] = []
+    server.use(http.post('/api/addons/collections/import', async ({ request }) => {
+      seen.push(await request.json())
+      return HttpResponse.json({ collection: { id: 44, name: 'Lisbon (from Ana)' }, imported: 2, skipped: 0 })
+    }))
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleImportFile(listFile as never, 'Lisbon (from Ana)') })
+
+    expect(seen[0]).toEqual({ file: listFile, name: 'Lisbon (from Ana)' })
+  })
+})
+
+// ── The same list as KML for Google My Maps (#1866) ──────────────────────────
+
+describe('useCollections: KML (#1866)', () => {
+  const exportKml = (body: Record<string, unknown>) =>
+    server.use(http.get('/api/addons/collections/:id/export/kml', () => HttpResponse.json(body)))
+
+  it('FE-PAGE-COLL-096: downloads the KML under the list name, neither the list file nor a GPX', async () => {
+    exportKml({ name: 'Lisbon', kml: '<kml/>', pins: 2, omitted: 0 })
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('kml') })
+
+    expect(downloadCollectionKml).toHaveBeenCalledWith('Lisbon', '<kml/>')
+    expect(downloadCollectionFile).not.toHaveBeenCalled()
+    expect(downloadCollectionGpx).not.toHaveBeenCalled()
+    expect(addToast).not.toHaveBeenCalled()
+    expect(result.current.exporting).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-097: the copy picker is offered the notes and the tags of the places about to be copied', async () => {
+    store.labels = [
+      { id: 50, collection_id: 1, name: 'Food', color: '#f00' },
+      { id: 51, collection_id: 1, name: 'Coffee', color: null },
+    ]
+    store.places = [
+      place({ id: 4, notes: '  ', label_ids: [50, 99], tags: [{ id: 7, name: 'Late', color: '#0f0' }] } as Partial<CollectionPlace> & { id: number }),
+      // An older tag named like a list tag stands once, as the list tag.
+      place({ id: 5, notes: 'Go early', label_ids: [51], tags: [{ id: 8, name: 'coffee' }, { id: 7, name: 'Late', color: '#0f0' }] } as Partial<CollectionPlace> & { id: number }),
+      place({ id: 6, notes: 'Not picked', label_ids: [50] }),
+    ]
+    store.selectedIds = [4, 5]
+    const { result } = await setup()
+    expect(result.current.copyCarryOptions).toEqual({ hasNotes: false, tags: [] })
+    act(() => result.current.openCopyForSelection())
+    expect(result.current.copyCarryOptions).toEqual({
+      hasNotes: true,
+      tags: [
+        { key: 'label:50', name: 'Food', color: '#f00' },
+        { key: 'label:51', name: 'Coffee', color: null },
+        { key: 'tag:7', name: 'Late', color: '#0f0' },
+      ],
+    })
+    await act(async () => { await result.current.handleCopyToTrip(20, { include_notes: true, label_ids: [50], tag_ids: [7] }) })
+    expect(store.copyToTrip).toHaveBeenCalledWith(20, [4, 5], undefined, { include_notes: true, label_ids: [50], tag_ids: [7] })
+  })
+
+  it('FE-PAGE-COLL-098: hands over no empty KML when no place has coordinates', async () => {
+    exportKml({ name: 'Lisbon', kml: '<kml/>', pins: 0, omitted: 4 })
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('kml') })
+
+    expect(downloadCollectionKml).not.toHaveBeenCalled()
+    expect(addToast).toHaveBeenCalledWith(
+      'None of these places has coordinates, so there is nothing to put in a KML file.', 'warning', undefined,
+    )
+    expect(result.current.exporting).toBe(false)
+  })
+})
+
+// ── The same list as GPX (#2301) ─────────────────────────────────────────────
+
+describe('useCollections: GPX (#2301)', () => {
+  const exportGpx = (body: Record<string, unknown>) =>
+    server.use(http.get('/api/addons/collections/:id/export/gpx', () => HttpResponse.json(body)))
+
+  it('FE-PAGE-COLL-077: downloads the GPX under the list name, and not the list file', async () => {
+    exportGpx({ name: 'Lisbon', gpx: '<gpx/>', waypoints: 2, omitted: 0 })
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('gpx') })
+
+    expect(downloadCollectionGpx).toHaveBeenCalledWith('Lisbon', '<gpx/>')
+    expect(downloadCollectionFile).not.toHaveBeenCalled()
+    expect(addToast).not.toHaveBeenCalled()
+    expect(result.current.exporting).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-078: says how many places had no coordinates and stayed out', async () => {
+    exportGpx({ name: 'Lisbon', gpx: '<gpx/>', waypoints: 2, omitted: 3 })
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('gpx') })
+
+    expect(downloadCollectionGpx).toHaveBeenCalled()
+    expect(addToast).toHaveBeenCalledWith('3 places have no coordinates and were left out of the GPX file', 'info', undefined)
+  })
+
+  it('FE-PAGE-COLL-079: hands over no empty GPX when no place has coordinates', async () => {
+    exportGpx({ name: 'Lisbon', gpx: '<gpx/>', waypoints: 0, omitted: 4 })
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('gpx') })
+
+    expect(downloadCollectionGpx).not.toHaveBeenCalled()
+    expect(addToast).toHaveBeenCalledWith(
+      'None of these places has coordinates, so there is nothing to put in a GPX file.', 'warning', undefined,
+    )
+    expect(result.current.exporting).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-080: a failed GPX export says so', async () => {
+    server.use(http.get('/api/addons/collections/:id/export/gpx', () => HttpResponse.json({ error: 'Nope' }, { status: 500 })))
+    store.activeId = 11
+    const { result } = await setup()
+
+    await act(async () => { await result.current.handleExportList('gpx') })
+
+    expect(downloadCollectionGpx).not.toHaveBeenCalled()
+    expect(addToast).toHaveBeenCalledWith('Nope', 'error', undefined)
+  })
+
+  it('FE-PAGE-COLL-081: reads a GPX through the server and hands the list file back to the dialog', async () => {
+    const seen: unknown[] = []
+    const read = { file: { format: 'trek.collection', version: 1, name: 'Sintra', places: [] }, skipped: 1, track_points: 9 }
+    server.use(http.post('/api/addons/collections/gpx/read', async ({ request }) => {
+      seen.push(await request.json())
+      return HttpResponse.json(read)
+    }))
+    const { result } = await setup()
+
+    let answer: unknown
+    await act(async () => { answer = await result.current.handleReadGpx('<gpx/>', 'sintra.gpx') })
+
+    expect(seen[0]).toEqual({ gpx: '<gpx/>', file_name: 'sintra.gpx' })
+    expect(answer).toEqual(read)
+  })
+})
+
+// #2645: the invite notification links to /collections/:id, a list the invitee
+// cannot read until they accept. The page has to offer the invite there, and a
+// link to a list that is gone (declined, cancelled, deleted) must not leave the
+// page pointing at nothing.
+describe('useCollections — route that is an invite (#2645)', () => {
+  const invite = { collection_id: 14, name: 'Lisbon', from: { id: 4, username: 'Lena' } }
+
+  it('FE-PAGE-COLL-086: a route id that is a pending invite exposes it and does not open the list', async () => {
+    routeParams = { id: '14' }
+    store.incomingInvites = [invite]
+    const { result } = await setup()
+    expect(result.current.routeInvite).toEqual(invite)
+    expect(store.setActive).not.toHaveBeenCalledWith(14)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('FE-PAGE-COLL-087: the invite on the route is listed first', async () => {
+    routeParams = { id: '14' }
+    const other = { collection_id: 3, name: 'Rome', from: { id: 5, username: 'Tom' } }
+    store.incomingInvites = [other, invite]
+    const { result } = await setup()
+    expect(result.current.orderedInvites).toEqual([invite, other])
+  })
+
+  it('FE-PAGE-COLL-088: a route id that is neither a list nor an invite bounces to /collections once the lists are in', async () => {
+    routeParams = { id: '14' }
+    store.collections = [collection({ id: 2 })]
+    await setup()
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/places/saved', { replace: true }))
+  })
+
+  it('FE-PAGE-COLL-089: no bounce while the lists are still loading', async () => {
+    routeParams = { id: '14' }
+    let finish: () => void = () => {}
+    store.loadAll.mockImplementationOnce(() => new Promise<void>(res => { finish = res }))
+    await setup()
+    expect(navigate).not.toHaveBeenCalled()
+    await act(async () => { finish() })
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/places/saved', { replace: true }))
+  })
+
+  it('FE-PAGE-COLL-090: a route id that is one of the lists stays put', async () => {
+    routeParams = { id: '14' }
+    store.collections = [collection({ id: 14 })]
+    await setup()
+    await act(async () => {})
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('FE-PAGE-COLL-094: a link to a saved place opens it once its list holds it, then drops the param', async () => {
+    routeParams = { id: '14' }
+    searchParams = new URLSearchParams('place=34&tab=map')
+    store.collections = [collection({ id: 14 })]
+    store.activeId = 14
+    store.places = [place({ id: 34, collection_id: 14 })]
+    await setup()
+    expect(store.setSelectedPlaceId).toHaveBeenCalledWith(34)
+    expect(setSearchParams).toHaveBeenCalledTimes(1)
+    const [update, options] = setSearchParams.mock.calls[0] as [(prev: URLSearchParams) => URLSearchParams, object]
+    expect(update(searchParams).toString()).toBe('tab=map')
+    expect(options).toEqual({ replace: true })
+  })
+
+  it('FE-PAGE-COLL-095: a linked place waits for its list: not another list, not while loading; a list without it drops the link', async () => {
+    routeParams = { id: '14' }
+    searchParams = new URLSearchParams('place=34')
+    store.collections = [collection({ id: 14 }), collection({ id: 2 })]
+    store.activeId = 2
+    store.places = [place({ id: 34, collection_id: 2 })]
+    const view = await setup()
+    expect(store.setSelectedPlaceId).not.toHaveBeenCalled()
+    store.activeId = 14
+    store.placesLoading = true
+    view.rerender()
+    expect(store.setSelectedPlaceId).not.toHaveBeenCalled()
+    store.placesLoading = false
+    view.rerender()
+    // The places on screen are still another list's: the place may just not have arrived.
+    expect(setSearchParams).not.toHaveBeenCalled()
+    store.places = [place({ id: 35, collection_id: 14 })]
+    view.rerender()
+    expect(store.setSelectedPlaceId).not.toHaveBeenCalled()
+    expect(setSearchParams).toHaveBeenCalledTimes(1)
+    const drop = setSearchParams.mock.calls[0]?.[0] as (prev: URLSearchParams) => URLSearchParams
+    expect(drop(new URLSearchParams('place=34&x=1')).toString()).toBe('x=1')
+  })
+
+  it('FE-PAGE-COLL-096: a list of its own, in its own order, with nothing filtered can be dragged; a search says why not', async () => {
+    store.collections = [collection({ id: 1 })]
+    store.activeId = 1
+    store.places = [place({ id: 4 }), place({ id: 5 })]
+    const { result, rerender } = await setup()
+    expect(result.current.reorderEnabled).toBe(true)
+    expect(result.current.reorderBlocked).toBe(false)
+    act(() => result.current.commitOrder([5, 4]))
+    expect(store.reorderPlaces).toHaveBeenCalledWith([5, 4])
+    store.search = 'kissa'
+    rerender()
+    expect(result.current.reorderEnabled).toBe(false)
+    expect(result.current.reorderBlocked).toBe(true)
+    store.activeId = 'all'
+    rerender()
+    expect(result.current.reorderBlocked).toBe(false)
+  })
+
+  it('FE-PAGE-COLL-098: /places is the overview, and the rail goes there and back', async () => {
+    onLibrary = true
+    const { result } = await setup()
+    expect(result.current.isLibrary).toBe(true)
+    act(() => result.current.handleSelectList('library'))
+    expect(navigate).toHaveBeenLastCalledWith('/places')
+    act(() => result.current.handleSelectList('all'))
+    expect(navigate).toHaveBeenLastCalledWith('/places/saved')
+  })
+})
+
+describe('useCollections: All saved shows a place kept in several lists once', () => {
+  // The Belem Tower saved into two lists from one trip place, visited in the second.
+  const belemA = () => place({ id: 9, collection_id: 1, name: 'Belem Tower', source_trip_id: 1, source_place_id: 1, status: 'want' })
+  const belemB = () => place({ id: 10, collection_id: 2, name: 'Belem Tower', source_trip_id: 1, source_place_id: 1, status: 'visited' })
+  const senso = () => place({ id: 2, collection_id: 2, name: 'Senso-ji' })
+
+  it('FE-PAGE-COLL-099: one row per place, filtered and counted over every copy', async () => {
+    store.activeId = 'all'
+    store.places = [belemA(), belemB(), senso()]
+    const { result, rerender } = await setup()
+    expect(result.current.places.map(p => p.id)).toEqual([9, 2])
+    expect(result.current.visiblePlaces.map(p => p.id).sort((a, b) => a - b)).toEqual([2, 9])
+    expect(result.current.counts).toMatchObject({ all: 2, want: 1, visited: 1, idea: 1 })
+    // Under Visited the place shows with the copy that is visited.
+    store.statusFilter = 'visited'
+    rerender()
+    expect(result.current.visiblePlaces.map(p => p.id)).toEqual([10])
+    // One list shows its own copy, counted as it is.
+    store.activeId = 1
+    store.statusFilter = 'all'
+    store.places = [belemA()]
+    rerender()
+    expect(result.current.counts).toMatchObject({ all: 1, want: 1 })
+  })
+
+  it('FE-PAGE-COLL-100: names the lists before removing copies of one place', async () => {
+    store.activeId = 'all'
+    store.collections = [collection({ id: 1, name: 'Portugal' }), collection({ id: 2, name: 'Wishlist' })]
+    store.places = [belemA(), belemB(), senso()]
+    store.selectedIds = [9]
+    const { result } = await setup()
+    await act(async () => { await result.current.handleDeletePlace(9) })
+    expect(store.deleteMany).not.toHaveBeenCalled()
+    expect(result.current.confirmRemove?.lists).toEqual(['Portugal (1)', 'Wishlist (1)'])
+    await act(async () => { await result.current.handleConfirmRemove() })
+    expect(store.deleteMany).toHaveBeenLastCalledWith([9, 10])
+    expect(store.deletePlace).not.toHaveBeenCalled()
+    await act(async () => { await result.current.handleDeleteSelected() })
+    await act(async () => { await result.current.handleConfirmRemove() })
+    expect(store.deleteMany).toHaveBeenLastCalledWith([9, 10])
+    await act(async () => { await result.current.handleStatusChange(9, 'visited') })
+    expect(store.setStatus).toHaveBeenCalledWith(9, 'visited')
+    expect(store.setStatus).toHaveBeenCalledWith(10, 'visited')
+    // A place kept once is deleted on its own.
+    await act(async () => { await result.current.handleDeletePlace(2) })
+    await act(async () => { await result.current.handleConfirmRemove() })
+    expect(store.deletePlace).toHaveBeenCalledWith(2)
+  })
+
+  it('excludes read-only copies from grouped deletion and status changes', async () => {
+    store.activeId = 'all'
+    store.collections = [collection({ id: 1, name: 'Portugal' }), collection({ id: 2, is_owner: false })]
+    store.places = [belemA(), belemB()]
+    store.selectedIds = [10]
+    const { result } = await setup()
+    await act(async () => { await result.current.handleStatusChange(10, 'visited') })
+    expect(store.setStatus).toHaveBeenCalledExactlyOnceWith(9, 'visited')
+    await act(async () => { await result.current.handleDeleteSelected() })
+    expect(result.current.confirmRemove?.lists).toEqual(['Portugal (1)'])
+    await act(async () => { await result.current.handleConfirmRemove() })
+    expect(store.deleteMany).toHaveBeenCalledExactlyOnceWith([9])
+    expect(store.deletePlace).not.toHaveBeenCalled()
   })
 })

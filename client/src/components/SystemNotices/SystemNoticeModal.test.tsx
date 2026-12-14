@@ -839,7 +839,7 @@ describe('ModalRenderer', () => {
     await flushGraceDelay();
 
     const secondary = document.getElementById('notice-cta2-secondary-action') as HTMLElement;
-    expect(secondary.className).toContain('bg-blue-600');
+    expect(secondary.className).toContain('bg-surface-secondary');
 
     await act(async () => {
       fireEvent.click(secondary);
@@ -1028,7 +1028,7 @@ describe('ModalRenderer', () => {
     render(<ModalRenderer notices={[makeNotice()]} />);
     await flushGraceDelay();
 
-    expect(screen.getByRole('dialog').className).toContain('rounded-2xl');
+    expect(screen.getByRole('dialog')).toHaveClass('rounded-[22px]');
     expect(screen.getByText('Test Title')).toBeTruthy();
   });
 
@@ -1047,7 +1047,7 @@ describe('ModalRenderer', () => {
     render(<ModalRenderer notices={[makeNotice()]} />);
     await flushGraceDelay();
 
-    expect(screen.getByRole('dialog').className).toContain('rounded-2xl');
+    expect(screen.getByRole('dialog')).toHaveClass('rounded-[22px]');
 
     await act(async () => {
       mqChangeListeners.forEach(cb => cb({ matches: true } as MediaQueryListEvent));
@@ -1199,10 +1199,13 @@ describe('ModalRenderer', () => {
     await flushGraceDelay();
 
     const { sheet, strip } = sheetParts();
+    // The slots run right to left, so the strip sits shifted the other way to
+    // show the current one; the left-to-right shift left the sheet empty.
+    expect(strip.style.transform).toBe('translateX(33.333%)');
     await act(async () => {
       swipeHorizontally(sheet, 120, 250);
     });
-    expect(strip.style.transform).toBe('translateX(-66.666%)');
+    expect(strip.style.transform).toBe('translateX(66.666%)');
 
     await act(async () => {
       fireEvent.transitionEnd(strip);

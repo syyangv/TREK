@@ -12,7 +12,7 @@ const oauth: TranslationStrings = {
   'oauth.scope.group.collab': 'Col·laboració',
   'oauth.scope.group.notifications': 'Notificacions',
   'oauth.scope.group.vacay': 'Vacances',
-  'oauth.scope.group.geo': 'Geo',
+  'oauth.scope.group.geo': 'Geo', // same-as-en
   'oauth.scope.group.weather': 'Clima',
   'oauth.scope.group.journey': 'Travesia',
   'oauth.scope.trips:read.label': 'Mostra els viatges i itineraris',
@@ -84,11 +84,12 @@ const oauth: TranslationStrings = {
   'oauth.authorize.loginButton': 'Inicia la sessió a TREK',
   'oauth.authorize.requestLabel': "Sol·licitud d'autorització",
   'oauth.authorize.requestDescription': 'Aquesta aplicació està sol·licitant accés al teu compte de TREK.',
+  'oauth.authorize.verifiedHost': 'Domini verificat: {host}',
   'oauth.authorize.trustNote':
     'Només atorga accés a aplicacions de confiança. Les teves dades es mantenen al teu servidor.',
   'oauth.authorize.selectScope': 'Selecciona almenys un àmbit',
-  'oauth.authorize.approveOneScope': 'Aprova ({count} àmbit)',
-  'oauth.authorize.approveManyScopes': 'Aprova ({count} àmbits)',
+  'oauth.authorize.approveScopes': 'Aprova ({count} àmbits)',
+  'oauth.authorize.approveScopes.one': 'Aprova ({count} àmbit)',
   'oauth.authorize.approveAccess': "Aprova l'accés",
   'oauth.authorize.deny': 'Denega',
   'oauth.authorize.choosePermissions': 'Tria quins permisos atorgar',
@@ -97,11 +98,6 @@ const oauth: TranslationStrings = {
   'oauth.authorize.alwaysTool.listTrips': 'Llista els teus viatges perquè la IA pugui descobrir els IDs dels viatges',
   'oauth.authorize.alwaysTool.getTripSummary':
     'Llegeix una visió general del viatge necessària per utilitzar qualsevol altra eina',
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
   'oauth.scope.group.files': 'Fitxers',
   'oauth.scope.group.settings': 'Configuració',
   'oauth.scope.files:read.label': 'Veure els fitxers del viatge',
@@ -122,5 +118,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': 'Executar eines de connectors',
   'oauth.scope.plugins:use.description':
     "Permet que aquest client cridi eines publicades pels connectors que un administrador ha instal·lat i aprovat. Cada connector actua amb els permisos que ja tenia concedits, no amb els àmbits d'aquest testimoni",
+  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
+  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
 };
 export default oauth;

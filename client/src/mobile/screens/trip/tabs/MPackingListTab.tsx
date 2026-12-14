@@ -1,496 +1,537 @@
-import { useEffect, useMemo, useState, useCallback } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react';
 import {
-  Briefcase, Check, CheckCheck, ChevronDown, ChevronUp, HandHelping,
-  Download, LayoutTemplate, MoreHorizontal, Package, Pencil, Plus, RotateCcw, Save as SaveIcon, Trash2, UserPlus, UserRound,
-} from 'lucide-react'
-import MDancingTrek from '../../../components/MDancingTrek'
-import { useAuthStore } from '../../../../store/authStore'
-import { useAddonStore } from '../../../../store/addonStore'
-import { useTripStore } from '../../../../store/tripStore'
-import { packingApi } from '../../../../api/client'
-import { useNetworkMode } from '../../../../hooks/useNetworkMode'
-import { useBagTotalsPing } from '../../../../components/Packing/useBagTotalsPing'
-import type { PackingUpdateBagRequest } from '@trek/shared'
-import type { PackingBag, PackingItem, TripMember } from '../../../../types'
-import type { TripPlanner } from '../MTripShell'
-import MConfirmSheet from '../../settings/MConfirmSheet'
-import { FIELD_CLS } from '../sheets/PlSheetChrome'
-import { TabScroller } from './tabChrome'
-import { katColor } from '../../../../components/Packing/packingListPanel.helpers'
-import { BAG_COLORS, PACKING_PLACEHOLDER_NAME } from '../../../../components/Packing/packingListPanel.constants'
+  Briefcase,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Download,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  FileText,
+  HandHelping,
+  LayoutTemplate,
+  ListPlus,
+  MoreHorizontal,
+  Package,
+  Pencil,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save as SaveIcon,
+  Share2,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { packingBringerNames } from '../../../../components/Packing/packingBringers';
 import {
-  formatWeight, groupPackingItems, isLastCustomItemInCategory, isPackingPlaceholder,
-  packingCategoryOrder, packingHasCompanions, packingProgress, packingViewItems,
-  type PackingCategoryGroup, type PackingStatusFilter, type PackingView,
-} from './listsModel'
-import MBagsSheet from './MBagsSheet'
-import MPackItemSheet from './MPackItemSheet'
-import MPackingImportSheet from './MPackingImportSheet'
+  groupPackingItems,
+  isPackingPlaceholder,
+  packingCategoryOrder,
+  packingProgress,
+  packingViewItems,
+  type PackingCategoryGroup,
+  type PackingView,
+} from '../../../../components/Packing/packingListModel';
+import { katColor, packedOf } from '../../../../components/Packing/packingListPanel.helpers';
+import PackingPrintPreview from '../../../../components/Packing/PackingPrintPreview';
+import { usePackingBags } from '../../../../components/Packing/usePackingBags';
+import {
+  usePackingCategoryAssignees,
+  type CategoryAssignee,
+} from '../../../../components/Packing/usePackingCategoryAssignees';
+import { usePackingCategorySharing } from '../../../../components/Packing/usePackingCategorySharing';
+import { usePackingExport } from '../../../../components/Packing/usePackingExport';
+import { usePackingItemActions } from '../../../../components/Packing/usePackingItemActions';
+import { usePackingTemplates } from '../../../../components/Packing/usePackingTemplates';
+import { focusRevealedEditor } from '../../../../components/shared/dialogFocus';
+import { selectionHaptic } from '../../../../native/haptics';
+import { useAddonStore } from '../../../../store/addonStore';
+import { useAuthStore } from '../../../../store/authStore';
+import type { PackingItem, TripMember } from '../../../../types';
+import MDancingTrek from '../../../components/MDancingTrek';
+import MIconBtn from '../../../components/MIconBtn';
+import MSheet from '../../../components/MSheet';
+import MSwipeRow, { type SwipeAction } from '../../../components/MSwipeRow';
+import MConfirmSheet from '../../settings/MConfirmSheet';
+import type { TripPlanner } from '../MTripShell';
+import {
+  FIELD_CLS,
+  FORM_LABEL_CLS,
+  FormSheetBody,
+  FormSheetFooter,
+  FormSheetHeader,
+  FormSheetSection,
+} from '../sheets/PlSheetChrome';
+import { packingHasCompanions } from './listsModel';
+import MBagsSheet from './MBagsSheet';
+import MChecklistCheck, { MChecklistProgress } from './MChecklistCheck';
+import MPackingCategorySharingSheet from './MPackingCategorySharingSheet';
+import MPackingImportSheet from './MPackingImportSheet';
+import MPackItemSheet from './MPackItemSheet';
+import { TabScroller } from './tabChrome';
 
-type ActionView = 'menu' | 'apply' | 'save'
-interface CategoryAssignee { user_id: number; username: string }
-interface PackingTemplate { id: number; name: string; item_count: number }
+type ActionView = 'menu' | 'apply' | 'save' | 'export';
 
 /**
- * Packing sub-tab (spec 03 §4.1-4.4): progress card, action menu (remove
- * checked / apply+save template / import), Shared|My-list + All|Open|Done
- * filters, and the category cards. Category-level state (rename/menu/assign/
- * add-item, bag picker) lives inside the row components below, mirroring how
- * the desktop `KategorieGruppe`/`ArtikelZeile` keep it local too.
+ * Packing sub-tab, shaped like the desktop list: a progress card with one "..."
+ * that opens every rarely used action in a sheet, the Shared | My list switch,
+ * and the category cards. A row shows its box, its name and only what is set;
+ * a tap on the name opens the item sheet with everything else, and a list's own
+ * actions open from its "..." as a sheet too, so nothing unfolds inside the page.
  */
 export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
-  const { t, toast, tripId, packingItems: items, tripActions } = planner
-  const canEdit = planner.can('packing_edit', planner.trip)
-  const isAdmin = useAuthStore(s => s.user?.role === 'admin')
-  const currentUserId = useAuthStore(s => s.user?.id) ?? null
+  const { t, toast, tripId, packingItems: items, tripActions } = planner;
+  const canEdit = planner.can('packing_edit', planner.trip);
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin');
+  const currentUserId = useAuthStore((s) => s.user?.id) ?? null;
   // Bag-tracking is a global addon flag, NOT part of planner.enabledAddons (§6.4).
-  const bagTrackingEnabled = useAddonStore(s => s.bagTracking)
-  const tripMembers = planner.tripMembers
-  const hasCompanions = packingHasCompanions(planner.rosterState)
+  const bagTrackingEnabled = useAddonStore((s) => s.bagTracking);
+  const tripMembers = planner.tripMembers;
+  // Fork invariant: an unresolved roster is loading, not a solo trip.
+  const hasCompanions = packingHasCompanions(planner.rosterState);
 
-  const [view, setView] = useState<PackingView>('common')
-  const [statusFilter, setStatusFilter] = useState<PackingStatusFilter>('all')
-  const [editMode, setEditMode] = useState(false)
-  const [actionsOpen, setActionsOpen] = useState(false)
-  const [actionView, setActionView] = useState<ActionView>('menu')
-  const [saveTemplateName, setSaveTemplateName] = useState('')
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
-  const [addingCategory, setAddingCategory] = useState(false)
-  const [newCategoryName, setNewCategoryName] = useState('')
-  const [editingItemId, setEditingItemId] = useState<number | null>(null)
-  const [showBagsSheet, setShowBagsSheet] = useState(false)
-  const [showImportSheet, setShowImportSheet] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
-  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<{ name: string; items: PackingItem[] } | null>(null)
+  // The page decides the split: only a resolved collaborative roster has two
+  // lists. Without one the phone keeps upstream's single (common) list.
+  const splitViews = planner.rosterState === 'collaborative';
+  // Fork policy: every packing-list entry point starts in the current user's list.
+  const [view, setView] = useState<PackingView>(splitViews ? 'personal' : 'common');
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const packingExport = usePackingExport(tripId, view);
+  const [hideDone, setHideDone] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [actionView, setActionView] = useState<ActionView>('menu');
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [editingItemId, setEditingItemId] = useState<number | null>(null);
+  const [showBagsSheet, setShowBagsSheet] = useState(false);
+  const [showImportSheet, setShowImportSheet] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [menuCategory, setMenuCategory] = useState<string | null>(null);
+  const [renamingCategory, setRenamingCategory] = useState<string | null>(null);
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<{ name: string; items: PackingItem[] } | null>(null);
 
-  const [bags, setBags] = useState<PackingBag[]>([])
-  /** Server-summed weight of everything in no bag (#2191); null until first load. */
-  const [unassignedWeightGrams, setUnassignedWeightGrams] = useState<number | null>(null)
-  const [templates, setTemplates] = useState<PackingTemplate[]>([])
-  const [categoryAssignees, setCategoryAssignees] = useState<Record<string, CategoryAssignee[]>>({})
+  const closeActions = () => {
+    setActionsOpen(false);
+    setActionView('menu');
+  };
+  const { bags, unassignedWeightGrams, serverWeightsFresh, createBag, updateBag, deleteBag, setBagMembers } =
+    usePackingBags({ tripId, bagTrackingEnabled, t, toast });
+  const { templates, applyTemplate, saveTemplateName, setSaveTemplateName, saveAsTemplate } = usePackingTemplates({
+    tripId,
+    view,
+    t,
+    toast,
+    onApplied: closeActions,
+    onSaved: closeActions,
+  });
+  const { categoryAssignees, setAssignees: setCategoryAssigneesFor } = usePackingCategoryAssignees({
+    tripId,
+    t,
+    toast,
+  });
 
-  const reloadBags = useCallback(async () => {
-    if (!bagTrackingEnabled) return
+  const defaultCategory = t('packing.defaultCategory');
+  const viewItems = useMemo(() => packingViewItems(items, view), [items, view]);
+  const categoryOrder = useMemo(() => packingCategoryOrder(viewItems, defaultCategory), [viewItems, defaultCategory]);
+  const allGroups = useMemo(() => groupPackingItems(viewItems, 'all', defaultCategory), [viewItems, defaultCategory]);
+  const groups = allGroups
+    .map((group) => ({
+      ...group,
+      visibleItems: group.items.filter((item) => !isPackingPlaceholder(item) && (!hideDone || !item.checked)),
+    }))
+    .filter((group) => !hideDone || group.visibleItems.length > 0 || group.items.every(isPackingPlaceholder));
+  const progress = packingProgress(viewItems.filter((i) => !isPackingPlaceholder(i)));
+  const checkedCount = progress.checked;
+
+  const {
+    addingCategory,
+    setAddingCategory,
+    newCategoryName,
+    setNewCategoryName,
+    addItemToCategory,
+    deleteItem,
+    renameCategoryReporting: renameCategory,
+    deleteCategoryItems,
+    clearChecked,
+    addNewCategory,
+  } = usePackingItemActions({
+    // The actions act on what the list shows, the same set the rows render.
+    tripId,
+    items,
+    visibleItems: viewItems,
+    view,
+    currentUserId,
+    categories: categoryOrder,
+    defaultCategory,
+    actions: tripActions,
+    t,
+    toast,
+    placeholderFrom: 'items',
+  });
+
+  // A whole list to one sharing tier (#2961), the same hook as the desktop dialog.
+  const categorySharing = usePackingCategorySharing({
+    tripId,
+    items,
+    view,
+    defaultCategory,
+    currentUserId,
+    setPackingItemSharing: tripActions.setPackingItemSharing,
+    t,
+    toast,
+  });
+
+  const toggleCategory = (cat: string) => setCollapsed((c) => ({ ...c, [cat]: !c[cat] }));
+  const setAllInCategory = async (catItems: PackingItem[], checked: boolean) => {
     try {
-      const r = await packingApi.listBags(tripId)
-      setBags(r.bags || [])
-      setUnassignedWeightGrams(r.unassigned_weight_grams ?? null)
-    } catch {
-      // Offline or a failed read: the sheet falls back to the local sum.
-    }
-  }, [tripId, bagTrackingEnabled])
-
-  useEffect(() => { void reloadBags() }, [reloadBags])
-
-  // Bag weights are server-summed across every member (#2191), so an item this
-  // viewer cannot see still moves them; the server pings the room content-free.
-  useBagTotalsPing(bagTrackingEnabled, reloadBags)
-
-  // Bags have no offline cache, so their totals go stale the moment the device
-  // does; offline the sheet sums what it can see instead (#2191).
-  const { offline } = useNetworkMode()
-
-  useEffect(() => {
-    packingApi.listTemplates(tripId).then(r => setTemplates(r.templates || [])).catch(() => {})
-  }, [tripId])
-
-  useEffect(() => {
-    packingApi.getCategoryAssignees(tripId).then(r => setCategoryAssignees(r.assignees || {})).catch(() => {})
-  }, [tripId])
-
-  const defaultCategory = t('packing.defaultCategory')
-  // Only one resolved member proves this is a solo trip. During the initial
-  // empty-roster window, keep the existing shared UI until membership hydrates.
-  const activeView: PackingView = hasCompanions ? view : 'personal'
-  const viewItems = useMemo(
-    () => hasCompanions ? packingViewItems(items, activeView) : items,
-    [items, activeView, hasCompanions],
-  )
-  const categoryOrder = useMemo(() => packingCategoryOrder(viewItems, defaultCategory), [viewItems, defaultCategory])
-  const groups = useMemo(() => groupPackingItems(viewItems, statusFilter, defaultCategory), [viewItems, statusFilter, defaultCategory])
-  const progress = packingProgress(viewItems)
-  const checkedCount = viewItems.filter(i => i.checked).length
-
-  const toggleCategory = (cat: string) => setCollapsed(c => ({ ...c, [cat]: !c[cat] }))
-
-  const addItemToCategory = async (category: string, name: string) => {
-    try {
-      const placeholder = items.find(i => i.category === category && isPackingPlaceholder(i))
-      if (placeholder) {
-        await tripActions.updatePackingItem(tripId, placeholder.id, { name })
-      } else {
-        await tripActions.addPackingItem(
-          tripId,
-          { name, category, visibility: activeView === 'personal' ? 'personal' : 'common' } as Parameters<typeof tripActions.addPackingItem>[1],
-        )
+      for (const item of catItems.filter((item) => !isPackingPlaceholder(item) && !!item.checked !== checked)) {
+        await tripActions.togglePackingItem(tripId, item.id, checked);
       }
     } catch {
-      toast.error(t('packing.toast.addError'))
+      toast.error(t('packing.toast.saveError'));
     }
-  }
+  };
 
-  const deleteItem = async (item: PackingItem) => {
+  const trueEmpty = items.length === 0;
+  const viewEmpty = viewItems.length === 0;
+  const menuGroup = allGroups.find((group) => group.category === menuCategory);
+  const run = (action: () => void) => () => {
+    closeActions();
+    action();
+  };
+  const closeAddCategory = () => {
+    if (creatingCategory) return;
+    setAddingCategory(false);
+    setNewCategoryName('');
+  };
+  const submitCategory = async () => {
+    if (!canEdit || !newCategoryName.trim() || creatingCategory) return;
+    setCreatingCategory(true);
     try {
-      if (isLastCustomItemInCategory(item, items)) {
-        if (item.checked) await tripActions.togglePackingItem(tripId, item.id, false)
-        await tripActions.updatePackingItem(tripId, item.id, {
-          name: PACKING_PLACEHOLDER_NAME, weight_grams: null, bag_id: null, quantity: 1,
-        })
-      } else {
-        await tripActions.deletePackingItem(tripId, item.id)
-      }
-    } catch {
-      toast.error(t('packing.toast.deleteError'))
+      await addNewCategory();
+    } finally {
+      setCreatingCategory(false);
     }
-  }
-
-  const renameCategory = async (oldName: string, newName: string) => {
-    const toUpdate = items.filter(i => (i.category || defaultCategory) === oldName)
-    try {
-      for (const item of toUpdate) await tripActions.updatePackingItem(tripId, item.id, { category: newName })
-    } catch {
-      toast.error(t('packing.toast.renameError'))
-    }
-  }
-
-  const deleteCategoryItems = async (catItems: PackingItem[]) => {
-    let failed = false
-    for (const item of catItems) {
-      try { await tripActions.deletePackingItem(tripId, item.id) } catch { failed = true }
-    }
-    if (failed) toast.error(t('packing.toast.deleteError'))
-  }
-
-  const checkAllInCategory = async (catItems: PackingItem[]) => {
-    try {
-      for (const item of catItems) if (!item.checked) await tripActions.togglePackingItem(tripId, item.id, true)
-    } catch {
-      toast.error(t('packing.toast.saveError'))
-    }
-  }
-  const uncheckAllInCategory = async (catItems: PackingItem[]) => {
-    try {
-      for (const item of catItems) if (item.checked) await tripActions.togglePackingItem(tripId, item.id, false)
-    } catch {
-      toast.error(t('packing.toast.saveError'))
-    }
-  }
-
-  const addNewCategory = async () => {
-    const trimmed = newCategoryName.trim()
-    if (!trimmed) return
-    let catName = trimmed
-    while (categoryOrder.includes(catName)) catName += '​'
-    try {
-      await tripActions.addPackingItem(
-        tripId,
-        { name: PACKING_PLACEHOLDER_NAME, category: catName, visibility: activeView === 'personal' ? 'personal' : 'common' } as Parameters<typeof tripActions.addPackingItem>[1],
-      )
-      setNewCategoryName('')
-      setAddingCategory(false)
-    } catch {
-      toast.error(t('packing.toast.addError'))
-    }
-  }
-
-  const clearChecked = async () => {
-    let failed = false
-    for (const item of items.filter(i => i.checked)) {
-      try { await tripActions.deletePackingItem(tripId, item.id) } catch { failed = true }
-    }
-    if (failed) toast.error(t('packing.toast.deleteError'))
-  }
-
-  const createBag = async (name: string): Promise<PackingBag | undefined> => {
-    try {
-      const data = await packingApi.createBag(tripId, { name, color: BAG_COLORS[bags.length % BAG_COLORS.length] })
-      setBags(prev => [...prev, data.bag])
-      return data.bag
-    } catch {
-      toast.error(t('packing.toast.saveError'))
-      return undefined
-    }
-  }
-  const updateBag = async (bagId: number, data: PackingUpdateBagRequest) => {
-    try {
-      const result = await packingApi.updateBag(tripId, bagId, data)
-      setBags(prev => prev.map(b => (b.id === bagId ? { ...b, ...result.bag } : b)))
-    } catch {
-      toast.error(t('common.error'))
-    }
-  }
-  const deleteBag = async (bagId: number) => {
-    try {
-      await packingApi.deleteBag(tripId, bagId)
-      setBags(prev => prev.filter(b => b.id !== bagId))
-    } catch {
-      toast.error(t('packing.toast.deleteError'))
-    }
-  }
-  const setBagMembers = async (bagId: number, userIds: number[]) => {
-    try {
-      const result = await packingApi.setBagMembers(tripId, bagId, userIds)
-      setBags(prev => prev.map(b => (b.id === bagId ? { ...b, members: result.members } : b)))
-    } catch {
-      toast.error(t('common.error'))
-    }
-  }
-
-  const setCategoryAssigneesFor = async (category: string, userIds: number[]) => {
-    try {
-      const data = await packingApi.setCategoryAssignees(tripId, category, userIds)
-      setCategoryAssignees(prev => ({ ...prev, [category]: data.assignees || [] }))
-    } catch {
-      toast.error(t('packing.toast.saveError'))
-    }
-  }
-
-  const applyTemplate = async (templateId: number) => {
-    try {
-      // Land the items in the list the user is looking at — without the
-      // visibility the API defaults to 'common' and they vanish from My list.
-      const data = await packingApi.applyTemplate(tripId, templateId, activeView)
-      useTripStore.setState(s => ({ packingItems: [...s.packingItems, ...(data.items || [])] }))
-      toast.success(t('packing.templateApplied', { count: data.count }))
-      setActionsOpen(false)
-      setActionView('menu')
-    } catch {
-      toast.error(t('packing.templateError'))
-    }
-  }
-
-  const saveAsTemplate = async () => {
-    if (!saveTemplateName.trim()) return
-    try {
-      await packingApi.saveAsTemplate(tripId, saveTemplateName.trim())
-      toast.success(t('packing.templateSaved'))
-      setSaveTemplateName('')
-      setActionsOpen(false)
-      setActionView('menu')
-      packingApi.listTemplates(tripId).then(r => setTemplates(r.templates || [])).catch(() => {})
-    } catch {
-      toast.error(t('common.error'))
-    }
-  }
-
-  const filterPillCls = (active: boolean) =>
-    `flex-1 whitespace-nowrap rounded-full px-2 py-[6px] text-center text-[0.71875rem] font-semibold ${
-      active ? 'bg-m-act text-m-actfg' : 'bg-[color:var(--m-ic)] text-m-ink'
-    }`
-
-  const trueEmpty = items.length === 0
-  const viewEmpty = viewItems.length === 0
+  };
 
   return (
-    <TabScroller>
-      {/* ── Progress card (spec §4.1) ── */}
-      <div className="rounded-2xl border border-[color:var(--m-rowbr)] bg-m-sheetop px-[14px] py-[13px]">
-        <div className="flex items-baseline gap-[7px]">
-          <span className="font-geist text-[1rem] font-extrabold tabular-nums text-m-ink">{progress.checked}/{progress.total}</span>
-          <span className="font-geist text-[0.625rem] font-bold text-m-faint">{progress.pct}%</span>
-          <div className="ml-auto flex items-center gap-[6px]">
-            {bagTrackingEnabled && (
-              <button
-                type="button"
-                onClick={() => setShowBagsSheet(true)}
-                className="flex items-center gap-[5px] rounded-full border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-[11px] py-[6px] text-[0.71875rem] font-semibold text-m-ink"
-              >
-                <Briefcase size={11} strokeWidth={2} />
-                {t('packing.bags')}
-              </button>
-            )}
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => setEditMode(v => !v)}
-                aria-pressed={editMode}
-                className={`flex items-center gap-[5px] rounded-full px-[11px] py-[6px] text-[0.71875rem] font-semibold ${
-                  editMode ? 'bg-m-act text-m-actfg' : 'bg-[color:var(--m-ic)] text-m-muted'
-                }`}
-              >
-                <Pencil size={12} strokeWidth={2} />
-                {editMode ? t('packing.editDone') : t('common.edit')}
-              </button>
-            )}
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => setActionsOpen(v => !v)}
-                aria-label={t('packing.actions')}
-                aria-expanded={actionsOpen}
-                className="flex h-[26px] w-[26px] flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted"
-              >
-                <MoreHorizontal size={13} strokeWidth={2} />
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="mt-[9px] h-[5px] overflow-hidden rounded-full bg-[color:var(--m-ic)]">
-          <div className="h-full rounded-full bg-m-act" style={{ width: `${progress.pct}%` }} />
-        </div>
-      </div>
-
-      {/* ── Action menu (spec §4.2) ── */}
-      {actionsOpen && canEdit && (
-        <div className="mt-[6px] overflow-hidden rounded-2xl border border-[color:var(--m-rowbr)] bg-[color:var(--m-glass)] backdrop-blur-[24px]">
-          {actionView === 'menu' && (
-            <>
-              {checkedCount > 0 && (
-                <ActionRow
-                  icon={Trash2}
-                  label={t('packing.clearChecked', { count: checkedCount })}
-                  danger
-                  onClick={() => { setActionsOpen(false); setConfirmClear(true) }}
-                />
-              )}
-              {templates.length > 0 && (
-                <ActionRow icon={LayoutTemplate} label={t('packing.applyTemplate')} onClick={() => setActionView('apply')} />
-              )}
-              {isAdmin && items.length > 0 && (
-                <ActionRow icon={SaveIcon} label={t('packing.saveAsTemplate')} onClick={() => setActionView('save')} />
-              )}
-              <ActionRow icon={Download} label={t('packing.import')} onClick={() => { setActionsOpen(false); setShowImportSheet(true) }} />
-            </>
-          )}
-          {actionView === 'apply' && (
-            <div className="p-[6px]">
-              {templates.map(tmpl => (
+    <TabScroller wide="full">
+      {(!trueEmpty || canEdit || bagTrackingEnabled) && (
+        <div className="rounded-2xl border border-m-rowbr bg-m-sheetop p-2.5">
+          <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 gap-0.5 rounded-full bg-m-ic p-1 wide:max-w-[360px]">
+              {(['common', 'personal'] as const).map((id) => (
                 <button
-                  key={tmpl.id}
+                  key={id}
                   type="button"
-                  onClick={() => applyTemplate(tmpl.id)}
-                  className="flex w-full items-center gap-[9px] rounded-[10px] px-[10px] py-[9px] text-left"
+                  aria-pressed={view === id}
+                  disabled={creatingCategory}
+                  onClick={() => {
+                    if (view === id) return;
+                    setView(id);
+                    closeAddCategory();
+                  }}
+                  className={`min-h-9 min-w-0 flex-1 rounded-full px-2 py-1 text-center text-caption font-semibold ${view === id ? 'bg-m-act text-m-actfg' : 'text-m-ink'}`}
                 >
-                  <Package size={14} strokeWidth={2} className="flex-none text-m-muted" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[0.78125rem] font-semibold text-m-ink">{tmpl.name}</span>
-                    <span className="block font-geist text-[0.625rem] text-m-faint">{tmpl.item_count} {t('admin.packingTemplates.items')}</span>
-                  </span>
+                  {id === 'common' ? t('packing.viewCommon') : t('packing.viewPersonal')}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => setActionsOpen(true)}
+              aria-label={t('packing.actions')}
+              aria-haspopup="dialog"
+              className="grid size-11 flex-none place-items-center rounded-full bg-m-ic text-m-ink"
+            >
+              <MoreHorizontal size={17} aria-hidden />
+            </button>
+          </div>
+          {progress.total > 0 && (
+            <div className="mx-1.5 mt-3 border-t border-m-rowbr pb-1 pt-3">
+              <MChecklistProgress
+                label={
+                  progress.pct === 100
+                    ? t('packing.allPacked')
+                    : t('packing.packedCount', { packed: progress.checked, total: progress.total })
+                }
+                done={progress.checked}
+                total={progress.total}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      <MSheet open={canEdit && addingCategory} onClose={closeAddCategory} form ariaLabel={t('packing.addCategory')}>
+        <FormSheetHeader
+          icon={ListPlus}
+          title={t('packing.addCategory')}
+          onClose={closeAddCategory}
+          closeLabel={t('common.close')}
+        />
+        <FormSheetBody>
+          <FormSheetSection>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitCategory();
+              }}
+            >
+              <label className="block space-y-1.5">
+                <span className={FORM_LABEL_CLS}>{t('collections.listName')}</span>
+                <input
+                  type="text"
+                  className={FIELD_CLS}
+                  value={newCategoryName}
+                  onChange={(event) => setNewCategoryName(event.target.value)}
+                  enterKeyHint="done"
+                  placeholder={t('packing.newCategoryPlaceholder')}
+                  required
+                  disabled={creatingCategory}
+                />
+              </label>
+            </form>
+          </FormSheetSection>
+        </FormSheetBody>
+        <FormSheetFooter
+          onCancel={closeAddCategory}
+          cancelLabel={t('common.cancel')}
+          cancelDisabled={creatingCategory}
+          onSubmit={() => void submitCategory()}
+          submitLabel={t('common.create')}
+          submitDisabled={creatingCategory || !newCategoryName.trim()}
+        />
+      </MSheet>
+
+      {/* ── Categories + items ── */}
+      {viewEmpty ? (
+        <div className="flex min-h-[44dvh] flex-col items-center justify-center px-4 py-8 text-center">
+          <MDancingTrek scene="packing" className="mb-2" />
+          <p className="text-body font-medium text-m-muted">
+            {t(view === 'personal' ? 'packing.personalEmptyHint' : 'packing.emptyTitle')}
+          </p>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setAddingCategory(true)}
+              aria-haspopup="dialog"
+              className="mt-4 flex min-h-11 items-center gap-2 rounded-full bg-m-act px-4 text-body font-semibold text-m-actfg"
+            >
+              <Plus size={17} aria-hidden />
+              {t('packing.addCategory')}
+            </button>
+          )}
+        </div>
+      ) : groups.length === 0 ? (
+        <div className="space-y-3 px-5 py-8 text-center text-body text-m-muted">
+          <p>{t('packing.emptyFiltered')}</p>
+          <button
+            type="button"
+            className="min-h-11 rounded-full border border-m-rowbr bg-m-sheetop px-4 text-body font-semibold text-m-ink"
+            onClick={() => setHideDone(false)}
+          >
+            {t('packing.filterAll')}
+          </button>
+        </div>
+      ) : (
+        // Categories stand in columns on a wide window, as many as the page
+        // holds, each card whole in its column like a masonry board.
+        <div className="wide:mt-[10px] wide:columns-[300px] wide:gap-3">
+          {groups.map((group) => (
+            <PackingCategoryCard
+              key={group.category}
+              group={group}
+              visibleItems={group.visibleItems}
+              categoryOrder={categoryOrder}
+              open={!collapsed[group.category]}
+              onToggle={() => toggleCategory(group.category)}
+              canEdit={canEdit}
+              planner={planner}
+              currentUserId={currentUserId}
+              assignees={categoryAssignees[group.category] || []}
+              onOpenMenu={() => setMenuCategory(group.category)}
+              onRename={(newName) => renameCategory(group.category, newName)}
+              renameSignal={renamingCategory === group.category}
+              onRenamed={() => setRenamingCategory(null)}
+              onAddItem={(name) => addItemToCategory(group.category, name)}
+              onEditItem={(id) => setEditingItemId(id)}
+              onDeleteItem={deleteItem}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* ── The list's own actions, as a sheet ── */}
+      <MSheet open={menuGroup != null} onClose={() => setMenuCategory(null)} ariaLabel={t('packing.categoryOptions')}>
+        {menuGroup && (
+          <CategoryMenu
+            planner={planner}
+            group={menuGroup}
+            canEdit={canEdit}
+            assignees={categoryAssignees[menuGroup.category] || []}
+            tripMembers={tripMembers}
+            onClose={() => setMenuCategory(null)}
+            onRename={() => {
+              setMenuCategory(null);
+              setRenamingCategory(menuGroup.category);
+            }}
+            onSetAssignees={(userIds) => setCategoryAssigneesFor(menuGroup.category, userIds)}
+            onCheckAll={() => {
+              setMenuCategory(null);
+              void setAllInCategory(menuGroup.items, true);
+            }}
+            onUncheckAll={() => {
+              setMenuCategory(null);
+              void setAllInCategory(menuGroup.items, false);
+            }}
+            onShare={() => {
+              setMenuCategory(null);
+              categorySharing.openFor(menuGroup.category);
+            }}
+            onDelete={() => {
+              setMenuCategory(null);
+              setDeleteCategoryTarget({ name: menuGroup.category, items: menuGroup.items });
+            }}
+          />
+        )}
+      </MSheet>
+
+      {/* ── Everything else the list does, as one sheet ── */}
+      <MSheet open={actionsOpen} onClose={closeActions} ariaLabel={t('packing.actions')}>
+        <FormSheetHeader
+          title={t(actionView === 'export' ? 'packing.export' : 'packing.title')}
+          leading={
+            actionView !== 'menu' && (
+              <MIconBtn ariaLabel={t('common.back')} variant="neutral" size={40} onClick={() => setActionView('menu')}>
+                <ChevronLeft size={17} className="rtl:rotate-180" aria-hidden />
+              </MIconBtn>
+            )
+          }
+          onClose={closeActions}
+          closeLabel={t('common.close')}
+        />
+        <FormSheetBody>
+          {actionView === 'menu' && (
+            <>
+              <ActionGroup>
+                {canEdit && (
+                  <ActionRow
+                    icon={ListPlus}
+                    label={t('packing.addCategory')}
+                    onClick={run(() => setAddingCategory(true))}
+                  />
+                )}
+                {canEdit && templates.length > 0 && (
+                  <ActionRow
+                    icon={LayoutTemplate}
+                    label={t('packing.applyTemplate')}
+                    onClick={() => setActionView('apply')}
+                  />
+                )}
+                {canEdit && isAdmin && items.length > 0 && (
+                  <ActionRow
+                    icon={SaveIcon}
+                    label={t('packing.saveAsTemplate')}
+                    onClick={() => setActionView('save')}
+                  />
+                )}
+                {canEdit && (
+                  <ActionRow
+                    icon={Download}
+                    label={t('packing.import')}
+                    onClick={run(() => setShowImportSheet(true))}
+                  />
+                )}
+              </ActionGroup>
+              <ActionGroup>
+                {(checkedCount > 0 || hideDone) && (
+                  <ActionRow
+                    icon={hideDone ? Eye : EyeOff}
+                    label={t(hideDone ? 'packing.showDone' : 'packing.hideDone')}
+                    onClick={run(() => setHideDone((value) => !value))}
+                  />
+                )}
+              </ActionGroup>
+              <ActionGroup>
+                {bagTrackingEnabled && (
+                  <ActionRow icon={Briefcase} label={t('packing.bags')} onClick={run(() => setShowBagsSheet(true))} />
+                )}
+                {packingExport.hasItems && (
+                  <ActionRow icon={Download} label={t('packing.export')} onClick={() => setActionView('export')} />
+                )}
+                {canEdit && checkedCount > 0 && (
+                  <ActionRow
+                    icon={Trash2}
+                    label={t('packing.clearChecked', { count: checkedCount })}
+                    danger
+                    onClick={run(() => setConfirmClear(true))}
+                  />
+                )}
+              </ActionGroup>
+            </>
+          )}
+          {actionView === 'export' && (
+            <ActionGroup>
+              <ActionRow
+                icon={Printer}
+                label={t('packing.exportPrint')}
+                onClick={run(() => void packingExport.openPrint())}
+              />
+              <ActionRow
+                icon={FileText}
+                label={t('packing.exportMarkdown')}
+                onClick={run(() => packingExport.exportMarkdown())}
+              />
+              <ActionRow
+                icon={FileSpreadsheet}
+                label={t('packing.exportCsv')}
+                onClick={run(() => void packingExport.exportCsv())}
+              />
+            </ActionGroup>
+          )}
+          {actionView === 'apply' && (
+            <ActionGroup>
+              {templates.map((tmpl) => (
+                <ActionRow
+                  key={tmpl.id}
+                  icon={Package}
+                  label={tmpl.name}
+                  trailing={<span className="text-caption text-m-faint">{tmpl.item_count}</span>}
+                  onClick={() => applyTemplate(tmpl.id)}
+                />
+              ))}
+            </ActionGroup>
           )}
           {actionView === 'save' && (
-            <div className="flex items-center gap-2 p-[10px]">
+            <div className="flex items-center gap-2">
               <input
                 type="text"
-                autoFocus
+                ref={focusRevealedEditor}
                 value={saveTemplateName}
-                onChange={e => setSaveTemplateName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') saveAsTemplate() }}
+                onChange={(e) => setSaveTemplateName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void saveAsTemplate();
+                }}
                 placeholder={t('packing.templateName')}
                 className={`${FIELD_CLS} flex-1`}
               />
               <button
                 type="button"
-                onClick={saveAsTemplate}
+                onClick={() => void saveAsTemplate()}
                 disabled={!saveTemplateName.trim()}
                 aria-label={t('common.save')}
-                className="flex h-10 w-10 flex-none items-center justify-center rounded-[12px] bg-m-act text-m-actfg disabled:opacity-40"
+                className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-m-act text-m-actfg disabled:opacity-40"
               >
                 <Check size={15} strokeWidth={2.4} />
               </button>
             </div>
           )}
-        </div>
-      )}
-
-      {/* ── Add list — sits directly under the progress card (instead of at the
-           very bottom) so it's reachable without scrolling past every category.
-           Same dashed-pill style as before, just relocated. ── */}
-      {canEdit && (editMode || trueEmpty) && (
-        addingCategory ? (
-          <div className="mt-[10px] flex gap-2">
-            <input
-              type="text"
-              autoFocus
-              value={newCategoryName}
-              onChange={e => setNewCategoryName(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') addNewCategory()
-                if (e.key === 'Escape') { setAddingCategory(false); setNewCategoryName('') }
-              }}
-              placeholder={t('packing.newCategoryPlaceholder')}
-              className={`${FIELD_CLS} flex-1`}
-            />
-            <button
-              type="button"
-              onClick={addNewCategory}
-              disabled={!newCategoryName.trim()}
-              aria-label={t('common.add')}
-              className="flex h-10 w-10 flex-none items-center justify-center rounded-[12px] bg-m-act text-m-actfg disabled:opacity-40"
-            >
-              <Check size={15} strokeWidth={2.4} />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setAddingCategory(true)}
-            className="mt-[10px] flex w-full items-center justify-center gap-[5px] rounded-full border-[1.5px] border-dashed border-[color:var(--m-trackoff)] py-[10px] font-geist text-[0.6875rem] font-semibold text-m-muted"
-          >
-            <Plus size={12} strokeWidth={2.2} />
-            {t('packing.addCategory')}
-          </button>
-        )
-      )}
-
-      {/* ── Filters (spec §4.3) ── */}
-      {!trueEmpty && (
-        <div className="mt-[10px] flex items-center gap-[6px]">
-          {hasCompanions && <button type="button" onClick={() => setView('common')} className={filterPillCls(view === 'common')}>{t('packing.viewCommon')}</button>}
-          {hasCompanions && <button type="button" onClick={() => setView('personal')} className={filterPillCls(view === 'personal')}>{t('packing.viewPersonal')}</button>}
-          {hasCompanions && <span className="h-4 w-px flex-none bg-[color:var(--m-rowbr)]" />}
-          <button type="button" onClick={() => setStatusFilter('all')} className={filterPillCls(statusFilter === 'all')}>{t('packing.filterAll')}</button>
-          <button type="button" onClick={() => setStatusFilter('open')} className={filterPillCls(statusFilter === 'open')}>{t('packing.filterOpen')}</button>
-          <button type="button" onClick={() => setStatusFilter('done')} className={filterPillCls(statusFilter === 'done')}>{t('packing.filterDone')}</button>
-        </div>
-      )}
-
-      {/* ── Categories + items (spec §4.4) ── */}
-      {trueEmpty ? (
-        <div className="flex min-h-[60vh] flex-col items-center justify-center px-8 py-10 text-center">
-          <MDancingTrek scene="packing" className="mb-2" />
-          <p className="font-geist text-[0.8125rem] font-medium text-m-muted">{t('packing.emptyTitle')}</p>
-        </div>
-      ) : viewEmpty ? (
-        <div className="px-[30px] py-[26px] text-center font-geist text-[0.6875rem] leading-relaxed text-m-faint">
-          {t('packing.personalEmptyHint')}
-        </div>
-      ) : groups.length === 0 ? (
-        <div className="px-[30px] py-[26px] text-center font-geist text-[0.6875rem] leading-relaxed text-m-faint">
-          {t('packing.emptyFiltered')}
-        </div>
-      ) : (
-        groups.map(group => (
-          <PackingCategoryCard
-            key={group.category}
-            group={group}
-            categoryOrder={categoryOrder}
-            open={!collapsed[group.category]}
-            onToggle={() => toggleCategory(group.category)}
-            editMode={editMode}
-            canEdit={canEdit}
-            planner={planner}
-            currentUserId={currentUserId}
-            assignees={categoryAssignees[group.category] || []}
-            tripMembers={tripMembers}
-            hasCompanions={hasCompanions}
-            onSetAssignees={userIds => setCategoryAssigneesFor(group.category, userIds)}
-            onRename={newName => renameCategory(group.category, newName)}
-            onCheckAll={() => checkAllInCategory(group.items)}
-            onUncheckAll={() => uncheckAllInCategory(group.items)}
-            onDeleteCategory={() => setDeleteCategoryTarget({ name: group.category, items: items.filter(i => (i.category || defaultCategory) === group.category) })}
-            onAddItem={name => addItemToCategory(group.category, name)}
-            onEditItem={id => setEditingItemId(id)}
-            onDeleteItem={deleteItem}
-            bagTrackingEnabled={bagTrackingEnabled}
-            bags={bags}
-            onCreateBag={createBag}
-          />
-        ))
-      )}
+        </FormSheetBody>
+      </MSheet>
 
       <MBagsSheet
         planner={planner}
@@ -499,7 +540,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
         bags={bags}
         items={items}
         unassignedWeightGrams={unassignedWeightGrams}
-        serverWeightsFresh={!offline}
+        serverWeightsFresh={serverWeightsFresh}
         tripMembers={tripMembers}
         canEdit={canEdit}
         currentUserId={currentUserId}
@@ -516,10 +557,25 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
         bagTrackingEnabled={bagTrackingEnabled}
         tripMembers={tripMembers}
         currentUserId={currentUserId}
+        categories={categoryOrder}
+        bags={bags}
+        onCreateBag={createBag}
+        onDelete={(item) => void deleteItem(item)}
         onClose={() => setEditingItemId(null)}
       />
 
       <MPackingImportSheet planner={planner} open={showImportSheet} onClose={() => setShowImportSheet(false)} />
+      <MPackingCategorySharingSheet
+        sharing={categorySharing}
+        tripMembers={tripMembers}
+        currentUserId={currentUserId}
+        t={t}
+      />
+      <PackingPrintPreview
+        html={packingExport.printHtml}
+        title={packingExport.printTitle}
+        onClose={packingExport.closePrint}
+      />
 
       <MConfirmSheet
         open={confirmClear}
@@ -529,239 +585,333 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
-        onConfirm={() => { setConfirmClear(false); clearChecked() }}
+        onConfirm={() => {
+          setConfirmClear(false);
+          void clearChecked();
+        }}
       />
 
       <MConfirmSheet
         open={deleteCategoryTarget != null}
         onClose={() => setDeleteCategoryTarget(null)}
         title={t('packing.menuDeleteCat')}
-        message={deleteCategoryTarget
-          ? t('packing.confirm.deleteCat', { name: deleteCategoryTarget.name, count: deleteCategoryTarget.items.length })
-          : ''}
+        message={
+          deleteCategoryTarget
+            ? t('packing.confirm.deleteCat', {
+                name: deleteCategoryTarget.name,
+                count: deleteCategoryTarget.items.length,
+              })
+            : ''
+        }
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
         onConfirm={() => {
-          const target = deleteCategoryTarget
-          setDeleteCategoryTarget(null)
-          if (target) deleteCategoryItems(target.items)
+          const target = deleteCategoryTarget;
+          setDeleteCategoryTarget(null);
+          if (target) void deleteCategoryItems(target.items);
         }}
       />
     </TabScroller>
-  )
+  );
 }
 
-function ActionRow({ icon: Icon, label, onClick, danger = false }: {
-  icon: LucideIcon
-  label: string
-  onClick: () => void
-  danger?: boolean
-}) {
+function ActionGroup({ children }: Readonly<{ children: ReactNode }>) {
+  return <div className="mb-3 flex flex-col overflow-hidden rounded-[16px] bg-m-ic empty:hidden">{children}</div>;
+}
+
+function ActionRow({
+  icon: Icon,
+  label,
+  onClick,
+  danger = false,
+  trailing,
+}: Readonly<{
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  trailing?: ReactNode;
+}>) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex w-full items-center gap-[9px] border-b border-[color:var(--m-rowbr)] px-[13px] py-[11px] text-left text-[0.78125rem] font-semibold last:border-b-0 ${
+      className={`flex w-full items-center gap-[11px] border-b border-m-rowbr px-[14px] py-[12px] text-start text-body font-medium last:border-b-0 ${
         danger ? 'text-[color:var(--m-st-danger)]' : 'text-m-ink'
       }`}
     >
-      <Icon size={14} strokeWidth={2} />
-      {label}
+      <Icon size={16} strokeWidth={2} className="flex-none" />
+      <span className="min-w-0 flex-1 break-words">{label}</span>
+      {trailing}
     </button>
-  )
+  );
+}
+
+// ── A list's own menu ───────────────────────────────────────────────────
+
+function CategoryMenu({
+  planner,
+  group,
+  canEdit,
+  assignees,
+  tripMembers,
+  onClose,
+  onRename,
+  onSetAssignees,
+  onCheckAll,
+  onUncheckAll,
+  onShare,
+  onDelete,
+}: Readonly<{
+  planner: TripPlanner;
+  group: PackingCategoryGroup;
+  canEdit: boolean;
+  assignees: CategoryAssignee[];
+  tripMembers: TripMember[];
+  onClose: () => void;
+  onRename: () => void;
+  onSetAssignees: (userIds: number[]) => void;
+  onCheckAll: () => void;
+  onUncheckAll: () => void;
+  onShare: () => void;
+  onDelete: () => void;
+}>) {
+  const { t } = planner;
+  const toggleAssignee = (userId: number) => {
+    const assigned = assignees.some((a) => a.user_id === userId);
+    onSetAssignees(
+      assigned
+        ? assignees.filter((a) => a.user_id !== userId).map((a) => a.user_id)
+        : [...assignees.map((a) => a.user_id), userId]
+    );
+  };
+  return (
+    <>
+      <FormSheetHeader title={group.category} onClose={onClose} closeLabel={t('common.close')} />
+      <FormSheetBody>
+        <ActionGroup>
+          {canEdit && <ActionRow icon={Pencil} label={t('packing.menuRename')} onClick={onRename} />}
+          {canEdit && group.items.some((item) => !isPackingPlaceholder(item)) && (
+            <>
+              <ActionRow icon={CheckCheck} label={t('packing.menuCheckAll')} onClick={onCheckAll} />
+              <ActionRow icon={RotateCcw} label={t('packing.menuUncheckAll')} onClick={onUncheckAll} />
+            </>
+          )}
+          {canEdit && <ActionRow icon={Share2} label={t('packing.menuShareCat')} onClick={onShare} />}
+        </ActionGroup>
+        {canEdit && (
+          <>
+            <div className="mb-[6px] ps-1 text-caption font-semibold text-m-muted">{t('packing.assignMembers')}</div>
+            <ActionGroup>
+              {tripMembers.length === 0 ? (
+                <div className="px-[14px] py-[12px] text-caption text-m-faint">{t('packing.noMembers')}</div>
+              ) : (
+                tripMembers.map((m) => (
+                  <ActionRow
+                    key={m.id}
+                    icon={UserRound}
+                    label={m.username}
+                    trailing={
+                      assignees.some((a) => a.user_id === m.id) ? <Check size={15} strokeWidth={2.4} /> : undefined
+                    }
+                    onClick={() => toggleAssignee(m.id)}
+                  />
+                ))
+              )}
+            </ActionGroup>
+            <ActionGroup>
+              <ActionRow icon={Trash2} label={t('packing.menuDeleteCat')} danger onClick={onDelete} />
+            </ActionGroup>
+          </>
+        )}
+      </FormSheetBody>
+    </>
+  );
 }
 
 // ── Category card ───────────────────────────────────────────────────────
 
 function PackingCategoryCard({
-  group, categoryOrder, open, onToggle, editMode, canEdit, planner, currentUserId, assignees, tripMembers,
-  hasCompanions, onSetAssignees, onRename, onCheckAll, onUncheckAll, onDeleteCategory, onAddItem, onEditItem, onDeleteItem,
-  bagTrackingEnabled, bags, onCreateBag,
-}: {
-  group: PackingCategoryGroup
-  categoryOrder: string[]
-  open: boolean
-  onToggle: () => void
-  editMode: boolean
-  canEdit: boolean
-  planner: TripPlanner
-  currentUserId: number | null
-  assignees: CategoryAssignee[]
-  tripMembers: TripMember[]
-  hasCompanions: boolean
-  onSetAssignees: (userIds: number[]) => void
-  onRename: (newName: string) => void
-  onCheckAll: () => void
-  onUncheckAll: () => void
-  onDeleteCategory: () => void
-  onAddItem: (name: string) => void
-  onEditItem: (itemId: number) => void
-  onDeleteItem: (item: PackingItem) => Promise<void>
-  bagTrackingEnabled: boolean
-  bags: PackingBag[]
-  onCreateBag: (name: string) => Promise<PackingBag | undefined>
-}) {
-  const { t } = planner
-  const [renaming, setRenaming] = useState(false)
-  const [renameDraft, setRenameDraft] = useState(group.category)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [assignOpen, setAssignOpen] = useState(false)
-  const [addingItem, setAddingItem] = useState(false)
-  const [newItemName, setNewItemName] = useState('')
+  group,
+  visibleItems,
+  categoryOrder,
+  open,
+  onToggle,
+  canEdit,
+  planner,
+  currentUserId,
+  assignees,
+  onOpenMenu,
+  onRename,
+  renameSignal,
+  onRenamed,
+  onAddItem,
+  onEditItem,
+  onDeleteItem,
+}: Readonly<{
+  group: PackingCategoryGroup;
+  visibleItems: PackingItem[];
+  categoryOrder: string[];
+  open: boolean;
+  onToggle: () => void;
+  canEdit: boolean;
+  planner: TripPlanner;
+  currentUserId: number | null;
+  assignees: CategoryAssignee[];
+  onOpenMenu: () => void;
+  onRename: (newName: string) => void;
+  /** Rename was picked in the list's menu: the name turns into a field in place. */
+  renameSignal: boolean;
+  onRenamed: () => void;
+  onAddItem: (name: string) => Promise<boolean>;
+  onEditItem: (itemId: number) => void;
+  onDeleteItem: (item: PackingItem) => Promise<void>;
+}>) {
+  const { t } = planner;
+  const [renameDraft, setRenameDraft] = useState<string | null>(null);
+  const [addingItem, setAddingItem] = useState(false);
+  const [newItemName, setNewItemName] = useState('');
+  const [savingItem, setSavingItem] = useState(false);
+  const renaming = renameDraft !== null || renameSignal;
 
-  const dot = katColor(group.category, categoryOrder)
-  const checkedCount = group.items.filter(i => i.checked).length
+  const dot = katColor(group.category, categoryOrder);
+  const progress = packingProgress(group.items.filter((i) => !isPackingPlaceholder(i)));
 
   const commitRename = () => {
-    const trimmed = renameDraft.trim()
-    if (trimmed && trimmed !== group.category) onRename(trimmed)
-    else setRenameDraft(group.category)
-    setRenaming(false)
-  }
-
-  const submitAddItem = () => {
-    const trimmed = newItemName.trim()
-    if (!trimmed) return
-    onAddItem(trimmed)
-    setNewItemName('')
-  }
+    const trimmed = (renameDraft ?? group.category).trim();
+    if (trimmed && trimmed !== group.category) onRename(trimmed);
+    setRenameDraft(null);
+    onRenamed();
+  };
+  const submitAddItem = async () => {
+    const trimmed = newItemName.trim();
+    if (!trimmed || savingItem) return;
+    setSavingItem(true);
+    if (await onAddItem(trimmed)) setNewItemName('');
+    setSavingItem(false);
+  };
 
   return (
-    <div className="mt-[10px] overflow-hidden rounded-2xl border border-[color:var(--m-rowbr)] bg-m-sheetop">
-      {/* A <div role="button"> rather than a real <button type="button"> — the rename input and
-          the assign/menu triggers below are interactive elements a <button type="button"> may
-          not contain (invalid HTML); this stays keyboard-operable via onKeyDown. */}
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={onToggle}
-        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle() } }}
-        aria-expanded={open}
-        className="flex w-full items-center gap-[8px] bg-[color:var(--m-ic)] px-[13px] py-[9px] text-left"
-      >
+    <div className="mt-[10px] overflow-hidden rounded-2xl border border-m-rowbr bg-m-sheetop wide:mb-[10px] wide:mt-0 wide:inline-block wide:w-full wide:break-inside-avoid wide:align-top">
+      <div className="flex w-full items-center gap-[8px] bg-m-ic py-[7px] pe-[8px] ps-[13px]">
         <span className="h-[9px] w-[9px] flex-none rounded-full" style={{ background: dot }} />
         {renaming ? (
           <input
             type="text"
-            autoFocus
-            value={renameDraft}
-            onClick={e => e.stopPropagation()}
-            onChange={e => setRenameDraft(e.target.value)}
+            ref={focusRevealedEditor}
+            value={renameDraft ?? group.category}
+            onChange={(e) => setRenameDraft(e.target.value)}
             onBlur={commitRename}
-            onKeyDown={e => {
-              e.stopPropagation()
-              if (e.key === 'Enter') commitRename()
-              if (e.key === 'Escape') { setRenaming(false); setRenameDraft(group.category) }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitRename();
+              if (e.key === 'Escape') {
+                setRenameDraft(null);
+                onRenamed();
+              }
             }}
-            className="min-w-0 flex-1 border-b border-[color:var(--m-rowbr)] bg-transparent text-[0.875rem] font-bold text-m-ink outline-none"
+            aria-label={t('packing.menuRename')}
+            className="trek-field-outline min-w-0 flex-1 border-b border-m-rowbr bg-transparent text-body font-bold text-m-ink outline-none"
           />
         ) : (
-          <span className="min-w-0 flex-1 truncate text-[0.875rem] font-bold text-m-ink">{group.category}</span>
-        )}
-        {editMode && hasCompanions && (
           <button
             type="button"
-            onClick={e => { e.stopPropagation(); setAssignOpen(v => !v) }}
-            aria-label={t('packing.assignMembers')}
-            className="flex-none text-m-faint"
+            onClick={onToggle}
+            aria-expanded={open}
+            className="flex min-w-0 flex-1 items-center gap-[8px] text-start"
           >
-            <UserPlus size={13} strokeWidth={2} />
-          </button>
-        )}
-        <span className="flex-none whitespace-nowrap rounded-full bg-[color:var(--m-ic)] px-2 py-[2px] font-geist text-[0.59375rem] font-bold text-m-muted">
-          {checkedCount}/{group.items.length}
-        </span>
-        {editMode && (
-          <button
-            type="button"
-            onClick={e => { e.stopPropagation(); setMenuOpen(v => !v) }}
-            aria-label={t('packing.categoryOptions')}
-            className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted"
-          >
-            <MoreHorizontal size={12} strokeWidth={2} />
-          </button>
-        )}
-        {open ? <ChevronUp size={13} strokeWidth={2} className="flex-none text-m-faint" /> : <ChevronDown size={13} strokeWidth={2} className="flex-none text-m-faint" />}
-      </div>
-
-      {assignOpen && editMode && hasCompanions && (
-        <div className="border-b border-[color:var(--m-rowbr)] bg-m-sheetop px-[13px] py-[10px]">
-          <div className="mb-[6px] font-geist text-[0.625rem] font-bold uppercase tracking-[.06em] text-m-faint">{t('packing.assignMembers')}</div>
-          {tripMembers.length === 0 ? (
-            <div className="font-geist text-[0.6875rem] text-m-faint">{t('packing.noMembers')}</div>
-          ) : (
-            <div className="flex flex-wrap gap-[6px]">
-              {tripMembers.map(m => {
-                const assigned = assignees.some(a => a.user_id === m.id)
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => onSetAssignees(assigned ? assignees.filter(a => a.user_id !== m.id).map(a => a.user_id) : [...assignees.map(a => a.user_id), m.id])}
-                    className={`flex items-center gap-[5px] rounded-full px-[10px] py-[5px] text-[0.71875rem] font-semibold ${
-                      assigned ? 'bg-m-act text-m-actfg' : 'bg-[color:var(--m-ic)] text-m-muted'
-                    }`}
+            <span dir="auto" className="min-w-0 truncate text-body font-bold text-m-ink">
+              {group.category}
+            </span>
+            {assignees.length > 0 && (
+              <span className="flex flex-none" aria-label={assignees.map((a) => a.username).join(', ')}>
+                {assignees.slice(0, 3).map((a) => (
+                  <span
+                    key={a.user_id}
+                    aria-hidden
+                    className="-ms-1 flex h-[18px] w-[18px] items-center justify-center rounded-full border-2 border-m-sheetop bg-m-act text-[0.5625rem] font-bold uppercase text-m-actfg first:ms-0"
                   >
-                    {m.username}
-                    {assigned && <Check size={11} strokeWidth={2.4} />}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {menuOpen && editMode && (
-        <div className="border-b border-[color:var(--m-rowbr)]">
-          <ActionRow icon={Pencil} label={t('packing.menuRename')} onClick={() => { setMenuOpen(false); setRenaming(true) }} />
-          <ActionRow icon={CheckCheck} label={t('packing.menuCheckAll')} onClick={() => { setMenuOpen(false); onCheckAll() }} />
-          <ActionRow icon={RotateCcw} label={t('packing.menuUncheckAll')} onClick={() => { setMenuOpen(false); onUncheckAll() }} />
-          <ActionRow icon={Trash2} label={t('packing.menuDeleteCat')} danger onClick={() => { setMenuOpen(false); onDeleteCategory() }} />
-        </div>
-      )}
+                    {a.username[0]}
+                  </span>
+                ))}
+              </span>
+            )}
+            <span className="ms-auto flex-none whitespace-nowrap rounded-full bg-m-sheetop px-2 py-[2px] text-caption font-semibold tabular-nums text-m-muted">
+              {progress.checked}/{progress.total}
+            </span>
+            {open ? (
+              <ChevronUp size={14} strokeWidth={2} className="flex-none text-m-muted" />
+            ) : (
+              <ChevronDown size={14} strokeWidth={2} className="flex-none text-m-muted" />
+            )}
+          </button>
+        )}
+        {canEdit && (
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            aria-label={t('packing.categoryOptions')}
+            aria-haspopup="dialog"
+            className="flex h-8 w-8 flex-none items-center justify-center rounded-full text-m-muted"
+          >
+            <MoreHorizontal size={16} strokeWidth={2} />
+          </button>
+        )}
+      </div>
 
       {open && (
         <div className="px-[13px] pb-[8px]">
-          {group.items.map(item => (
+          {visibleItems.map((item) => (
             <PackingItemRow
               key={item.id}
               item={item}
               planner={planner}
               currentUserId={currentUserId}
-              editMode={editMode}
               canEdit={canEdit}
-              bagTrackingEnabled={bagTrackingEnabled}
-              bags={bags}
-              onCreateBag={onCreateBag}
               onEdit={() => onEditItem(item.id)}
               onDelete={() => onDeleteItem(item)}
-              hasCompanions={hasCompanions}
             />
           ))}
 
-          {editMode && canEdit && (
-            addingItem ? (
-              <div className="flex items-center gap-[6px] py-[8px]">
+          {/* Like the desktop: the add row turns into the field in place, no frame. */}
+          {canEdit &&
+            (addingItem ? (
+              <div className="trek-field-focus mt-[6px] flex items-center gap-[10px] rounded-[12px] bg-m-ic py-[5px] pe-[6px] ps-[11px]">
+                <span
+                  aria-hidden
+                  className="h-[22px] w-[22px] flex-none rounded-[7px] border-[1.5px] border-[color:var(--m-checkbr)]"
+                />
                 <input
                   type="text"
-                  autoFocus
+                  ref={focusRevealedEditor}
                   value={newItemName}
-                  onChange={e => setNewItemName(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') submitAddItem()
-                    if (e.key === 'Escape') { setAddingItem(false); setNewItemName('') }
+                  disabled={savingItem}
+                  onChange={(e) => setNewItemName(e.target.value)}
+                  onBlur={() => {
+                    if (!newItemName.trim()) {
+                      setAddingItem(false);
+                      setNewItemName('');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void submitAddItem();
+                    if (e.key === 'Escape' && !savingItem) {
+                      setAddingItem(false);
+                      setNewItemName('');
+                    }
                   }}
                   placeholder={t('packing.addItemPlaceholder')}
-                  className={`${FIELD_CLS} flex-1 py-[7px]`}
+                  aria-label={t('packing.addItemPlaceholder')}
+                  className="min-w-0 flex-1 bg-transparent py-[5px] text-body text-m-ink outline-none placeholder:text-m-faint"
                 />
                 <button
                   type="button"
-                  onClick={submitAddItem}
-                  disabled={!newItemName.trim()}
+                  onClick={() => {
+                    void submitAddItem();
+                  }}
+                  disabled={!newItemName.trim() || savingItem}
                   aria-label={t('common.add')}
-                  className="flex h-8 w-8 flex-none items-center justify-center rounded-[10px] bg-m-act text-m-actfg disabled:opacity-40"
+                  className={`flex h-7 w-7 flex-none items-center justify-center rounded-full ${newItemName.trim() ? 'bg-m-act text-m-actfg' : 'text-m-faint'}`}
                 >
                   <Plus size={14} strokeWidth={2.4} />
                 </button>
@@ -770,222 +920,163 @@ function PackingCategoryCard({
               <button
                 type="button"
                 onClick={() => setAddingItem(true)}
-                className="flex items-center gap-[6px] py-[8px] font-geist text-[0.6875rem] font-semibold text-m-muted"
+                className="mt-[6px] flex w-full items-center gap-[10px] rounded-[12px] bg-m-ic px-[11px] py-[9px] text-start text-body font-medium text-m-faint"
               >
-                <Plus size={12} strokeWidth={2.2} />
+                <span
+                  aria-hidden
+                  className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-[7px] border-[1.5px] border-dashed border-current"
+                >
+                  <Plus size={12} strokeWidth={2.4} />
+                </span>
                 {t('packing.addItem')}
               </button>
-            )
-          )}
+            ))}
         </div>
       )}
     </div>
-  )
+  );
 }
 
 // ── Item row ────────────────────────────────────────────────────────────
 
-function PackingItemRow({ item, planner, currentUserId, editMode, canEdit, bagTrackingEnabled, bags, onCreateBag, onEdit, onDelete, hasCompanions }: {
-  item: PackingItem
-  planner: TripPlanner
-  currentUserId: number | null
-  editMode: boolean
-  canEdit: boolean
-  bagTrackingEnabled: boolean
-  bags: PackingBag[]
-  onCreateBag: (name: string) => Promise<PackingBag | undefined>
-  onEdit: () => void
-  onDelete: () => void
-  hasCompanions: boolean
-}) {
-  const { t, tripId, tripActions } = planner
-  const [bagPickerOpen, setBagPickerOpen] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [creatingBag, setCreatingBag] = useState(false)
-  const [newBagName, setNewBagName] = useState('')
+function PackingItemRow({
+  item,
+  planner,
+  currentUserId,
+  canEdit,
+  onEdit,
+  onDelete,
+}: Readonly<{
+  item: PackingItem;
+  planner: TripPlanner;
+  currentUserId: number | null;
+  canEdit: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}>) {
+  const { t, tripId, tripActions } = planner;
 
-  const isPlaceholder = isPackingPlaceholder(item)
-  const bag = item.bag_id != null ? bags.find(b => b.id === item.bag_id) : undefined
+  // Sharing badges (#858) mirror the desktop row: is_private + ownership split
+  // the three states, so exactly one (or none) ever applies.
+  const recipients = item.recipients || [];
+  const contributors = item.contributors || [];
+  const badgeSharedToMe = !!item.is_private && item.owner_id != null && item.owner_id !== currentUserId;
+  const badgeSharedByMe = !!item.is_private && item.owner_id === currentUserId && recipients.length > 0;
+  const bringerName = !item.is_private ? item.owner_username || contributors[0]?.username || null : null;
+  const bringerId = item.owner_username ? item.owner_id : contributors[0]?.user_id;
+  const me = useAuthStore((s) => s.user);
+  const bringerMember = planner.tripMembers.find((m) => m.id === bringerId);
+  const bringerAvatarUrl = bringerMember?.avatar_url ?? (bringerId === me?.id ? (me?.avatar_url ?? null) : null);
+  const moreBringers = item.owner_username ? contributors.length : Math.max(0, contributors.length - 1);
 
-  // Sharing badges (#858) mirror ArtikelZeile: is_private + ownership split the
-  // three states, so exactly one (or none) ever applies.
-  const recipients = item.recipients || []
-  const contributors = item.contributors || []
-  const badgeSharedToMe = !!item.is_private && item.owner_id != null && item.owner_id !== currentUserId
-  const badgeSharedByMe = !!item.is_private && item.owner_id === currentUserId && recipients.length > 0
-  const badgeBroughtBy = !item.is_private && item.owner_username ? item.owner_username : null
-  // Owner is shown as a compact avatar instead of the full username (saves space
-  // on the row). Resolve the picture from the trip members, falling back to the
-  // signed-in user for their own items, then to initials.
-  const me = useAuthStore(s => s.user)
-  const ownerMember = planner.tripMembers.find(m => m.id === item.owner_id)
-  const ownerAvatarUrl = ownerMember?.avatar_url ?? (item.owner_id === me?.id ? me?.avatar_url ?? null : null)
+  const toggle = () => {
+    selectionHaptic();
+    void tripActions
+      .togglePackingItem(tripId, item.id, !item.checked)
+      .catch(() => planner.toast.error(t('packing.toast.saveError')));
+  };
+  // Multi-piece items count their pieces into the bag (#2296).
+  const quantity = item.quantity || 1;
+  const packed = packedOf(item);
+  const partlyPacked = !item.checked && packed > 0;
 
-  const toggle = () => tripActions.togglePackingItem(tripId, item.id, !item.checked)
-
-  const assignBag = async (bagId: number | null) => {
-    setBagPickerOpen(false)
-    try { await tripActions.updatePackingItem(tripId, item.id, { bag_id: bagId }) } catch { planner.toast.error(t('packing.toast.saveError')) }
-  }
-
-  const submitNewBag = async () => {
-    if (!newBagName.trim()) return
-    const created = await onCreateBag(newBagName.trim())
-    if (created) await assignBag(created.id)
-    setNewBagName('')
-    setCreatingBag(false)
-  }
+  // A swipe does what the item sheet does: tick it off, or edit and delete it.
+  const swipeTrailing: SwipeAction[] = canEdit
+    ? [
+        { label: t('common.delete'), icon: Trash2, tone: 'danger', onAction: onDelete },
+        { label: t('common.edit'), icon: Pencil, tone: 'neutral', onAction: onEdit },
+      ]
+    : [];
+  const swipeLeading: SwipeAction | undefined = !canEdit
+    ? undefined
+    : item.checked
+      ? { label: t('packing.filterOpen'), icon: RotateCcw, tone: 'neutral', onAction: () => void toggle() }
+      : { label: t('packing.filterDone'), icon: Check, tone: 'accent', onAction: () => void toggle() };
 
   return (
-    <>
-      <div className="flex items-center gap-[9px] border-t border-[color:var(--m-rowbr)] py-2 first:border-t-0">
+    <MSwipeRow
+      leading={swipeLeading}
+      trailing={swipeTrailing}
+      surface="bg-m-sheetop"
+      inset={4}
+      className="border-t border-m-rowbr first:border-t-0"
+    >
+      <div className="-ms-1 flex items-start gap-0.5">
+        <MChecklistCheck
+          label={item.name}
+          checked={!!item.checked}
+          partial={partlyPacked}
+          disabled={!canEdit}
+          onToggle={() => {
+            void toggle();
+          }}
+        />
+
+        {/* The rest of the row opens the item sheet: everything about it lives there. */}
         <button
           type="button"
-          onClick={toggle}
-          aria-label={item.name}
-          aria-pressed={!!item.checked}
-          className={`flex h-[22px] w-[22px] flex-none items-center justify-center rounded-[7px] border-[1.5px] ${
-            item.checked ? 'border-m-act bg-m-act text-m-actfg' : 'border-[color:var(--m-rowbr)] text-transparent'
-          }`}
+          onClick={onEdit}
+          aria-haspopup="dialog"
+          aria-label={`${item.name}, ${t('packing.editItem')}`}
+          className="flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-xl py-2.5 text-start outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-m-act"
         >
-          <Check size={12} strokeWidth={3} />
-        </button>
-
-        <span className={`min-w-0 flex-1 truncate text-[0.8125rem] font-medium ${item.checked ? 'text-m-faint line-through opacity-45' : 'text-m-ink'}`}>
-          {isPlaceholder ? t('packing.addItemPlaceholder') : item.name}
-        </span>
-
-        {/* Sharing state is an icon, not a sentence (#1525): "Taken care of by
-            Alexander" spelled out took a third of the row away from the item
-            name. The full wording lives on the pill as its label. */}
-        {hasCompanions && badgeSharedToMe && (
           <span
-            className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted"
-            title={t('packing.takenCareOf', { name: item.owner_username || '' })}
-            aria-label={t('packing.takenCareOf', { name: item.owner_username || '' })}
+            dir="auto"
+            className={`line-clamp-2 min-w-0 flex-1 text-body font-medium [overflow-wrap:anywhere] ${item.checked ? 'text-m-muted line-through' : 'text-m-ink'}`}
           >
-            <HandHelping size={11} strokeWidth={2.2} />
+            {item.name}
           </span>
-        )}
-        {hasCompanions && !badgeSharedToMe && badgeSharedByMe && (
-          <span
-            className="flex flex-none items-center gap-[2px] rounded-full bg-[color:var(--m-ic)] px-[5px] py-[3px] font-geist text-[0.59375rem] font-bold text-m-muted"
-            title={t('packing.sharedWithCount', { count: recipients.length })}
-            aria-label={t('packing.sharedWithCount', { count: recipients.length })}
-          >
-            <UserRound size={10} strokeWidth={2.2} />
-            {recipients.length}
-          </span>
-        )}
-        {hasCompanions && !badgeSharedToMe && !badgeSharedByMe && badgeBroughtBy && (
-          <span className="flex flex-none items-center gap-[3px]" title={item.owner_username || undefined}>
-            {ownerAvatarUrl
-              ? <img src={ownerAvatarUrl} alt={item.owner_username || ''} className="h-5 w-5 flex-none rounded-full object-cover" />
-              : <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] font-geist text-[0.5625rem] font-bold text-m-muted">{(item.owner_username || '?')[0]?.toUpperCase()}</span>}
-            {contributors.length > 0 && (
-              <span className="font-geist text-[0.59375rem] font-bold text-m-faint">+{contributors.length}</span>
-            )}
-          </span>
-        )}
 
-        {(item.quantity || 1) > 1 && (
-          <span className="flex-none rounded-full bg-[color:var(--m-ic)] px-2 py-[2px] font-geist text-[0.625rem] font-bold tabular-nums text-m-muted">
-            {item.quantity}×
-          </span>
-        )}
-
-        {/* A weight nobody entered is not worth a column: "— g" on every row
-            cost as much width as a real value (#1525). */}
-        {editMode && bagTrackingEnabled && item.weight_grams != null && (
-          <span className="flex-none font-geist text-[0.625rem] font-semibold tabular-nums text-m-faint">
-            {formatWeight(item.weight_grams)}
-          </span>
-        )}
-
-        {bagTrackingEnabled && (
-          <button
-            type="button"
-            onClick={() => { setMenuOpen(false); setBagPickerOpen(v => !v) }}
-            aria-label={t('packing.bags')}
-            className="h-[18px] w-[18px] flex-none rounded-full"
-            style={bag
-              ? { border: `2.5px solid ${bag.color}`, background: 'transparent' }
-              : { border: '2px dashed var(--m-faint)', opacity: 0.55 }}
-          />
-        )}
-
-        {/* Edit and delete moved behind one button (#1525): two round targets
-            plus their gaps were the widest thing on an edit-mode row, and
-            neither is used often enough to earn a permanent seat. */}
-        {editMode && canEdit && (
-          <button
-            type="button"
-            onClick={() => { setBagPickerOpen(false); setMenuOpen(v => !v) }}
-            aria-label={t('mobileTrip.more')}
-            aria-expanded={menuOpen}
-            className={`flex h-7 w-7 flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] ${menuOpen ? 'text-m-ink' : 'text-m-muted'}`}
-          >
-            <MoreHorizontal size={13} strokeWidth={2} />
-          </button>
-        )}
-      </div>
-
-      {menuOpen && editMode && canEdit && (
-        <div className="mb-[6px] ml-[28px] overflow-hidden rounded-[13px] border border-[color:var(--m-rowbr)] bg-[color:var(--m-glass)] backdrop-blur-[24px]">
-          <button
-            type="button"
-            onClick={() => { setMenuOpen(false); onEdit() }}
-            className="flex w-full items-center gap-[9px] border-b border-[color:var(--m-rowbr)] px-3 py-2 text-left text-[0.75rem] font-medium text-m-ink"
-          >
-            <Pencil size={12} strokeWidth={2} />
-            {t('common.edit')}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMenuOpen(false); onDelete() }}
-            className="flex w-full items-center gap-[9px] px-3 py-2 text-left text-[0.75rem] font-medium text-[color:var(--m-st-danger)]"
-          >
-            <Trash2 size={12} strokeWidth={2} />
-            {t('common.delete')}
-          </button>
-        </div>
-      )}
-
-      {bagPickerOpen && bagTrackingEnabled && (
-        <div className="mb-[6px] ml-[28px] overflow-hidden rounded-[13px] border border-[color:var(--m-rowbr)] bg-[color:var(--m-glass)] backdrop-blur-[24px]">
-          <button type="button" onClick={() => assignBag(null)} className="flex w-full items-center gap-[9px] border-b border-[color:var(--m-rowbr)] px-3 py-2 text-left text-[0.75rem] font-medium text-m-muted">
-            <span className="h-[9px] w-[9px] flex-none rounded-full border border-dashed border-[color:var(--m-faint)]" />
-            {t('packing.noBag')}
-          </button>
-          {bags.map(b => (
-            <button key={b.id} type="button" onClick={() => assignBag(b.id)} className="flex w-full items-center gap-[9px] border-b border-[color:var(--m-rowbr)] px-3 py-2 text-left text-[0.75rem] font-medium text-m-ink">
-              <span className="h-[9px] w-[9px] flex-none rounded-full" style={{ background: b.color }} />
-              {b.name}
-            </button>
-          ))}
-          {creatingBag ? (
-            <div className="flex items-center gap-[6px] p-[8px]">
-              <input
-                type="text"
-                autoFocus
-                value={newBagName}
-                onChange={e => setNewBagName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') submitNewBag(); if (e.key === 'Escape') { setCreatingBag(false); setNewBagName('') } }}
-                placeholder={t('packing.bagName')}
-                className={`${FIELD_CLS} flex-1 py-[6px] text-[0.75rem]`}
-              />
-              <button type="button" onClick={submitNewBag} disabled={!newBagName.trim()} aria-label={t('common.add')} className="flex h-7 w-7 flex-none items-center justify-center rounded-[9px] bg-m-act text-m-actfg disabled:opacity-40">
-                <Plus size={12} strokeWidth={2.4} />
-              </button>
-            </div>
-          ) : (
-            <button type="button" onClick={() => setCreatingBag(true)} className="flex w-full items-center gap-[7px] px-3 py-2 text-left font-geist text-[0.6875rem] font-semibold text-m-muted">
-              <Plus size={11} strokeWidth={2.2} />
-              {t('packing.addBag')}
-            </button>
+          {partlyPacked && (
+            <span className="flex-none text-caption font-semibold tabular-nums text-m-muted">
+              {packed}/{quantity}
+            </span>
           )}
-        </div>
-      )}
-    </>
-  )
+          {!partlyPacked && quantity > 1 && (
+            <span className="flex-none text-caption font-medium tabular-nums text-m-faint">×{quantity}</span>
+          )}
+
+          {badgeSharedToMe && (
+            <span
+              className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-m-ic text-m-muted"
+              aria-label={t('packing.takenCareOf', { name: item.owner_username || '' })}
+            >
+              <HandHelping size={11} strokeWidth={2.2} />
+            </span>
+          )}
+          {!badgeSharedToMe && badgeSharedByMe && (
+            <span
+              className="flex flex-none items-center gap-[2px] rounded-full bg-m-ic px-[6px] py-[3px] text-caption font-bold text-m-muted"
+              aria-label={t('packing.sharedWithCount', { count: recipients.length })}
+            >
+              <UserRound size={10} strokeWidth={2.2} />
+              {recipients.length}
+            </span>
+          )}
+          {!badgeSharedToMe && !badgeSharedByMe && bringerName && (
+            <span
+              className="flex flex-none items-center gap-[3px]"
+              aria-label={t('packing.broughtBy', { name: packingBringerNames(item) })}
+            >
+              {bringerAvatarUrl ? (
+                <img src={bringerAvatarUrl} alt="" className="h-5 w-5 flex-none rounded-full object-cover" />
+              ) : (
+                <span
+                  aria-hidden
+                  className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-m-ic text-[0.5625rem] font-bold text-m-muted"
+                >
+                  {bringerName[0]?.toUpperCase()}
+                </span>
+              )}
+              {moreBringers > 0 && (
+                <span aria-hidden className="text-caption font-bold text-m-faint">
+                  +{moreBringers}
+                </span>
+              )}
+            </span>
+          )}
+        </button>
+      </div>
+    </MSwipeRow>
+  );
 }

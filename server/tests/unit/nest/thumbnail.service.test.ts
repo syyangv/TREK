@@ -6,27 +6,33 @@
  * picture or a broken tile: the addon gate, the "source is gone" bail-out, and
  * the mtime check that avoids regenerating an up-to-date thumbnail.
  */
-import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import { TrekPhotos } from '../../../src/db/entities/TrekPhotos.entity';
+import type { AddonsService } from '../../../src/nest/addons/addons.service';
+import { THUMBNAIL_RASTER_BUDGET } from '../../../src/nest/common/bounded-raster';
+import { ThumbnailService, journeyThumbName } from '../../../src/nest/memories/thumbnail.service';
+import { createSnapshotTestDb } from '../../helpers/db-mock';
+import { deleteRows, insertRow } from '../../helpers/factories/rows';
+import { makeStorageFixture } from '../../helpers/storage-fixture';
+import { resetTestDb } from '../../helpers/test-db';
+import { createTestOrm, type TestOrm } from '../../helpers/test-orm';
 
-const { isAddonEnabled } = vi.hoisted(() => ({ isAddonEnabled: vi.fn(() => true) }));
-
+import { Jimp } from 'jimp';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Jimp } from 'jimp';
-import { ThumbnailService, journeyThumbName } from '../../../src/nest/memories/thumbnail.service';
-import type { AddonsService } from '../../../src/nest/addons/addons.service';
-import Database from 'better-sqlite3';
-import { DatabaseService } from '../../../src/nest/database/database.service';
-import { makeStorageFixture } from '../../helpers/storage-fixture';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+
+const { isAddonEnabled } = vi.hoisted(() => ({ isAddonEnabled: vi.fn(() => true) }));
 
 // Category-addressed since slice 4: originals + thumbs are ('journey', <name>)
 // objects; the fixture's 'journey/' prefix reproduces the real layout, so the
 // on-disk paths below look exactly like the old uploads-root ones.
 const fx = makeStorageFixture('journey/');
-// Minimal real DB — the orphan sweep only SELECTs these two columns.
-const thumbsDb = new Database(':memory:');
-thumbsDb.exec('CREATE TABLE trek_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, file_path TEXT, thumbnail_path TEXT)');
-const svc = new ThumbnailService({ isAddonEnabled } as unknown as AddonsService, fx.storage, new DatabaseService(thumbsDb as never));
+// Full migrated schema now (Plan 3e Task 6): sweepOrphanThumbs reads through
+// TrekPhotosRepository (the ORM one), which needs the real trek_photos table,
+// not the three-column hand-rolled stand-in this file used before.
+const thumbsDb = createSnapshotTestDb();
+let t: TestOrm;
+let svc: ThumbnailService;
 const root = fx.root;
 
 /** A real 1200x900 JPEG — Jimp has to be able to decode it for the happy path. */
@@ -37,12 +43,32 @@ async function writeSourceImage(rel: string): Promise<void> {
   await img.write(abs as `${string}.jpg`);
 }
 
+/** A PNG signature and IHDR only: what a header check reads, nothing a decoder could draw. */
+function writePngHeader(rel: string, width: number, height: number): void {
+  const header = Buffer.alloc(64);
+  header.writeUInt32BE(0x89504e47, 0);
+  header.writeUInt32BE(0x0d0a1a0a, 4);
+  header.writeUInt32BE(13, 8);
+  header.write('IHDR', 12);
+  header.writeUInt32BE(width, 16);
+  header.writeUInt32BE(height, 20);
+  const abs = path.join(root, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, header);
+}
+
+beforeAll(async () => {
+  t = await createTestOrm(thumbsDb);
+  svc = new ThumbnailService({ isAddonEnabled } as unknown as AddonsService, fx.storage, t.repo(TrekPhotos));
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   isAddonEnabled.mockReturnValue(true);
 });
 
-afterAll(() => {
+afterAll(async () => {
+  await t.close();
   thumbsDb.close();
   fx.cleanup();
 });
@@ -115,6 +141,53 @@ describe('ensureLocalThumbnail', () => {
 
     expect(await svc.ensureLocalThumbnail('journey/corrupt.jpg')).toBeNull();
   });
+
+  it('THUMB-008: never decodes an image whose header declares more pixels than the budget', async () => {
+    // A small PNG that claims 20000x20000 (400 MP): decoding it would allocate
+    // a 1.6 GB bitmap, which a public share link could trigger for anyone.
+    writePngHeader('journey/bomb.png', 20_000, 20_000);
+    const read = vi.spyOn(Jimp, 'read');
+
+    try {
+      expect(await svc.ensureLocalThumbnail('journey/bomb.png')).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(root, 'journey', journeyThumbName('journey/bomb.png')))).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('THUMB-009: refuses a source past the byte cap before fetching it from its backend', async () => {
+    await writeSourceImage('journey/huge.jpg');
+    const realStat = fx.storage.stat.bind(fx.storage);
+    const stat = vi.spyOn(fx.storage, 'stat').mockImplementation(async (category, name) => {
+      const found = await realStat(category, name);
+      return found && name === 'huge.jpg' ? { ...found, size: THUMBNAIL_RASTER_BUDGET.maxFileBytes + 1 } : found;
+    });
+    const fetch = vi.spyOn(fx.storage, 'withLocalFile');
+
+    try {
+      expect(await svc.ensureLocalThumbnail('journey/huge.jpg')).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+      fetch.mockRestore();
+    }
+  });
+
+  it('THUMB-010: still decodes a 48 MP camera photo, past the public rendition budget', async () => {
+    // 8000x6000 is over the 40 MP a public rendition takes but well inside the
+    // 100 MP Jimp allowed before, so its owner keeps getting a thumbnail.
+    writePngHeader('journey/camera.png', 8_000, 6_000);
+    const read = vi.spyOn(Jimp, 'read').mockRejectedValueOnce(new Error('header only'));
+
+    try {
+      expect(await svc.ensureLocalThumbnail('journey/camera.png')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
 });
 
 describe('sweepOrphanThumbs (spec fix #2)', () => {
@@ -126,13 +199,13 @@ describe('sweepOrphanThumbs (spec fix #2)', () => {
     return fp;
   };
 
-  beforeEach(() => {
-    thumbsDb.prepare('DELETE FROM trek_photos').run();
+  beforeEach(async () => {
+    await deleteRows(t, TrekPhotos);
     fs.rmSync(thumbsDir, { recursive: true, force: true });
   });
 
   it('THUMB-SWEEP-001: deletes strays, spares thumbs derivable from live journey rows', async () => {
-    thumbsDb.prepare('INSERT INTO trek_photos (file_path) VALUES (?)').run('journey/live.jpg');
+    await insertRow(t, TrekPhotos, { provider: 'local', file_path: 'journey/live.jpg' });
     const liveName = journeyThumbName('journey/live.jpg'); // 'thumbs/<hash>.jpg'
     const livePath = writeThumb(path.basename(liveName));
     const strayPath = writeThumb('deadbeefdeadbeef.jpg');
@@ -145,8 +218,11 @@ describe('sweepOrphanThumbs (spec fix #2)', () => {
   });
 
   it('THUMB-SWEEP-002: spares a recorded thumbnail_path even without a matching file_path hash', async () => {
-    thumbsDb.prepare('INSERT INTO trek_photos (file_path, thumbnail_path) VALUES (?, ?)')
-      .run('elsewhere/x.jpg', 'journey/thumbs/recorded00000000.jpg');
+    await insertRow(t, TrekPhotos, {
+      provider: 'local',
+      file_path: 'elsewhere/x.jpg',
+      thumbnail_path: 'journey/thumbs/recorded00000000.jpg',
+    });
     const recorded = writeThumb('recorded00000000.jpg');
 
     const removed = await svc.sweepOrphanThumbs();
@@ -170,5 +246,19 @@ describe('sweepOrphanThumbs (spec fix #2)', () => {
 
     expect(await svc.sweepOrphanThumbs()).toBe(0);
     expect(fs.existsSync(note)).toBe(true);
+  });
+
+  it('THUMB-SWEEP-005: a demo instance keeps every journey object, so the sweep reports none removed', async () => {
+    const prevDemo = process.env.DEMO_MODE;
+    process.env.DEMO_MODE = 'true';
+    try {
+      const stray = writeThumb('demostray0000000.jpg');
+
+      expect(await svc.sweepOrphanThumbs()).toBe(0);
+      expect(fs.existsSync(stray)).toBe(true);
+    } finally {
+      if (prevDemo === undefined) delete process.env.DEMO_MODE;
+      else process.env.DEMO_MODE = prevDemo;
+    }
   });
 });

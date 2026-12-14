@@ -55,40 +55,43 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'Construït conjuntament amb la comunitat',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Dona suport a Ko-fi',
-  'system_notice.release_400.eyebrow': 'Actualització instal·lada',
-  'system_notice.release_400.tag': 'Versió',
-  'system_notice.release_400.headline': 'La versió més gran que TREK ha tingut mai.',
-  'system_notice.release_400.intro':
-    'TREK guanya un telèfon, i un llibre. Dinou persones han escrit aquesta versió — i uns cent cinquanta errors reportats han desaparegut pel camí.',
-  'system_notice.release_400.feature_mobile_title': 'TREK es fa mòbil',
-  'system_notice.release_400.feature_mobile_body':
-    'Tot el que hi ha per sota de 768px té ara la seva pròpia interfície — un dock de vidre, els seus fulls, el seu planificador. Obre TREK al telèfon.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    "El PDF de Journey s'ha convertit en un dissenyador de llibres de fotos. Compon el llibre quan l'hi demanes i després s'aparta.",
-  'system_notice.release_400.feature_vacay_title': 'Vacay aprèn la resta',
-  'system_notice.release_400.feature_vacay_body':
-    'Mitjos dies, dies de compensació i flexibles, vacances escolars a la graella — i un any de vacances que no ha de començar al gener.',
-  'system_notice.release_400.feature_places_title': 'Els llocs es mostren, els fitxers marxen',
-  'system_notice.release_400.feature_places_body':
-    "Les imatges i una descripció s'omplen soles abans que desis un lloc. I les teves pujades ja no han de viure al disc on s'executa TREK.",
-  'system_notice.release_400.footnote':
-    'I aquestes en són quatre. La 4.0.0 porta diversos centenars de canvis més, des de Collections i Atlas fins a tot el servidor de sota.',
-  'system_notice.release_400.note_eyebrow': 'Una nota del mantenidor',
-  'system_notice.release_400.note_title': 'Gràcies per utilitzar TREK.',
-  'system_notice.release_400.note_body':
-    "TREK va començar com una petita eina per als meus propis viatges, escrita al meu temps lliure. Encara ho és: vespres, caps de setmana, les hores al costat d'una feina a jornada completa.\n\nDurant un temps només hi era jo. Ja no — dinou persones han fet aquesta versió, i milers de vosaltres heu arribat amb estrelles, issues, traduccions i pull requests. Estic agraït per tot plegat.",
-  'system_notice.release_400.promise_label': 'La promesa',
-  'system_notice.release_400.promise_text':
-    'La part de codi obert de TREK segueix sent gratuïta, per sempre. Sense nivells de pagament, sense subscripcions, sense lletra petita. Promès.',
-  'system_notice.release_400.note_body_after':
-    "La 4.0.0 ha costat setmanes de nits llargues — una app de mòbil, un dissenyador de llibres, una migració del servidor, la major part escrita entre mitjanit i les dues. No és una queixa: m'encanta construir això. És només la resposta honesta a com surt una versió d'aquesta mida d'un projecte de temps lliure.",
-  'system_notice.release_400.note_closing': 'Gràcies per ser aquí.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'El suport és el que fa que això funcioni — servidors, dominis i les nits llargues que es converteixen en versions com aquesta. Si TREK val alguna cosa per a tu, un cafè és la manera més directa de mantenir-ho en marxa.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Dona suport a Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Cada mes a Patreon',
+  'system_notice.release_notes.eyebrow': 'Actualització instal·lada',
+  'system_notice.release_notes.headline': 'Els teus llocs, el teu món, les teves històries.',
+  'system_notice.release_notes.features_label': 'Els protagonistes',
+  'system_notice.release_notes.features_aside': 'I això no és tot',
+  'system_notice.release_notes.feature_places_title': 'Tots els llocs en una sola biblioteca',
+  'system_notice.release_notes.feature_places_body':
+    'Llocs de tots els teus viatges i llistes, amb notes, visites i fotos. Els duplicats es fusionen i es pot desfer.',
+  'system_notice.release_notes.feature_atlas_title': 'El teu Atles en un globus 3D',
+  'system_notice.release_notes.feature_atlas_body':
+    'Rutes de vol de les teves reserves, regions, insígnies i una cronologia d’on has estat.',
+  'system_notice.release_notes.feature_journey_title': 'Travessies per als teus lectors',
+  'system_notice.release_notes.feature_journey_body':
+    'Enllaços públics amb contrasenya i caducitat, recompte de visites i comentaris de convidats.',
+  'system_notice.release_notes.footnote':
+    'A més, mapes MapLibre, PostgreSQL 19, una app renovada al mòbil i a l’escriptori i 19 correccions de seguretat.',
+  'system_notice.release_notes.notes_label': 'Notes de la versió',
+  'system_notice.release_notes.note_eyebrow': 'Una nota del mantenidor',
+  'system_notice.release_notes.note_title': 'Sou el motiu pel qual continuo construint TREK.',
+  'system_notice.release_notes.note_body':
+    'TREK va néixer com una eina petita per als meus propis viatges, feta després de la feina. Gairebé tot el que fas servir avui va prendre forma de nit, en caps de setmana o en trens, al costat d’una feina a temps complet, i sovint em preguntava si algú arribaria a obrir-lo.',
+  'system_notice.release_notes.promise_label': 'La promesa',
+  'system_notice.release_notes.promise_lead': 'TREK continuarà sent gratuït, per sempre.',
+  'system_notice.release_notes.promise_text':
+    'Cada funcionalitat, cada actualització, per a tothom. Sense nivells de pagament, sense subscripcions, sense lletra petita.',
+  'system_notice.release_notes.note_body_after':
+    'Després vau arribar vosaltres, per milers: amb estrelles, informes d’errors, traduccions i pull requests de gent que no havia vist mai. Encara no se’m fa del tot real.',
+  'system_notice.release_notes.note_closing': 'Gràcies per ser aquí. Maurice',
+  'system_notice.release_notes.support_label': 'Possible gràcies a tu',
+  'system_notice.release_notes.support_lead': 'TREK només existeix gràcies a les donacions.',
+  'system_notice.release_notes.support_text':
+    'Paguen els servidors i em donen el temps per seguir construint-lo. Fins i tot un sol cafè ajuda que TREK continuï sent gratuït per a tothom.',
+  'system_notice.release_notes.cta_bmc': 'Buy me a coffee',
+  'system_notice.release_notes.cta_kofi': 'Dona suport a Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Cada mes a Patreon',
+  'system_notice.release_notes.apps_title': 'TREK ara és al teu mòbil',
+  'system_notice.release_notes.intro':
+    'Les col·leccions ara són llocs, els teus viatges giren en un globus i les teves travessies ja poden trobar lectors.',
 };
 export default system_notice;

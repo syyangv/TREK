@@ -2,6 +2,10 @@
  * Test data factories.
  * Each factory inserts a row into the provided in-memory DB and returns the created object.
  * Passwords are stored as bcrypt hashes (cost factor 4 for speed in tests).
+ *
+ * Legacy: these write raw SQLite on the sync handle. New fixtures use the ORM
+ * factories in ./factories/ (mostly the same names, `make` for `create`; see the README
+ * there), and `npm run lint:test-sql` only lets this file shrink.
  */
 import { encrypt_api_key } from '../../src/nest/common/crypto/apiKeyCrypto';
 import { encryptMfaSecret } from '../../src/nest/common/crypto/mfaCrypto';
@@ -370,21 +374,24 @@ export interface TestDayAssignment {
   place_id: number;
   order_index: number;
   notes: string | null;
+  tour_stage_key: string | null;
 }
 
 export function createDayAssignment(
   db: Database.Database,
   dayId: number,
   placeId: number,
-  overrides: Partial<{ order_index: number; notes: string }> = {},
+  overrides: Partial<{ order_index: number; notes: string; tour_stage_key: string }> = {},
 ): TestDayAssignment {
   const maxOrder = db.prepare('SELECT MAX(order_index) as max FROM day_assignments WHERE day_id = ?').get(dayId) as {
     max: number | null;
   };
   const orderIndex = overrides.order_index ?? (maxOrder.max !== null ? maxOrder.max + 1 : 0);
   const result = db
-    .prepare('INSERT INTO day_assignments (day_id, place_id, order_index, notes) VALUES (?, ?, ?, ?)')
-    .run(dayId, placeId, orderIndex, overrides.notes ?? null);
+    .prepare(
+      'INSERT INTO day_assignments (day_id, place_id, order_index, notes, tour_stage_key) VALUES (?, ?, ?, ?, ?)',
+    )
+    .run(dayId, placeId, orderIndex, overrides.notes ?? null, overrides.tour_stage_key ?? null);
   return db.prepare('SELECT * FROM day_assignments WHERE id = ?').get(result.lastInsertRowid) as TestDayAssignment;
 }
 
@@ -480,14 +487,30 @@ export interface TestMcpToken {
 export function createMcpToken(
   db: Database.Database,
   userId: number,
-  overrides: Partial<{ name: string; rawToken: string }> = {},
+  overrides: Partial<{
+    name: string;
+    rawToken: string;
+    kind: string;
+    scope_mode: string;
+    api_scopes: string | null;
+  }> = {},
 ): TestMcpToken {
   const rawToken = overrides.rawToken ?? `trek_test_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const tokenHash = createHash('sha256').update(rawToken).digest('hex');
   const tokenPrefix = rawToken.slice(0, 12);
   const result = db
-    .prepare('INSERT INTO mcp_tokens (user_id, token_hash, token_prefix, name) VALUES (?, ?, ?, ?)')
-    .run(userId, tokenHash, tokenPrefix, overrides.name ?? 'Test Token');
+    .prepare(
+      'INSERT INTO mcp_tokens (user_id, token_hash, token_prefix, name, kind, scope_mode, api_scopes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(
+      userId,
+      tokenHash,
+      tokenPrefix,
+      overrides.name ?? 'Test Token',
+      overrides.kind ?? 'mcp',
+      overrides.scope_mode ?? 'all',
+      overrides.api_scopes ?? null,
+    );
   return { id: result.lastInsertRowid as number, tokenHash, rawToken };
 }
 
@@ -755,7 +778,6 @@ export function createJourneyEntry(
     mood: string;
     weather: string;
     stats_excluded: number;
-    visibility: string;
   }> = {},
 ): TestJourneyEntry {
   const now = Date.now();
@@ -763,7 +785,7 @@ export function createJourneyEntry(
     .prepare(
       `
     INSERT INTO journey_entries (journey_id, author_id, type, entry_date, title, story, location_name, mood, weather, stats_excluded, visibility, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 0, ?, ?)
   `,
     )
     .run(
@@ -777,7 +799,6 @@ export function createJourneyEntry(
       overrides.mood ?? null,
       overrides.weather ?? null,
       overrides.stats_excluded ?? 0,
-      overrides.visibility ?? 'private',
       now,
       now,
     );

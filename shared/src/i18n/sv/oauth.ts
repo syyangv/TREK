@@ -7,14 +7,14 @@ const oauth: TranslationStrings = {
   'oauth.scope.group.atlas': 'Atlas',
   'oauth.scope.group.packing': 'Packning',
   'oauth.scope.group.todos': 'Att göra',
-  'oauth.scope.group.budget': 'Budget',
+  'oauth.scope.group.budget': 'Budget', // same-as-en
   'oauth.scope.group.reservations': 'Bokningar',
   'oauth.scope.group.collab': 'Samarbete',
   'oauth.scope.group.notifications': 'Meddelanden',
   'oauth.scope.group.vacay': 'Semester',
-  'oauth.scope.group.geo': 'Geo',
+  'oauth.scope.group.geo': 'Geo', // same-as-en
   'oauth.scope.group.weather': 'Väder',
-  'oauth.scope.group.journey': 'Journey',
+  'oauth.scope.group.journey': 'Journey', // same-as-en
   'oauth.scope.trips:read.label': 'Visa resor och resplaner',
   'oauth.scope.trips:read.description': 'Läs om resor, dagar, daganteckningar och medlemmar',
   'oauth.scope.trips:write.label': 'Redigera resor och resplaner',
@@ -88,10 +88,11 @@ const oauth: TranslationStrings = {
   'oauth.authorize.loginButton': 'Logga in på TREK',
   'oauth.authorize.requestLabel': 'Begäran om behörighet',
   'oauth.authorize.requestDescription': 'Den här applikationen begär åtkomst till ditt TREK konto.',
+  'oauth.authorize.verifiedHost': 'Verifierad domän: {host}',
   'oauth.authorize.trustNote': 'Ge endast åtkomst till applikationer som du litar på. Dina data förblir på din server.',
   'oauth.authorize.selectScope': 'Välj minst ett tillämpningsområde',
-  'oauth.authorize.approveOneScope': 'Godkänn ({count} tillämpningsområde)',
-  'oauth.authorize.approveManyScopes': 'Godkänn ({count} tillämpningsområden)',
+  'oauth.authorize.approveScopes': 'Godkänn ({count} tillämpningsområden)',
+  'oauth.authorize.approveScopes.one': 'Godkänn ({count} tillämpningsområde)',
   'oauth.authorize.approveAccess': 'Godkänn åtkomst',
   'oauth.authorize.deny': 'Neka',
   'oauth.authorize.choosePermissions': 'Välj vilka behörigheter du vill bevilja',
@@ -100,11 +101,6 @@ const oauth: TranslationStrings = {
   'oauth.authorize.alwaysTool.listTrips': 'Lista dina resor så att AI:n kan identifiera resenummer',
   'oauth.authorize.alwaysTool.getTripSummary':
     'Läs en översikt över resan som krävs för att kunna använda något annat verktyg',
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
   'oauth.scope.group.files': 'Filer',
   'oauth.scope.group.settings': 'Inställningar',
   'oauth.scope.files:read.label': 'Visa resans filer',
@@ -125,5 +121,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': 'Kör tilläggsverktyg',
   'oauth.scope.plugins:use.description':
     'Låter den här klienten anropa verktyg som publiceras av de tillägg en administratör har installerat och godkänt. Varje tillägg agerar med de rättigheter det redan har fått, inte med det här tokenets omfattningar',
+  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
+  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
 };
 export default oauth;

@@ -1,13 +1,13 @@
-import React from 'react'
 import { render, screen, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from '../tests/helpers/msw/server'
 import { useAuthStore } from './store/authStore'
 import { useSettingsStore } from './store/settingsStore'
 import { resetAllStores } from '../tests/helpers/store'
 import { buildUser, buildSettings, buildTrip } from '../tests/helpers/factories'
+import { locationAt } from '../tests/helpers/location'
 import { offlineDb } from './db/offlineDb'
 import { SETTINGS_WAIT_MS } from './utils/startDestination'
 import App from './App'
@@ -185,9 +185,29 @@ describe('RootRedirect — startup destination', () => {
     seedAuth({ isAuthenticated: true, user: buildUser() })
     useSettingsStore.setState({ isLoaded: false })
     stubActiveTrip({ id: 42, title: 'Japan' })
+    // App asks for the settings on its own as soon as the user is signed in.
+    // Held until the redirect is decided, or whichever answer lands first wins
+    // and the test proves nothing about the mirror; released here, so it cannot
+    // land in the next test either.
+    let releaseSettings = () => {}
+    const settingsHeld = new Promise<void>((resolve) => { releaseSettings = resolve })
+    onTestFinished(() => releaseSettings())
+    server.use(
+      http.get('/api/settings', async () => {
+        await settingsHeld
+        return HttpResponse.json({
+          settings: buildSettings({ start_page: 'active_trip', start_trip_tab: 'finanzplan' }),
+        })
+      }),
+    )
 
     renderApp('/')
     await waitFor(() => expect(screen.getByText('TripPlanner')).toBeInTheDocument())
+    expect(currentPath()).toBe('/trips/42?tab=finanzplan')
+    expect(useSettingsStore.getState().isLoaded).toBe(false)
+
+    releaseSettings()
+    await waitFor(() => expect(useSettingsStore.getState().isLoaded).toBe(true))
   })
 })
 
@@ -436,6 +456,41 @@ describe('App — on-mount effects', () => {
     await waitFor(() => expect(setManaged).toHaveBeenCalledWith(false))
   })
 
+  it("FE-COMP-APP-018d: the operator's map hosts reach the store the map engine reads", async () => {
+    server.use(
+      http.get('/api/auth/app-config', () => HttpResponse.json({ map_extra_connect_hosts: ['tiles.example.com'] }))
+    )
+    useAuthStore.setState({
+      isLoading: false,
+      isAuthenticated: false,
+      loadUser: vi.fn().mockResolvedValue(undefined),
+    })
+    renderApp('/')
+    await waitFor(() => expect(useAuthStore.getState().mapExtraConnectHosts).toEqual(['tiles.example.com']))
+  })
+
+  it('FE-COMP-APP-018c: app-config is asked again after a failed answer, so managed is not lost', async () => {
+    // A page opened while the server restarts got a 502 here and kept every
+    // default for the session, which brought back the operator's settings.
+    let calls = 0
+    server.use(
+      http.get('/api/auth/app-config', () => {
+        calls += 1
+        return calls === 1 ? new HttpResponse(null, { status: 502 }) : HttpResponse.json({ managed: true })
+      })
+    )
+    const setManaged = vi.fn()
+    useAuthStore.setState({
+      isLoading: false,
+      isAuthenticated: false,
+      loadUser: vi.fn().mockResolvedValue(undefined),
+      setManaged,
+    })
+    renderApp('/')
+    await waitFor(() => expect(setManaged).toHaveBeenCalledWith(true), { timeout: 4000 })
+    expect(calls).toBe(2)
+  })
+
   it('FE-COMP-APP-019: loadSettings is called once the user is authenticated', async () => {
     const loadSettings = vi.fn().mockResolvedValue(undefined)
     seedAuth({ isAuthenticated: true, user: buildUser() })
@@ -510,7 +565,7 @@ describe('App version marker', () => {
     const reload = vi.fn()
     Object.defineProperty(window, 'location', {
       writable: true,
-      value: { ...window.location, reload },
+      value: locationAt('/', { reload }),
     })
 
     server.use(
@@ -567,7 +622,7 @@ describe('App version marker', () => {
     // and try to update.
     localStorage.setItem('trek_app_version', '2.9.9')
     const reload = vi.fn()
-    Object.defineProperty(window, 'location', { writable: true, value: { ...window.location, reload } })
+    Object.defineProperty(window, 'location', { writable: true, value: locationAt('/', { reload }) })
 
     server.use(
       http.get('/api/auth/app-config', () =>
@@ -644,6 +699,9 @@ describe('RootRedirect — preference not mirrored on this device', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     seedAuth({ isAuthenticated: true, user: buildUser() })
     useSettingsStore.setState({ isLoaded: false })
+    // No backend: the settings never arrive, so only the timeout can decide.
+    // Answered, they would open the dashboard on their own and hide the wait.
+    server.use(http.get('/api/settings', () => HttpResponse.error()))
 
     renderApp('/')
     expect(screen.queryByText('Dashboard')).not.toBeInTheDocument()

@@ -84,11 +84,11 @@ const oauth: TranslationStrings = {
   'oauth.authorize.loginButton': 'Đăng nhập vào TREK',
   'oauth.authorize.requestLabel': 'Yêu cầu ủy quyền',
   'oauth.authorize.requestDescription': 'Ứng dụng này đang yêu cầu quyền truy cập vào tài khoản TREK của bạn.',
+  'oauth.authorize.verifiedHost': 'Tên miền đã xác minh: {host}',
   'oauth.authorize.trustNote':
     'Chỉ cấp quyền truy cập cho các ứng dụng mà bạn tin tưởng. Dữ liệu của bạn vẫn còn trên máy chủ của bạn.',
   'oauth.authorize.selectScope': 'Chọn ít nhất một phạm vi',
-  'oauth.authorize.approveOneScope': 'Phê duyệt (phạm vi {count})',
-  'oauth.authorize.approveManyScopes': 'Phê duyệt ({count} phạm vi)',
+  'oauth.authorize.approveScopes': 'Phê duyệt ({count} phạm vi)',
   'oauth.authorize.approveAccess': 'Phê duyệt quyền truy cập',
   'oauth.authorize.deny': 'Từ chối',
   'oauth.authorize.choosePermissions': 'Chọn quyền nào để cấp',
@@ -97,11 +97,6 @@ const oauth: TranslationStrings = {
   'oauth.authorize.alwaysTool.listTrips': 'Liệt kê các chuyến đi của bạn để AI có thể khám phá ID chuyến đi',
   'oauth.authorize.alwaysTool.getTripSummary':
     'Đọc tổng quan về chuyến đi cần thiết để sử dụng bất kỳ công cụ nào khác',
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
   'oauth.scope.group.files': 'Tệp',
   'oauth.scope.group.settings': 'Cài đặt',
   'oauth.scope.files:read.label': 'Xem tệp của chuyến đi',
@@ -121,5 +116,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': 'Chạy công cụ của tiện ích',
   'oauth.scope.plugins:use.description':
     'Cho phép ứng dụng này gọi các công cụ do những tiện ích mà quản trị viên đã cài đặt và phê duyệt cung cấp. Mỗi tiện ích hoạt động với quyền đã được cấp trước đó, không phải với phạm vi của mã thông báo này',
+  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
+  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
 };
 export default oauth;

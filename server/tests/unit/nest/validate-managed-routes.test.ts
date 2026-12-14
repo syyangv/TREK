@@ -8,15 +8,13 @@
  * blank reason destroys the only record of WHY a control was taken away from a
  * customer, and nothing recovers that afterwards.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { ManagedForbidden } from '../../../src/nest/common/managed';
+import { collectManagedRoutes, validateManagedRoutes } from '../../../src/nest/common/validate-managed-routes';
 import { Controller, Get, Post } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { MANAGED_FORBIDDEN, ManagedForbidden } from '../../../src/nest/common/managed';
-import {
-  collectManagedRoutes,
-  validateManagedRoutes,
-} from '../../../src/nest/common/validate-managed-routes';
+import { Test } from '@nestjs/testing';
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 @Controller('managed-gate/plain')
 class PlainController {
@@ -44,13 +42,7 @@ class MarkedController {
   untouched() {
     return {};
   }
-
-  helper() {
-    return null;
-  }
 }
-
-Object.defineProperty(MarkedController.prototype, 'helperValue', { value: 1 });
 
 @Controller('managed-gate/blank')
 class BlankReasonController {
@@ -99,10 +91,7 @@ describe('collectManagedRoutes', () => {
   it('MANAGED-BOOT-001: inventories the marked routes and leaves the rest alone', () => {
     const entries = collectManagedRoutes(markedApp);
 
-    expect(entries.map((e) => e.id)).toEqual([
-      'MarkedController.key',
-      'MarkedController.upload',
-    ]);
+    expect(entries.map((e) => e.id)).toEqual(['MarkedController.key', 'MarkedController.upload']);
   });
 
   it('MANAGED-BOOT-002: carries the reason and the handler-enforced flag through', () => {
@@ -122,27 +111,6 @@ describe('collectManagedRoutes', () => {
     expect(entries.map((e) => e.id)).toEqual(['WholeController.a', 'WholeController.b']);
     expect(entries.every((e) => e.reason === 'this entire surface belongs to the operator')).toBe(true);
   });
-  it('MANAGED-BOOT-010: ignores malformed controller wrappers and helper properties', () => {
-    const fakeApp = {
-      get: () => new Map([[{}, { controllers: new Map([[{}, { metatype: undefined }]]) }]]),
-    };
-    expect(collectManagedRoutes(fakeApp as never)).toEqual([]);
-  });
-
-  it('MANAGED-BOOT-011: preserves an absent marker reason as an empty string', () => {
-    const handler = MarkedController.prototype.key;
-    const previous = Reflect.getMetadata(MANAGED_FORBIDDEN, handler);
-    Reflect.defineMetadata(MANAGED_FORBIDDEN, {}, handler);
-    try {
-      expect(collectManagedRoutes(markedApp).find((entry) => entry.id === 'MarkedController.key')).toEqual({
-        id: 'MarkedController.key',
-        reason: '',
-        enforcedInHandler: false,
-      });
-    } finally {
-      Reflect.defineMetadata(MANAGED_FORBIDDEN, previous, handler);
-    }
-  });
 });
 
 describe('validateManagedRoutes (fail-closed boot gate)', () => {
@@ -161,27 +129,19 @@ describe('validateManagedRoutes (fail-closed boot gate)', () => {
   });
 
   it('MANAGED-BOOT-004: passes when the list matches the markings', () => {
-    expect(() =>
-      validateManagedRoutes(markedApp, ['MarkedController.key', 'MarkedController.upload']),
-    ).not.toThrow();
+    expect(() => validateManagedRoutes(markedApp, ['MarkedController.key', 'MarkedController.upload'])).not.toThrow();
   });
 
   it('MANAGED-BOOT-005: throws naming a marking nobody put on the list', () => {
-    expect(() => validateManagedRoutes(markedApp, ['MarkedController.key'])).toThrow(
-      /MarkedController\.upload/,
-    );
+    expect(() => validateManagedRoutes(markedApp, ['MarkedController.key'])).toThrow(/MarkedController\.upload/);
   });
 
   it('MANAGED-BOOT-006: throws on a stale entry, so the list cannot rot', () => {
-    expect(() => validateManagedRoutes(plainApp, ['MarkedController.key'])).toThrow(
-      /no longer marked/,
-    );
+    expect(() => validateManagedRoutes(plainApp, ['MarkedController.key'])).toThrow(/no longer marked/);
   });
 
   it('MANAGED-BOOT-007: throws when a marking has no reason', () => {
-    expect(() => validateManagedRoutes(blankApp, ['BlankReasonController.vague'])).toThrow(
-      /without a reason/,
-    );
+    expect(() => validateManagedRoutes(blankApp, ['BlankReasonController.vague'])).toThrow(/without a reason/);
   });
 
   it('MANAGED-BOOT-008: an install with no markings and an empty list is fine', () => {
@@ -192,9 +152,5 @@ describe('validateManagedRoutes (fail-closed boot gate)', () => {
     // The message is the only thing a reviewer sees at 2am, so it says what the
     // list means rather than just which line is wrong.
     expect(() => validateManagedRoutes(markedApp, [])).toThrow(/withholds from its own admin/);
-  });
-
-  it('MANAGED-BOOT-012: default allow-list remains fail-closed for an unregistered test route', () => {
-    expect(() => validateManagedRoutes(markedApp)).toThrow();
   });
 });

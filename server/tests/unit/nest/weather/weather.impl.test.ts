@@ -1,3 +1,12 @@
+import {
+  estimateCondition,
+  cacheKey,
+  getWeather,
+  getDetailedWeather,
+  ApiError,
+  type WeatherResult,
+} from '../../../../src/nest/weather/weather.impl';
+
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 
 // Fake timers for the cache-expiry cases below. The module no longer starts a
@@ -8,15 +17,6 @@ vi.useFakeTimers();
 vi.stubGlobal('fetch', vi.fn());
 
 afterAll(() => vi.unstubAllGlobals());
-
-import {
-  estimateCondition,
-  cacheKey,
-  getWeather,
-  getDetailedWeather,
-  ApiError,
-  type WeatherResult,
-} from '../../../../src/nest/weather/weather.impl';
 
 // ── estimateCondition ────────────────────────────────────────────────────────
 
@@ -212,7 +212,7 @@ describe('getWeather', () => {
 
       const result = await getWeather('11.01', '21.01', date, 'de');
 
-      expect(result.description).toBe('Bewolkt'); // German for code 3
+      expect(result.description).toBe('Bewölkt'); // German for code 3
     });
 
     it('falls back to "Clouds" for an unknown WMO code', async () => {
@@ -275,9 +275,7 @@ describe('getWeather', () => {
           weathercode: [2],
         },
       };
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(mockResponse(missBody))
-        .mockResolvedValueOnce(mockResponse(pastDaysBody));
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(missBody)).mockResolvedValueOnce(mockResponse(pastDaysBody));
 
       const result = await getWeather('50.00', '60.00', date, 'en');
 
@@ -299,16 +297,14 @@ describe('getWeather', () => {
           weathercode: [3],
         },
       };
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(mockResponse(body))
-        .mockResolvedValueOnce(mockResponse(body));
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(body)).mockResolvedValueOnce(mockResponse(body));
 
       const en = await getWeather('50.01', '60.01', date, 'en');
       const de = await getWeather('50.01', '60.01', date, 'de');
 
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(en.description).toBe('Overcast');
-      expect(de.description).toBe('Bewolkt');
+      expect(de.description).toBe('Bewölkt');
     });
 
     it('falls through to climate path when date is not found in forecast data', async () => {
@@ -336,8 +332,8 @@ describe('getWeather', () => {
       };
 
       vi.mocked(fetch)
-          .mockResolvedValueOnce(mockResponse(forecastBody))
-          .mockResolvedValueOnce(mockResponse(archiveBody));
+        .mockResolvedValueOnce(mockResponse(forecastBody))
+        .mockResolvedValueOnce(mockResponse(archiveBody));
 
       const result = await getWeather('13.00', '23.00', date, 'en');
 
@@ -392,9 +388,7 @@ describe('getWeather', () => {
           precipitation_sum: [2],
         },
       };
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(mockResponse(missBody))
-        .mockResolvedValueOnce(mockResponse(archiveBody));
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(missBody)).mockResolvedValueOnce(mockResponse(archiveBody));
 
       const result = await getWeather('51.01', '61.01', date, 'en');
 
@@ -411,10 +405,18 @@ describe('getWeather', () => {
       const hourly = { temperature_2m: Array(24).fill(null), weathercode: Array(24).fill(null) };
       hourly.temperature_2m[9] = 19;
       hourly.weathercode[9] = 1;
-      vi.mocked(fetch).mockResolvedValueOnce(mockResponse({
-        daily: { time: [date], temperature_2m_max: [18], temperature_2m_min: [10], weathercode: [2], precipitation_sum: [0] },
-        hourly,
-      }));
+      vi.mocked(fetch).mockResolvedValueOnce(
+        mockResponse({
+          daily: {
+            time: [date],
+            temperature_2m_max: [18],
+            temperature_2m_min: [10],
+            weathercode: [2],
+            precipitation_sum: [0],
+          },
+          hourly,
+        }),
+      );
 
       const result = await getWeather('51.02', '61.02', date, 'en', '09:15');
 
@@ -456,10 +458,18 @@ describe('getWeather', () => {
       const hourly = { temperature_2m: Array(24).fill(null), weathercode: Array(24).fill(null) };
       hourly.temperature_2m[14] = 21;
       hourly.weathercode[14] = 0;
-      vi.mocked(fetch).mockResolvedValueOnce(mockResponse({
-        daily: { time: [date], temperature_2m_max: [18], temperature_2m_min: [10], weathercode: [2], precipitation_sum: [0] },
-        hourly,
-      }));
+      vi.mocked(fetch).mockResolvedValueOnce(
+        mockResponse({
+          daily: {
+            time: [date],
+            temperature_2m_max: [18],
+            temperature_2m_min: [10],
+            weathercode: [2],
+            precipitation_sum: [0],
+          },
+          hourly,
+        }),
+      );
 
       const result = await getWeather('14.02', '24.02', date, 'en', '14:30');
 
@@ -471,10 +481,18 @@ describe('getWeather', () => {
 
     it('falls back to the daily figures when the hour has no reading', async () => {
       const date = dateOffset(-5);
-      vi.mocked(fetch).mockResolvedValueOnce(mockResponse({
-        daily: { time: [date], temperature_2m_max: [18], temperature_2m_min: [10], weathercode: [2], precipitation_sum: [0] },
-        hourly: { temperature_2m: Array(24).fill(null), weathercode: Array(24).fill(null) },
-      }));
+      vi.mocked(fetch).mockResolvedValueOnce(
+        mockResponse({
+          daily: {
+            time: [date],
+            temperature_2m_max: [18],
+            temperature_2m_min: [10],
+            weathercode: [2],
+            precipitation_sum: [0],
+          },
+          hourly: { temperature_2m: Array(24).fill(null), weathercode: Array(24).fill(null) },
+        }),
+      );
 
       const result = await getWeather('14.03', '24.03', date, 'en', '14:30');
 
@@ -484,9 +502,17 @@ describe('getWeather', () => {
 
     it('ignores an unparseable time rather than guessing midnight', async () => {
       const date = dateOffset(-5);
-      vi.mocked(fetch).mockResolvedValueOnce(mockResponse({
-        daily: { time: [date], temperature_2m_max: [18], temperature_2m_min: [10], weathercode: [2], precipitation_sum: [0] },
-      }));
+      vi.mocked(fetch).mockResolvedValueOnce(
+        mockResponse({
+          daily: {
+            time: [date],
+            temperature_2m_max: [18],
+            temperature_2m_min: [10],
+            weathercode: [2],
+            precipitation_sum: [0],
+          },
+        }),
+      );
 
       const result = await getWeather('14.04', '24.04', date, 'en', 'not-a-time');
 
@@ -496,7 +522,9 @@ describe('getWeather', () => {
 
     it('returns no_forecast error when archive has no data for the date', async () => {
       const date = dateOffset(-5);
-      vi.mocked(fetch).mockResolvedValueOnce(mockResponse({ daily: { time: [], temperature_2m_max: [], temperature_2m_min: [], weathercode: [] } }));
+      vi.mocked(fetch).mockResolvedValueOnce(
+        mockResponse({ daily: { time: [], temperature_2m_max: [], temperature_2m_min: [], weathercode: [] } }),
+      );
 
       const result = await getWeather('14.01', '24.01', date, 'en');
 
@@ -675,9 +703,7 @@ describe('getDetailedWeather', () => {
         },
         hourly: { time: [], temperature_2m: [] },
       };
-      vi.mocked(fetch)
-        .mockResolvedValueOnce(mockResponse(body))
-        .mockResolvedValueOnce(mockResponse(body));
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(body)).mockResolvedValueOnce(mockResponse(body));
 
       const en = await getDetailedWeather('30.02', '40.02', date, 'en');
       const de = await getDetailedWeather('30.02', '40.02', date, 'de');
@@ -934,6 +960,109 @@ describe('getDetailedWeather', () => {
       expect(result.main).toBe('Rain');
     });
   });
+
+  // The forecast API answers nulls for a day a couple of months back, which the
+  // day details showed as 0°; the archive holds the real day.
+  describe('past day', () => {
+    const nullDay = (date: string) => ({
+      daily: { time: [date], temperature_2m_max: [null], temperature_2m_min: [null], weathercode: [null] },
+      hourly: { time: [`${date}T00:00`], temperature_2m: [null] },
+    });
+
+    it('WEATHER-DETAIL-PAST-001: reads the archive for the day itself', async () => {
+      const date = dateOffset(-60);
+      const body = {
+        daily: {
+          time: [date],
+          temperature_2m_max: [24],
+          temperature_2m_min: [14],
+          weathercode: [3],
+          precipitation_sum: [0.4],
+          windspeed_10m_max: [12],
+          sunrise: [`${date}T04:50`],
+          sunset: [`${date}T21:30`],
+        },
+        hourly: {
+          time: [`${date}T14:00`, `${date}T15:00`],
+          temperature_2m: [23, 24],
+          precipitation: [0, 0.2],
+          weathercode: [3, 61],
+          windspeed_10m: [10, 11],
+          relativehumidity_2m: [55, 60],
+        },
+      };
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(body));
+
+      const result = await getDetailedWeather('33.00', '43.00', date, 'en');
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const url = String(vi.mocked(fetch).mock.calls[0][0]);
+      expect(url).toContain('archive-api.open-meteo.com');
+      expect(url).toContain(`start_date=${date}&end_date=${date}`);
+      expect(result).toMatchObject({
+        type: 'forecast',
+        temp: 19,
+        temp_max: 24,
+        temp_min: 14,
+        main: 'Clouds',
+        sunrise: '04:50',
+        sunset: '21:30',
+      });
+      expect(result.hourly).toHaveLength(2);
+      expect(result.hourly![1]).toMatchObject({ temp: 24, main: 'Rain', precipitation_probability: 0 });
+    });
+
+    it('WEATHER-DETAIL-PAST-002: a recent day the archive has no figures for yet goes on to the forecast API', async () => {
+      const date = dateOffset(-3);
+      const forecast = {
+        daily: {
+          time: [date],
+          temperature_2m_max: [22],
+          temperature_2m_min: [12],
+          weathercode: [0],
+          sunrise: [`${date}T06:00`],
+          sunset: [`${date}T20:00`],
+          precipitation_sum: [0],
+          precipitation_probability_max: [0],
+          windspeed_10m_max: [8],
+        },
+        hourly: { time: [], temperature_2m: [] },
+      };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(mockResponse(nullDay(date)))
+        .mockResolvedValueOnce(mockResponse(forecast));
+
+      const result = await getDetailedWeather('33.01', '43.01', date, 'en');
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(String(vi.mocked(fetch).mock.calls[1][0])).toContain('api.open-meteo.com/v1/forecast');
+      expect(result).toMatchObject({ type: 'forecast', temp: 17, temp_max: 22, temp_min: 12 });
+    });
+
+    it('WEATHER-DETAIL-PAST-003: nulls from both sources give no_forecast, never 0°', async () => {
+      const date = dateOffset(-3);
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(mockResponse(nullDay(date)))
+        .mockResolvedValueOnce(mockResponse(nullDay(date)));
+
+      const result = await getDetailedWeather('33.02', '43.02', date, 'en');
+
+      expect(result.error).toBe('no_forecast');
+    });
+
+    it('WEATHER-DETAIL-PAST-004: leaves out the hours the archive has no temperature for', async () => {
+      const date = dateOffset(-60);
+      const body = {
+        daily: { time: [date], temperature_2m_max: [20], temperature_2m_min: [10], weathercode: [0] },
+        hourly: { time: [`${date}T00:00`, `${date}T01:00`], temperature_2m: [null, 11], weathercode: [0, 0] },
+      };
+      vi.mocked(fetch).mockResolvedValueOnce(mockResponse(body));
+
+      const result = await getDetailedWeather('33.03', '43.03', date, 'en');
+
+      expect(result.hourly).toEqual([expect.objectContaining({ temp: 11 })]);
+    });
+  });
 });
 
 // ── error paths ──────────────────────────────────────────────────────────────
@@ -1092,5 +1221,145 @@ describe('size cap on the Open-Meteo body', () => {
 
     const result = await getWeather('44.40', '9.43', date, 'en');
     expect(result.temp).toBe(15);
+  });
+});
+
+// ── the forecast's last day (#3216) ──────────────────────────────────────────
+
+describe('getDetailedWeather at the edge of the forecast range', () => {
+  const FORECAST = 'api.open-meteo.com/v1/forecast';
+  const ARCHIVE = 'archive-api.open-meteo.com/v1/archive';
+
+  const archiveDay = {
+    daily: {
+      time: ['2025-12-11'],
+      temperature_2m_max: [8],
+      temperature_2m_min: [2],
+      weathercode: [3],
+      precipitation_sum: [0],
+      windspeed_10m_max: [12],
+      sunrise: ['2025-12-11T07:50'],
+      sunset: ['2025-12-11T16:10'],
+    },
+    hourly: { time: [], temperature_2m: [] },
+  };
+
+  const forecastDay = (date: string) => ({
+    daily: {
+      time: [date],
+      temperature_2m_max: [10],
+      temperature_2m_min: [4],
+      weathercode: [1],
+      sunrise: [`${date}T07:50`],
+      sunset: [`${date}T16:10`],
+      precipitation_probability_max: [10],
+      precipitation_sum: [0],
+      windspeed_10m_max: [9],
+    },
+    hourly: { time: [], temperature_2m: [] },
+  });
+
+  /** Answers like Open-Meteo: the forecast refuses a start_date past `lastForecastDay`. */
+  function openMeteo(lastForecastDay: string) {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes(FORECAST)) {
+        const start = /start_date=([\d-]+)/.exec(url)?.[1] ?? '';
+        if (start > lastForecastDay) {
+          return mockResponse(
+            {
+              error: true,
+              reason: `Parameter 'start_date' is out of allowed range from 2026-08-24 to ${lastForecastDay}`,
+            },
+            false,
+            400,
+          );
+        }
+        return mockResponse(forecastDay(start));
+      }
+      if (url.includes(ARCHIVE)) return mockResponse(archiveDay);
+      throw new Error(`unexpected request ${url}`);
+    });
+  }
+
+  beforeEach(() => {
+    vi.mocked(fetch).mockReset();
+  });
+
+  it('WEATHER-HORIZON-001: the day 16 days out answers with climate instead of failing', async () => {
+    vi.setSystemTime(new Date('2026-11-25T13:00:00Z'));
+    openMeteo('2026-12-10');
+
+    const result = await getDetailedWeather('47.10', '11.30', '2026-12-11', 'en');
+
+    expect(result.type).toBe('climate');
+    expect(result.temp_max).toBe(8);
+    const asked = vi.mocked(fetch).mock.calls.map(([u]) => String(u));
+    expect(asked.some((u) => u.includes(`${ARCHIVE}`) && u.includes('start_date=2025-12-11'))).toBe(true);
+  });
+
+  it('WEATHER-HORIZON-001b: a day past what the forecast answers anywhere does not ask it', async () => {
+    vi.setSystemTime(new Date('2026-11-25T13:00:00Z'));
+    openMeteo('2026-12-10');
+
+    const result = await getDetailedWeather('47.13', '11.33', '2026-12-12', 'en');
+
+    expect(result.type).toBe('climate');
+    const asked = vi.mocked(fetch).mock.calls.map(([u]) => String(u));
+    expect(asked.some((u) => u.includes(FORECAST))).toBe(false);
+  });
+
+  it('WEATHER-HORIZON-001c: a place whose local date is already ahead of UTC gets the forecast for the day 16 UTC days out', async () => {
+    // 17:00 UTC is 02:00 the next day in Tokyo, so Open-Meteo's range there
+    // ends a day later than UTC's today + 15.
+    vi.setSystemTime(new Date('2026-11-25T17:00:00Z'));
+    openMeteo('2026-12-11');
+
+    const result = await getDetailedWeather('35.68', '139.69', '2026-12-11', 'en');
+
+    expect(result.type).toBe('forecast');
+    expect(result.temp_max).toBe(10);
+  });
+
+  it('WEATHER-HORIZON-001d: climate given on a refusal at the edge is asked for again within hours', async () => {
+    vi.setSystemTime(new Date('2026-11-25T13:00:00Z'));
+    openMeteo('2026-12-10');
+    expect((await getDetailedWeather('47.14', '11.34', '2026-12-11', 'en')).type).toBe('climate');
+
+    vi.setSystemTime(new Date('2026-11-26T01:00:00Z'));
+    openMeteo('2026-12-11');
+
+    expect((await getDetailedWeather('47.14', '11.34', '2026-12-11', 'en')).type).toBe('forecast');
+  });
+
+  it('WEATHER-HORIZON-002: the day 15 days out keeps its forecast, late in the UTC day too', async () => {
+    vi.setSystemTime(new Date('2026-11-25T23:30:00Z'));
+    openMeteo('2026-12-10');
+
+    const result = await getDetailedWeather('47.11', '11.31', '2026-12-10', 'en');
+
+    expect(result.type).toBe('forecast');
+    expect(result.temp_max).toBe(10);
+  });
+
+  it('WEATHER-HORIZON-003: a place whose local date is still behind UTC falls back to climate on the refusal', async () => {
+    // 02:00 UTC is still the day before in the Americas, so Open-Meteo's range
+    // there ends a day earlier than UTC's today + 15.
+    vi.setSystemTime(new Date('2026-11-26T02:00:00Z'));
+    openMeteo('2026-12-10');
+
+    const result = await getDetailedWeather('40.71', '-74.00', '2026-12-11', 'en');
+
+    expect(result.type).toBe('climate');
+    expect(result.temp_max).toBe(8);
+  });
+
+  it('WEATHER-HORIZON-004: any other refusal of the forecast still surfaces as an error', async () => {
+    vi.setSystemTime(new Date('2026-11-25T13:00:00Z'));
+    vi.mocked(fetch).mockResolvedValue(
+      mockResponse({ error: true, reason: 'Cannot initialize WeatherVariable' }, false, 400),
+    );
+
+    await expect(getDetailedWeather('47.12', '11.32', '2026-12-01', 'en')).rejects.toMatchObject({ status: 400 });
   });
 });

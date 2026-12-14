@@ -1,4 +1,4 @@
-import { ReactNode } from 'react'
+import { type AriaAttributes, ReactNode } from 'react'
 
 interface MIconBtnProps {
   onClick?: () => void
@@ -8,6 +8,12 @@ interface MIconBtnProps {
   /** Diameter in px (topbar 38, sheet close 34) */
   size?: number
   className?: string
+  /** Dimmed and inert. For a button whose position should stay put even when it cannot act. */
+  disabled?: boolean
+  /** For a button that opens a panel: whether it is open now, said to a screen reader. */
+  ariaExpanded?: boolean
+  /** For a button that opens a panel: what kind it is (`menu` for a menu). */
+  ariaHaspopup?: AriaAttributes['aria-haspopup']
   children: ReactNode
 }
 
@@ -18,6 +24,9 @@ export default function MIconBtn({
   variant = 'glass',
   size = 38,
   className = '',
+  disabled = false,
+  ariaExpanded,
+  ariaHaspopup,
   children,
 }: MIconBtnProps) {
   return (
@@ -25,7 +34,10 @@ export default function MIconBtn({
       type="button"
       onClick={onClick}
       aria-label={ariaLabel}
-      className={`relative flex flex-none items-center justify-center rounded-full text-m-ink ${
+      aria-expanded={ariaExpanded}
+      aria-haspopup={ariaHaspopup}
+      disabled={disabled}
+      className={`m-round-control relative flex flex-none items-center justify-center rounded-full text-m-ink disabled:opacity-35 ${
         variant === 'glass'
           ? 'border border-[color:var(--m-gbr)] bg-[color:var(--m-glass)]'
           : 'bg-[color:var(--m-ic)]'

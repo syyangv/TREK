@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
-import { FileDown } from 'lucide-react'
+import { FileDown, Upload } from 'lucide-react'
 import MSheet from '../../../components/MSheet'
-import { Eyebrow, FIELD_AREA_CLS, FormSheetFooter, FormSheetHeader } from '../sheets/PlSheetChrome'
-import { packingApi } from '../../../../api/client'
-import { useTripStore } from '../../../../store/tripStore'
-import { parseImportLines } from '../../../../components/Packing/packingListPanel.helpers'
+import {
+  FIELD_AREA_CLS, FormSheetBody, FormSheetDisclosure, FormSheetFooter, FormSheetHeader, FormSheetSection, SELECT_FIELD_CLS,
+} from '../sheets/PlSheetChrome'
+import { usePackingImport } from '../../../../components/Packing/usePackingImport'
+import { PACKING_IMPORT_ACCEPT } from '../../../../components/Packing/packingListPanel.constants'
 import type { TripPlanner } from '../MTripShell'
 
 export interface MPackingImportSheetProps {
@@ -15,79 +16,65 @@ export interface MPackingImportSheetProps {
 
 /**
  * Bulk packing import (spec 03 §4.2 action-menu "Import"): one item per line,
- * `Category, Name, Weight(g), Bag, checked` — same parser + endpoint as the
- * desktop bulk-import modal (`packingListPanel.helpers.parseImportLines` +
- * `packingApi.bulkImport`), appended straight into the trip store so both
- * surfaces stay consistent.
+ * `Category, Name, Weight(g), Bag, checked`, run by the same `usePackingImport`
+ * as the desktop bulk-import dialog, which appends the result straight into the
+ * trip store so both surfaces stay consistent.
  */
 export default function MPackingImportSheet({ planner, open, onClose }: MPackingImportSheetProps) {
   const { t, toast, tripId } = planner
-  const [text, setText] = useState('')
-  const [importing, setImporting] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  const parsed = parseImportLines(text)
-
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    e.target.value = ''
-    const reader = new FileReader()
-    reader.onload = () => { if (typeof reader.result === 'string') setText(reader.result) }
-    reader.readAsText(file)
-  }
-
-  const handleImport = async () => {
-    if (parsed.length === 0 || importing) return
-    setImporting(true)
-    try {
-      const result = await packingApi.bulkImport(tripId, parsed)
-      useTripStore.setState(s => ({ packingItems: [...s.packingItems, ...(result.items || [])] }))
-      toast.success(t('packing.importSuccess', { count: result.count }))
-      setText('')
-      onClose()
-    } catch {
-      toast.error(t('packing.importError'))
-    } finally {
-      setImporting(false)
-    }
+  const [helpOpen, setHelpOpen] = useState(false)
+  const { text, setText, parsed, importing, readFile: handleFile, runImport: handleImport } =
+    usePackingImport({ tripId, t, toast, onImported: onClose, oneAtATime: true })
+  const close = () => {
+    if (importing) return
+    onClose()
   }
 
   return (
-    <MSheet open={open} onClose={onClose} ariaLabel={t('packing.importTitle')}>
-      <FormSheetHeader title={t('packing.importTitle')} onClose={onClose} closeLabel={t('common.close')} />
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-[18px] pb-[6px] pt-1">
-        <p className="mb-3 font-geist text-[0.71875rem] leading-[1.5] text-m-muted">{t('packing.importHint')}</p>
-
-        <textarea
-          value={text}
-          onChange={e => setText(e.target.value)}
-          rows={7}
-          placeholder={t('packing.importPlaceholder')}
-          className={`${FIELD_AREA_CLS} font-geist`}
-        />
-
-        <input ref={fileInputRef} type="file" accept=".csv,.txt" onChange={handleFile} className="hidden" />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="mt-2 flex items-center gap-[6px] rounded-full border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-[13px] py-[7px] text-[0.75rem] font-semibold text-m-muted"
-        >
-          <FileDown size={12} strokeWidth={2.2} />
-          {t('packing.importCsv')}
-        </button>
-
-        {parsed.length === 0 && text.trim() !== '' && (
-          <Eyebrow className="mt-3">{t('packing.importEmpty')}</Eyebrow>
-        )}
-      </div>
+    <MSheet open={open} onClose={close} form ariaLabel={t('packing.importTitle')}>
+      <FormSheetHeader icon={FileDown} title={t('packing.importTitle')} onClose={close} closeLabel={t('common.close')} />
+      <FormSheetBody className="space-y-4">
+        <FormSheetSection>
+          <input ref={fileInputRef} type="file" accept={PACKING_IMPORT_ACCEPT} onChange={handleFile} className="hidden" />
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => fileInputRef.current?.click()}
+            className={`${SELECT_FIELD_CLS} gap-2 text-start disabled:opacity-40`}
+          >
+            <Upload size={16} className="flex-none text-m-muted" aria-hidden />
+            {t('packing.importCsv')}
+          </button>
+        </FormSheetSection>
+        <FormSheetSection title={t('packing.printItems')}>
+          <textarea
+            value={text}
+            onChange={e => setText(e.target.value)}
+            rows={5}
+            aria-label={t('packing.printItems')}
+            placeholder={t('packing.importPlaceholder')}
+            className={`${FIELD_AREA_CLS} block`}
+            disabled={importing}
+          />
+          {parsed.length === 0 && text.trim() !== '' && (
+            <p className="mt-2 text-caption text-m-muted" role="status">{t('packing.importEmpty')}</p>
+          )}
+        </FormSheetSection>
+        <FormSheetDisclosure label={t('nav.help')} open={helpOpen} onOpenChange={setHelpOpen}>
+          <div className="space-y-2 text-control leading-snug text-m-muted">
+            <p>{t('packing.importHint')}</p>
+            <p>{t('packing.importHintMarkdown')}</p>
+          </div>
+        </FormSheetDisclosure>
+      </FormSheetBody>
 
       <FormSheetFooter
-        onCancel={onClose}
+        onCancel={close}
         cancelLabel={t('common.cancel')}
+        cancelDisabled={importing}
         onSubmit={handleImport}
-        submitLabel={t('packing.importAction', { count: parsed.length })}
+        submitLabel={parsed.length > 0 ? t('packing.importAction', { count: parsed.length }) : t('packing.import')}
         submitDisabled={parsed.length === 0 || importing}
       />
     </MSheet>

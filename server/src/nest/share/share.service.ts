@@ -1,13 +1,46 @@
-import { Injectable } from '@nestjs/common';
-import crypto from 'crypto';
-import { DatabaseService } from '../database/database.service';
-import type { TripAccess } from '../database/database.service';
-import { PermissionsService } from '../permissions/permissions.service';
-import { QueryHelpersService } from '../query-helpers/query-helpers.service';
-import { PlacePhotoCacheService } from '../place-photos/place-photo-cache.service';
-import { publicReservationSql, publicStaySql } from '../reservations/reservation-visibility';
-import { SettingsService } from '../settings/settings.service';
+import { ADDON_IDS } from '../../addons';
+import { BudgetItems } from '../../db/entities/BudgetItems.entity';
+import { CollabMessages } from '../../db/entities/CollabMessages.entity';
+import { DayAssignments } from '../../db/entities/DayAssignments.entity';
+import { DayNotes } from '../../db/entities/DayNotes.entity';
+import { Days } from '../../db/entities/Days.entity';
+import { PackingItems } from '../../db/entities/PackingItems.entity';
+import { Places } from '../../db/entities/Places.entity';
+import { Reservations } from '../../db/entities/Reservations.entity';
+import { ShareTokens } from '../../db/entities/ShareTokens.entity';
+import { Trips } from '../../db/entities/Trips.entity';
+import type { BudgetItemsRepository } from '../../db/repositories/BudgetItems.repository';
+import type { CollabMessagesRepository } from '../../db/repositories/CollabMessages.repository';
+import type { DayAssignmentsRepository } from '../../db/repositories/DayAssignments.repository';
+import type { DayNotesRepository } from '../../db/repositories/DayNotes.repository';
+import type { DaysRepository } from '../../db/repositories/Days.repository';
+import type { PackingItemsRepository } from '../../db/repositories/PackingItems.repository';
+import type { PlacesRepository } from '../../db/repositories/Places.repository';
+import type { ReservationsRepository } from '../../db/repositories/Reservations.repository';
+import type { ShareTokensRepository } from '../../db/repositories/ShareTokens.repository';
+import type { TripsRepository, TripAccess } from '../../db/repositories/Trips.repository';
 import type { User } from '../../types';
+import { AddonsService } from '../addons/addons.service';
+import { UnitOfWork } from '../database/unit-of-work';
+import { PermissionsService } from '../permissions/permissions.service';
+import { PlacePhotoCacheService } from '../place-photos/place-photo-cache.service';
+import { QueryHelpersService } from '../query-helpers/query-helpers.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  categoriesInUse,
+  publicBudgetItem,
+  publicCollabMessage,
+  publicDay,
+  publicDayNote,
+  publicPackingItem,
+  type PublicDay,
+  type PublicDayNote,
+} from './share-public.helpers';
+import { travelOnly, withoutImages } from './share-view.helpers';
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { Injectable } from '@nestjs/common';
+
+import crypto from 'crypto';
 
 type Trip = TripAccess;
 
@@ -34,6 +67,8 @@ export interface SharePermissions {
   share_packing?: boolean;
   share_budget?: boolean;
   share_collab?: boolean;
+  share_travel_only?: boolean;
+  share_hide_images?: boolean;
 }
 
 export interface ShareTokenInfo {
@@ -44,28 +79,152 @@ export interface ShareTokenInfo {
   share_packing: boolean;
   share_budget: boolean;
   share_collab: boolean;
+  share_travel_only: boolean;
+  share_hide_images: boolean;
 }
 
 /**
- * Public share links — the legacy shareService SQL folded in over the injected
- * DatabaseService. Trip access and the 'share_manage' permission gate
- * create/delete; the shared read is public.
+ * Public share links — `share_tokens` and its cross-domain public reads
+ * through repositories (Plan 3h Task 6; 3d Task 4 already converted the
+ * reservations-related reads). Trip access and the 'share_manage' permission
+ * gate create/delete; the shared read is public.
  */
+/**
+ * What a place shows the public: where it is, what it is, how to reach it.
+ *
+ * Left out on purpose: the owner's booking notes and status on the place, the
+ * Google identifiers, the routing bookkeeping and the fill figures a road trip
+ * keeps for itself. `notes` stays — it is the note somebody wrote to be read
+ * on the plan, and the plan is what a link shares.
+ *
+ * The exact column list now lives as {@link PlacesRepository.listPublicForShare}'s
+ * own docstring (Plan 3h Task 6) — this file no longer spells the SQL, so
+ * keeping a second copy of the allow-list here would drift from the one the
+ * query actually runs.
+ */
+
+// What a booking/stay shows the public — never the confirmation number, the
+// import trail, or who is travelling — now lives as the exact column list in
+// `ReservationsRepository.listPublicForShare`/`listPublicAccommodationsForShare`'s
+// own docstrings (Plan 3d Task 4): this file no longer spells the SQL, so
+// keeping a second copy of the allow-list here would drift from the one the
+// query actually runs.
+
+/**
+ * The parts of a booking's metadata that describe the journey rather than the
+ * ticket. Legs keep their route, carrier and times; the record locator on a
+ * leg, the seat, the price and anything this list does not name stay behind.
+ * An allow-list rather than a block-list, because the import writes whatever a
+ * provider's confirmation carried, and a new field must not become public by
+ * appearing.
+ */
+const PUBLIC_METADATA_KEYS = new Set([
+  'airline',
+  'flight_number',
+  'departure_airport',
+  'arrival_airport',
+  'train_number',
+  'platform',
+  'operator',
+  'from',
+  'to',
+  'check_in_time',
+  'check_in_end_time',
+  'check_out_time',
+  'hotel',
+  'pickup_location',
+  'dropoff_location',
+  'vehicle',
+]);
+const PUBLIC_LEG_KEYS = new Set([
+  'from',
+  'to',
+  'airline',
+  'flight_number',
+  'train_number',
+  'platform',
+  'operator',
+  'dep_day_id',
+  'dep_time',
+  'arr_day_id',
+  'arr_time',
+]);
+
+function pickKeys(source: Record<string, unknown>, keys: Set<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (source[key] !== undefined) out[key] = source[key];
+  }
+  return out;
+}
+
+/** The public face of a booking's metadata, as the JSON string the row stores. */
+export function publicReservationMetadata(raw: unknown): string | null {
+  if (raw == null) return null;
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const source = parsed as Record<string, unknown>;
+  const out = pickKeys(source, PUBLIC_METADATA_KEYS);
+  if (Array.isArray(source.legs)) {
+    out.legs = source.legs
+      .filter((leg): leg is Record<string, unknown> => !!leg && typeof leg === 'object' && !Array.isArray(leg))
+      .map((leg) => pickKeys(leg, PUBLIC_LEG_KEYS));
+  }
+  return JSON.stringify(out);
+}
+
+/**
+ * A link the page may render as one: http or https, nothing else.
+ *
+ * The owner types these, and a `javascript:` or `data:` value would otherwise
+ * become an anchor on a page anyone with the link can open.
+ */
+export function publicHttpUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class ShareService {
   constructor(
-    private readonly dbs: DatabaseService,
     private readonly settings: SettingsService,
     private readonly permissions: PermissionsService,
     private readonly queryHelpers: QueryHelpersService,
     private readonly photoCache: PlacePhotoCacheService,
+    private readonly uow: UnitOfWork,
+    @InjectRepository(Reservations) private readonly reservationsRepo: ReservationsRepository,
+    @InjectRepository(ShareTokens) private readonly shareTokens: ShareTokensRepository,
+    @InjectRepository(Trips) private readonly trips: TripsRepository,
+    @InjectRepository(Days) private readonly days: DaysRepository,
+    @InjectRepository(DayAssignments) private readonly dayAssignments: DayAssignmentsRepository,
+    @InjectRepository(DayNotes) private readonly dayNotes: DayNotesRepository,
+    @InjectRepository(Places) private readonly places: PlacesRepository,
+    @InjectRepository(PackingItems) private readonly packingItems: PackingItemsRepository,
+    @InjectRepository(BudgetItems) private readonly budgetItems: BudgetItemsRepository,
+    @InjectRepository(CollabMessages) private readonly collabMessages: CollabMessagesRepository,
+    private readonly addons: AddonsService,
   ) {}
 
-  verifyTripAccess(tripId: string, userId: number) {
-    return this.dbs.canAccessTrip(tripId, userId);
+  /** SH-AP1 — the same `TripsRepository.findAccessible` every other access-primitive call in this plan reuses. */
+  async verifyTripAccess(tripId: string, userId: number): Promise<Trip | undefined> {
+    return await this.trips.findAccessible(tripId, userId);
   }
 
-  canManage(trip: Trip, user: User): boolean {
+  async canManage(trip: Trip, user: User): Promise<boolean> {
     return this.permissions.checkPermission('share_manage', user.role, trip.user_id, user.id, trip.user_id !== user.id);
   }
 
@@ -78,31 +237,52 @@ export class ShareService {
    * before the expires_at migration keep NULL until touched and remain valid
    * indefinitely; an explicit update moves them onto the TTL.
    */
-  createOrUpdate(tripId: string, userId: number, permissions: SharePermissions): { token: string; created: boolean } {
+  async createOrUpdate(
+    tripId: string,
+    userId: number,
+    permissions: SharePermissions,
+  ): Promise<{ token: string; created: boolean }> {
     const {
       share_map = true,
       share_bookings = true,
       share_packing = false,
       share_budget = false,
       share_collab = false,
+      share_travel_only = false,
+      share_hide_images = false,
     } = permissions;
 
     const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
-    return this.dbs.transaction(() => {
-      const existing = this.dbs.get<{ token: string }>('SELECT token FROM share_tokens WHERE trip_id = ?', tripId);
+    return await this.uow.transactional(async () => {
+      const existing = await this.shareTokens.findTokenByTrip(tripId);
       if (existing) {
-        this.dbs.run(
-          'UPDATE share_tokens SET share_map = ?, share_bookings = ?, share_packing = ?, share_budget = ?, share_collab = ?, expires_at = ? WHERE trip_id = ?',
-          share_map ? 1 : 0, share_bookings ? 1 : 0, share_packing ? 1 : 0, share_budget ? 1 : 0, share_collab ? 1 : 0, expiresAt, tripId,
-        );
+        await this.shareTokens.updateFlagsByTrip(tripId, {
+          share_map: share_map ? 1 : 0,
+          share_bookings: share_bookings ? 1 : 0,
+          share_packing: share_packing ? 1 : 0,
+          share_budget: share_budget ? 1 : 0,
+          share_collab: share_collab ? 1 : 0,
+          share_travel_only: share_travel_only ? 1 : 0,
+          share_hide_images: share_hide_images ? 1 : 0,
+          expires_at: expiresAt,
+        });
         return { token: existing.token, created: false };
       }
 
       const token = crypto.randomBytes(24).toString('base64url');
-      this.dbs.run(
-        'INSERT INTO share_tokens (trip_id, token, created_by, share_map, share_bookings, share_packing, share_budget, share_collab, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        tripId, token, userId, share_map ? 1 : 0, share_bookings ? 1 : 0, share_packing ? 1 : 0, share_budget ? 1 : 0, share_collab ? 1 : 0, expiresAt,
-      );
+      await this.shareTokens.insertNew({
+        trip_id: tripId,
+        token,
+        created_by: userId,
+        share_map: share_map ? 1 : 0,
+        share_bookings: share_bookings ? 1 : 0,
+        share_packing: share_packing ? 1 : 0,
+        share_budget: share_budget ? 1 : 0,
+        share_collab: share_collab ? 1 : 0,
+        share_travel_only: share_travel_only ? 1 : 0,
+        share_hide_images: share_hide_images ? 1 : 0,
+        expires_at: expiresAt,
+      });
       return { token, created: true };
     });
   }
@@ -110,25 +290,27 @@ export class ShareService {
   /**
    * Returns share token info for a trip, or null if no share link exists.
    */
-  get(tripId: string): ShareTokenInfo | null {
-    const row = this.dbs.get<any>('SELECT * FROM share_tokens WHERE trip_id = ?', tripId);
+  async get(tripId: string): Promise<ShareTokenInfo | null> {
+    const row = await this.shareTokens.findRawByTrip(tripId);
     if (!row) return null;
     return {
       token: row.token,
-      created_at: row.created_at,
+      created_at: row.created_at ?? '',
       share_map: !!row.share_map,
       share_bookings: !!row.share_bookings,
       share_packing: !!row.share_packing,
       share_budget: !!row.share_budget,
       share_collab: !!row.share_collab,
+      share_travel_only: !!row.share_travel_only,
+      share_hide_images: !!row.share_hide_images,
     };
   }
 
   /**
    * Deletes the share token for a trip.
    */
-  remove(tripId: string): void {
-    this.dbs.run('DELETE FROM share_tokens WHERE trip_id = ?', tripId);
+  async remove(tripId: string): Promise<void> {
+    await this.shareTokens.deleteByTrip(tripId);
   }
 
   /**
@@ -140,89 +322,117 @@ export class ShareService {
    * is never even queried. share_map covers the whole itinerary: days, their
    * assignments/notes, and the place list with coordinates, addresses and notes.
    */
-  getSharedTripData(token: string): Record<string, any> | null {
-    const shareRow = this.dbs.get<any>(
-      "SELECT * FROM share_tokens WHERE token = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
-      token,
-    );
+  /**
+   * The ordered stops of every public booking on the trip, by booking id.
+   *
+   * One query for the lot rather than one per booking: the map draws the
+   * route from these, and a trip with forty bookings is not forty round trips
+   * to the database.
+   */
+  private async publicEndpointsByReservation(tripId: number): Promise<Map<number, Array<Record<string, unknown>>>> {
+    const rows = await this.reservationsRepo.listEndpointsForShare(tripId);
+    const out = new Map<number, Array<Record<string, unknown>>>();
+    for (const { reservation_id, ...endpoint } of rows) {
+      if (!out.has(reservation_id)) out.set(reservation_id, []);
+      out.get(reservation_id)!.push(endpoint);
+    }
+    return out;
+  }
+
+  async getSharedTripData(token: string): Promise<Record<string, any> | null> {
+    const shareRow = await this.shareTokens.findValidByToken(token);
     if (!shareRow) return null;
 
     const tripId = shareRow.trip_id;
 
     // Trip
-    const trip = this.dbs.get(
-      'SELECT id, title, description, start_date, end_date, cover_image, currency FROM trips WHERE id = ?',
-      tripId,
-    );
+    const trip = await this.trips.findPublicForShare(tripId);
     if (!trip) return null;
 
+    // A section whose addon is off for this trip is not shared, whatever the
+    // link allows, and the page is told so through the same flags it reads.
+    const on = async (addonId: string) => this.addons.isEnabledForTrip(tripId, addonId);
     const permissions = {
       share_map: !!shareRow.share_map,
       share_bookings: !!shareRow.share_bookings,
-      share_packing: !!shareRow.share_packing,
-      share_budget: !!shareRow.share_budget,
-      share_collab: !!shareRow.share_collab,
+      share_packing: !!shareRow.share_packing && (await on(ADDON_IDS.PACKING)),
+      share_budget: !!shareRow.share_budget && (await on(ADDON_IDS.BUDGET)),
+      share_collab: !!shareRow.share_collab && (await on(ADDON_IDS.COLLAB)),
+      share_travel_only: !!shareRow.share_travel_only,
+      share_hide_images: !!shareRow.share_hide_images,
     };
 
     // Itinerary — days with assignments/notes, and the place pool
-    let days: any[] = [];
+    let days: PublicDay[] = [];
     let assignments: Record<number, any[]> = {};
-    let dayNotes: Record<number, any[]> = {};
+    let dayNotes: Record<number, PublicDayNote[]> = {};
     let places: any[] = [];
     if (permissions.share_map) {
-      days = this.dbs.all<any>('SELECT * FROM days WHERE trip_id = ? ORDER BY day_number ASC', tripId);
-      const dayIds = days.map(d => d.id);
+      // Number, date and title only: the day's own notes are the planner's, and
+      // the shared page never shows them.
+      days = (await this.days.listByTrip(tripId)).map(publicDay);
+      const dayIds = days.map((d) => d.id);
 
       if (dayIds.length > 0) {
-        const ph = dayIds.map(() => '?').join(',');
-        const allAssignments = this.dbs.all<any>(`
-          SELECT da.*, p.id as place_id, p.name as place_name, p.description as place_description,
-            p.lat, p.lng, p.address, p.category_id, p.price, p.currency as place_currency,
-            COALESCE(da.assignment_time, p.place_time) as place_time,
-            COALESCE(da.assignment_end_time, p.end_time) as end_time,
-            p.duration_minutes, p.notes as place_notes, p.image_url, p.transport_mode,
-            c.name as category_name, c.color as category_color, c.icon as category_icon
-          FROM day_assignments da
-          JOIN places p ON da.place_id = p.id
-          LEFT JOIN categories c ON p.category_id = c.id
-          WHERE da.day_id IN (${ph})
-          ORDER BY da.order_index ASC, da.created_at ASC
-        `, ...dayIds);
+        const allAssignments = await this.dayAssignments.listPublicForShare(dayIds);
 
-        const placeIds = [...new Set(allAssignments.map((a: any) => a.place_id))];
-        const tagsByPlace = this.queryHelpers.loadTagsByPlaceIds(placeIds, { compact: true });
+        const placeIds = [...new Set(allAssignments.map((a) => a.place_id))];
+        const tagsByPlace = await this.queryHelpers.loadTagsByPlaceIds(placeIds, { compact: true });
 
         const byDay: Record<number, any[]> = {};
-        for (const a of allAssignments as any[]) {
+        for (const a of allAssignments) {
           if (!byDay[a.day_id]) byDay[a.day_id] = [];
           byDay[a.day_id].push({
-            id: a.id, day_id: a.day_id, order_index: a.order_index, notes: a.notes,
+            id: a.id,
+            day_id: a.day_id,
+            order_index: a.order_index,
+            notes: a.notes,
+            // The shared page shows the booking as its own chip on the day, so it needs
+            // to know which stop is that booking and leave it out of the list.
+            accommodation_id: a.accommodation_id ?? null,
             place: {
-              id: a.place_id, name: a.place_name, description: a.place_description,
-              lat: a.lat, lng: a.lng, address: a.address, category_id: a.category_id,
-              price: a.price, place_time: a.place_time, end_time: a.end_time,
-              image_url: rewritePlacePhotoUrl(a.image_url, token), transport_mode: a.transport_mode,
-              category: a.category_id ? { id: a.category_id, name: a.category_name, color: a.category_color, icon: a.category_icon } : null,
+              id: a.place_id,
+              name: a.place_name,
+              description: a.place_description,
+              lat: a.lat,
+              lng: a.lng,
+              address: a.address,
+              category_id: a.category_id,
+              price: a.price,
+              place_time: a.place_time,
+              end_time: a.end_time,
+              duration_minutes: a.duration_minutes,
+              notes: a.place_notes,
+              website: publicHttpUrl(a.website),
+              phone: a.phone,
+              image_url: rewritePlacePhotoUrl(a.image_url, token),
+              transport_mode: a.transport_mode,
+              category: a.category_id
+                ? { id: a.category_id, name: a.category_name, color: a.category_color, icon: a.category_icon }
+                : null,
               tags: tagsByPlace[a.place_id] ?? [],
-            }
+            },
           });
         }
         assignments = byDay;
 
-        const allNotes = this.dbs.all<any>(`SELECT * FROM day_notes WHERE day_id IN (${ph}) ORDER BY sort_order ASC, created_at ASC`, ...dayIds);
-        const notesByDay: Record<number, any[]> = {};
-        for (const n of allNotes as any[]) {
+        const allNotes = await this.dayNotes.listByDayIds(dayIds);
+        const notesByDay: Record<number, PublicDayNote[]> = {};
+        for (const n of allNotes) {
           if (!notesByDay[n.day_id]) notesByDay[n.day_id] = [];
-          notesByDay[n.day_id].push(n);
+          notesByDay[n.day_id].push(publicDayNote(n));
         }
         dayNotes = notesByDay;
       }
 
-      places = this.dbs.all<any>(`
-        SELECT p.*, c.name as category_name, c.color as category_color, c.icon as category_icon
-        FROM places p LEFT JOIN categories c ON p.category_id = c.id
-        WHERE p.trip_id = ? ORDER BY p.created_at DESC
-      `, tripId).map((p) => ({ ...p, image_url: rewritePlacePhotoUrl(p.image_url, token) }));
+      // Named columns, not p.*: the pool used to travel whole, which put the
+      // owner's booking notes on the place, the Google ids and the import
+      // bookkeeping in front of anybody holding the link (#2320).
+      places = (await this.places.listPublicForShare(tripId)).map((p) => ({
+        ...p,
+        image_url: rewritePlacePhotoUrl(p.image_url, token),
+        website: publicHttpUrl(p.website),
+      }));
     }
 
     // Bookings — reservations carry per-day positions so the client can render
@@ -230,12 +440,7 @@ export class ShareService {
     let reservations: any[] = [];
     let accommodations: unknown[] = [];
     if (permissions.share_bookings) {
-      const dayPositions = this.dbs.all<{ reservation_id: number; day_id: number; position: number }>(`
-        SELECT rdp.reservation_id, rdp.day_id, rdp.position
-        FROM reservation_day_positions rdp
-        JOIN reservations r ON rdp.reservation_id = r.id
-        WHERE r.trip_id = ?
-      `, tripId);
+      const dayPositions = await this.reservationsRepo.listDayPositionsForShare(tripId);
 
       const posMap = new Map<number, Record<number, number>>();
       for (const dp of dayPositions) {
@@ -244,37 +449,39 @@ export class ShareService {
       }
       // The alias is not cosmetic: the visibility predicate qualifies its column,
       // and this query had no alias to qualify against.
-      reservations = this.dbs.all<any>(
-        `SELECT r.* FROM reservations r
-         WHERE r.trip_id = ? AND ${publicReservationSql('r')}
-         ORDER BY r.reservation_time ASC`, tripId)
-        .map((r) => ({ ...r, day_positions: posMap.get(r.id) ?? null }));
+      // Named columns here too. r.* carried the confirmation number, the
+      // import bookkeeping and the raw metadata — and the metadata is where
+      // an imported ticket keeps its seat and its record locator. A public
+      // link shows what the booking is, not what it would take to change it
+      // (#2320). The endpoints ride along, since the map draws from them.
+      const endpoints = await this.publicEndpointsByReservation(tripId);
+      reservations = (await this.reservationsRepo.listPublicForShare(tripId)).map((r) => ({
+        ...r,
+        url: publicHttpUrl(r.url),
+        metadata: publicReservationMetadata(r.metadata),
+        endpoints: endpoints.get(r.id) ?? [],
+        day_positions: posMap.get(r.id) ?? null,
+      }));
 
-      accommodations = this.dbs.all(`
-        SELECT a.*, p.name as place_name, p.address as place_address, p.lat as place_lat, p.lng as place_lng
-        FROM day_accommodations a JOIN places p ON a.place_id = p.id
-        WHERE a.trip_id = ? AND ${publicStaySql('a')}
-      `, tripId);
+      accommodations = await this.reservationsRepo.listPublicAccommodationsForShare(tripId);
     }
 
     // Packing — a public viewer is neither owner nor recipient, so only Common items
     // may surface; never a co-member's private/personal packing items (#858).
+    // The three lists below go out through their allow-lists (share-public.helpers):
+    // the rows carry owner ids, private notes and ticket data the page never reads.
     const packing = permissions.share_packing
-      ? this.dbs.all('SELECT * FROM packing_items WHERE trip_id = ? AND is_private = 0 ORDER BY sort_order ASC', tripId)
+      ? (await this.packingItems.listPublicForShare(tripId)).map(publicPackingItem)
       : [];
 
     // Budget
     const budget = permissions.share_budget
-      ? this.dbs.all('SELECT * FROM budget_items WHERE trip_id = ? ORDER BY category ASC', tripId)
+      ? (await this.budgetItems.listPublicForShare(tripId)).map(publicBudgetItem)
       : [];
-
-    // Categories are a shared global pool (the authed /api/categories list is
-    // equally unscoped), so the public payload returns them all too.
-    const categories = this.dbs.all('SELECT * FROM categories');
 
     // Collab messages (only if owner chose to share)
     const collabMessages = permissions.share_collab
-      ? this.dbs.all('SELECT m.*, u.username, u.avatar FROM collab_messages m JOIN users u ON m.user_id = u.id WHERE m.trip_id = ? AND m.deleted = 0 ORDER BY m.created_at', tripId)
+      ? (await this.collabMessages.listPublicForShare(tripId)).map(publicCollabMessage)
       : [];
 
     // Display currency the share owner sees in their Costs view. A public viewer has
@@ -286,9 +493,8 @@ export class ShareService {
     // honours per-user → admin-default; we then fall back to trip currency → EUR
     // (`||` on purpose: an empty-string trip currency also falls back).
     let baseCurrency = (trip as { currency?: string }).currency || 'EUR';
-    const ownerSettings: Record<string, unknown> = shareRow.created_by != null
-      ? this.settings.getUserSettings(shareRow.created_by)
-      : {};
+    const ownerSettings: Record<string, unknown> =
+      shareRow.created_by != null ? await this.settings.getUserSettings(shareRow.created_by) : {};
     const ownerDefault = ownerSettings['default_currency'];
     if (typeof ownerDefault === 'string' && ownerDefault.trim()) {
       baseCurrency = ownerDefault.trim();
@@ -305,11 +511,27 @@ export class ShareService {
     const ownerCartoKey = ownerSettings['carto_api_key'];
     const cartoApiKey = typeof ownerCartoKey === 'string' ? ownerCartoKey.trim() : '';
 
+    // The owner's narrowing options (#1712) apply last, over what the flags
+    // above already let through.
+    let view = { assignments, days, dayNotes, places, reservations };
+    if (permissions.share_travel_only) {
+      const stayPlaceIds = new Set(await this.reservationsRepo.listPublicStayPlaceIdsForShare(tripId));
+      view = travelOnly(view, stayPlaceIds);
+    }
+    if (permissions.share_hide_images) view = withoutImages(view);
+
     return {
-      trip, baseCurrency, cartoApiKey, categories, permissions,
-      days, assignments, dayNotes, places,
-      reservations, accommodations,
-      packing, budget,
+      trip,
+      baseCurrency,
+      cartoApiKey,
+      // Only the categories of the places that went out, read after the narrowing
+      // above so a place the link hides does not leave its category behind.
+      categories: categoriesInUse(view.places, view.assignments),
+      permissions,
+      ...view,
+      accommodations,
+      packing,
+      budget,
       collab: collabMessages,
     };
   }
@@ -324,19 +546,18 @@ export class ShareService {
    * mirroring the authenticated bytes endpoint.
    */
   async getSharedPlacePhotoKey(token: string, placeId: string): Promise<string | null> {
-    const shareRow = this.dbs.get<{ trip_id: string; share_map: number }>(
-      "SELECT trip_id, share_map FROM share_tokens WHERE token = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
-      token,
-    );
+    const shareRow = await this.shareTokens.findTripAndShareMapByToken(token);
     if (!shareRow) return null;
+    // A link that leaves the photos out (#1712) does not serve them either.
+    if (shareRow.share_hide_images) return null;
     // Place photos belong to the map/itinerary section — withhold them when the
     // owner disabled the map, matching getSharedTripData which no longer returns
     // the places (and thus their ids) in that case.
     if (!shareRow.share_map) return null;
 
     const expectedUrl = `${PLACE_PHOTO_PROXY_PREFIX}${encodeURIComponent(placeId)}/bytes`;
-    const place = this.dbs.get('SELECT 1 FROM places WHERE trip_id = ? AND image_url = ?', shareRow.trip_id, expectedUrl);
-    if (!place) return null;
+    const exists = await this.places.existsByTripAndImageUrl(shareRow.trip_id, expectedUrl);
+    if (!exists) return null;
 
     return this.photoCache.serveKey(placeId);
   }

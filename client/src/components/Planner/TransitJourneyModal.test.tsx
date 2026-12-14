@@ -6,6 +6,7 @@ import { useAuthStore } from '../../store/authStore'
 import { useSettingsStore } from '../../store/settingsStore'
 import { buildUser, buildReservation } from '../../../tests/helpers/factories'
 import TransitJourneyModal from './TransitJourneyModal'
+import MTransitJourneySheet from '../../mobile/screens/trip/sheets/MTransitJourneySheet'
 
 function makeReservation() {
   return {
@@ -25,6 +26,9 @@ function makeReservation() {
     ],
   } as any
 }
+
+/** The journey's title in the head band, a button that turns into the rename field. */
+const titleButton = () => screen.getByRole('button', { name: /^Fernsehturm/ })
 
 function makeProps(overrides = {}) {
   return {
@@ -57,12 +61,25 @@ describe('TransitJourneyModal', () => {
     expect(screen.getByText(/BVG/)).toBeInTheDocument()
   })
 
+  it('FE-PLANNER-TRANSITJOURNEY-019: keeps room for both desktop stops beside a long line name', () => {
+    const reservation = makeReservation()
+    const line = 'Melbourne Airport Express via Southern Cross'
+    reservation.metadata.transit.legs[1] = { ...reservation.metadata.transit.legs[1], line, line_text_color: undefined }
+    render(<TransitJourneyModal {...makeProps({ reservation })} />)
+
+    const label = screen.getByText(line)
+    expect(label.parentElement).toHaveStyle({ maxInlineSize: '40%', color: '#fff' })
+    expect(label).toHaveClass('[overflow-wrap:anywhere]')
+    expect(screen.getAllByText('Alexanderplatz').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Zoo').length).toBeGreaterThan(0)
+  })
+
   it('FE-PLANNER-TRANSITJOURNEY-002: inline title rename + notes save as a minimal field payload', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn().mockResolvedValue({})
     render(<TransitJourneyModal {...makeProps({ onSave })} />)
-    // The title renames inline in the header via its pencil.
-    await user.click(screen.getByLabelText('Edit'))
+    // The title renames inline in the header: a click on it opens the field.
+    await user.click(titleButton())
     const titleInput = screen.getByDisplayValue('Fernsehturm → Zoo')
     await user.clear(titleInput)
     await user.type(titleInput, 'Zum Zoo')
@@ -145,7 +162,8 @@ describe('TransitJourneyModal', () => {
     expect(screen.queryByRole('button', { name: /^Delete$/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Change route/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Save$/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Close/ })).toBeInTheDocument()
+    // The round X in the head band and the Close that finishes the footer.
+    expect(screen.getAllByRole('button', { name: /^Close$/ })).toHaveLength(2)
   })
 
   it('FE-PLANNER-TRANSITJOURNEY-009: metadata stored as a JSON string is parsed into the itinerary', () => {
@@ -177,7 +195,7 @@ describe('TransitJourneyModal', () => {
   it('FE-PLANNER-TRANSITJOURNEY-012: Escape while renaming restores the previous title', async () => {
     const user = userEvent.setup()
     render(<TransitJourneyModal {...makeProps()} />)
-    await user.click(screen.getByLabelText('Edit'))
+    await user.click(titleButton())
     const input = screen.getByDisplayValue('Fernsehturm → Zoo')
     await user.clear(input)
     await user.type(input, 'Scrapped')
@@ -191,7 +209,7 @@ describe('TransitJourneyModal', () => {
   it('FE-PLANNER-TRANSITJOURNEY-013: blurring the title input closes inline editing but keeps the typed name', async () => {
     const user = userEvent.setup()
     render(<TransitJourneyModal {...makeProps()} />)
-    await user.click(screen.getByLabelText('Edit'))
+    await user.click(titleButton())
     const input = screen.getByDisplayValue('Fernsehturm → Zoo')
     await user.clear(input)
     await user.type(input, 'Zum Zoo')
@@ -214,17 +232,7 @@ describe('TransitJourneyModal', () => {
   })
 })
 
-describe('TransitJourneyModal (mobile viewport)', () => {
-  const desktopWidth = window.innerWidth
-
-  beforeEach(() => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 420 })
-  })
-
-  afterEach(() => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: desktopWidth })
-  })
-
+describe('MTransitJourneySheet', () => {
   function makeMobileReservation() {
     const res = makeReservation()
     res.metadata = {
@@ -246,26 +254,56 @@ describe('TransitJourneyModal (mobile viewport)', () => {
     return res
   }
 
-  it('FE-PLANNER-TRANSITJOURNEY-015: renders the per-leg rail with platform, headsign and meta line', () => {
-    render(<TransitJourneyModal {...makeProps({ reservation: makeMobileReservation() })} />)
+  it('FE-PLANNER-TRANSITJOURNEY-015: renders the per-leg rail with platform, headsign and separate facts', () => {
+    render(<MTransitJourneySheet {...makeProps({ reservation: makeMobileReservation() })} />)
     expect(screen.getByText('U2')).toBeInTheDocument()
     expect(screen.getByText(/Platform 2/)).toBeInTheDocument()
     expect(screen.getByText('Ruhleben')).toBeInTheDocument()
-    // mins · stops · agency collapse into one quiet line.
-    expect(screen.getByText(/24 min · 6 stops · BVG/)).toBeInTheDocument()
+    expect(screen.getByText('24 min')).toBeInTheDocument()
+    expect(screen.getByText('6 stops')).toBeInTheDocument()
+    expect(screen.getByText('BVG')).toBeInTheDocument()
     expect(screen.getByText('08:36')).toBeInTheDocument()
     // The meta-less leg falls back to its mode as the badge and shows no meta line.
     expect(screen.getByText('BUS')).toBeInTheDocument()
     expect(screen.getByText('Kudamm')).toBeInTheDocument()
   })
 
-  it('FE-PLANNER-TRANSITJOURNEY-016: mobile stat tiles stay iconless but keep value + caption', () => {
-    render(<TransitJourneyModal {...makeProps({ reservation: makeMobileReservation() })} />)
+  it('FE-PLANNER-TRANSITJOURNEY-020: wraps a long phone badge while keeping its headsign visible', () => {
+    const reservation = makeMobileReservation()
+    const line = 'Melbourne Airport Express via Southern Cross'
+    reservation.metadata.transit.legs[1] = { ...reservation.metadata.transit.legs[1], line, line_text_color: undefined }
+    render(<MTransitJourneySheet {...makeProps({ reservation })} />)
+
+    const label = screen.getByText(line)
+    expect(label.parentElement).toHaveStyle({ maxInlineSize: '40%', color: '#fff' })
+    expect(label).toHaveClass('[overflow-wrap:anywhere]')
+    expect(screen.getByText('Ruhleben')).toBeInTheDocument()
+  })
+
+  it('FE-PLANNER-TRANSITJOURNEY-016: shows mobile route facts and keeps deletion behind More', async () => {
+    const user = userEvent.setup()
+    render(<MTransitJourneySheet {...makeProps({ reservation: makeMobileReservation() })} />)
     expect(screen.getByText('Transfers')).toBeInTheDocument()
     expect(screen.getByText('Walking')).toBeInTheDocument()
     expect(screen.getByText('1')).toBeInTheDocument()
-    // Delete collapses to an icon-only button on a phone.
-    const deleteBtn = screen.getByRole('button', { name: 'Delete' })
-    expect(deleteBtn.textContent?.trim()).toBe('')
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'More' }))
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeVisible()
+  })
+
+  it('opens the mobile journey in read mode and saves name and notes from the separate form', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn().mockResolvedValue({})
+    render(<MTransitJourneySheet {...makeProps({ reservation: makeMobileReservation(), onSave })} />)
+
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }))
+    const title = screen.getByDisplayValue('Fernsehturm → Zoo')
+    await user.clear(title)
+    await user.type(title, 'To the zoo')
+    await user.type(screen.getByRole('textbox', { name: 'Notes' }), 'Meet on the platform')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(onSave).toHaveBeenCalledWith({ title: 'To the zoo', notes: 'Meet on the platform' })
   })
 })

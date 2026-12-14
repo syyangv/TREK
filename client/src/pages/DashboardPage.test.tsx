@@ -17,8 +17,10 @@ beforeEach(() => {
   // 2026-07-01..07-10) so the dashboard's past/upcoming/spotlight split is stable
   // regardless of the wall clock — otherwise these tests break once the date
   // rolls past the hardcoded fixture window. shouldAdvanceTime keeps userEvent
-  // and async waitFor working under fake timers.
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  // and async waitFor working under fake timers. Only the clock is faked: the
+  // IndexedDB stand-in schedules its requests on timers, and a fake one left
+  // pending when a test ends stalls every later write to the offline cache.
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-07-05T12:00:00Z'));
   resetAllStores();
   // Seed auth with authenticated user
@@ -40,7 +42,16 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
+
+function mockFinePointer() {
+  const matchMedia = window.matchMedia.bind(window);
+  vi.stubGlobal('matchMedia', (query: string) => {
+    const result = matchMedia(query);
+    return query === '(pointer: fine)' ? { ...result, matches: true } : result;
+  });
+}
 
 describe('DashboardPage', () => {
   describe('FE-PAGE-DASH-001: Unauthenticated user is redirected', () => {
@@ -98,7 +109,8 @@ describe('DashboardPage', () => {
   });
 
   describe('FE-PAGE-DASH-005: Create Trip button opens TripFormModal', () => {
-    it('clicking New Trip button opens the trip form modal', async () => {
+    it.each(['mouse', 'touch'])('PR-3305: opening the trip form sets the right focus for %s', async (pointer) => {
+      if (pointer === 'mouse') mockFinePointer();
       const user = userEvent.setup();
       render(<DashboardPage />);
 
@@ -108,10 +120,9 @@ describe('DashboardPage', () => {
 
       await user.click(screen.getAllByRole('button', { name: /new trip/i })[0]);
 
-      // TripFormModal opens — "Create New Trip" appears in heading and submit button
-      await waitFor(() => {
-        expect(screen.getAllByText(/create new trip/i).length).toBeGreaterThan(0);
-      });
+      const dialog = await screen.findByRole('dialog', { name: 'Create New Trip' });
+      const target = pointer === 'mouse' ? within(dialog).getByPlaceholderText(/summer in japan/i) : dialog;
+      expect(target).toHaveFocus();
     });
   });
 
@@ -251,7 +262,8 @@ describe('DashboardPage', () => {
   });
 
   describe('FE-PAGE-DASH-012: Edit trip opens form with pre-filled data', () => {
-    it('clicking edit on a trip card opens TripFormModal with trip title pre-filled', async () => {
+    it('PR-3305: focuses the prefilled title when editing a trip', async () => {
+      mockFinePointer();
       const user = userEvent.setup();
       render(<DashboardPage />);
 
@@ -264,7 +276,7 @@ describe('DashboardPage', () => {
 
       await waitFor(() => {
         const titleInput = screen.getByDisplayValue('Paris Adventure');
-        expect(titleInput).toBeInTheDocument();
+        expect(titleInput).toHaveFocus();
       });
     });
   });
@@ -1054,6 +1066,49 @@ describe('DashboardPage', () => {
       // restore variant tell themselves apart.
       expect(restore.querySelector('svg')?.getAttribute('class')).toContain('archive-restore');
       expect(card.querySelector('[aria-label="Archive"]')).toBeNull();
+    });
+  });
+
+  describe('FE-PAGE-DASH-2190: trip search', () => {
+    it('finds trips across filters by title and date, and by a place on them, then clears', async () => {
+      const oldTrip = buildTrip({ id: 77, title: 'Old Rome Trip', start_date: '2024-05-01', end_date: '2024-05-07', is_archived: 1 });
+      const philly = buildTrip({ id: 78, title: 'East Coast', start_date: '2026-09-01', end_date: '2026-09-07' });
+      server.use(
+        http.get('/api/trips', ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get('archived')) return HttpResponse.json({ trips: [oldTrip] });
+          return HttpResponse.json({ trips: [buildTrip({ title: 'Paris Adventure', start_date: '2026-07-01', end_date: '2026-07-10' }), philly] });
+        }),
+        http.get('/api/trips/search', ({ request }) => {
+          const q = new URL(request.url).searchParams.get('q');
+          return HttpResponse.json({ matches: q === 'diner' ? [{ trip_id: 78, places: ["Dante's Diner"] }] : [] });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<DashboardPage />);
+      await waitFor(() => expect(screen.getAllByText('Paris Adventure')[0]).toBeInTheDocument());
+
+      const box = screen.getByRole('searchbox', { name: 'Search all trips by title, date or place' });
+      await user.type(box, 'rome');
+      // The archived trip shows up without switching the filter.
+      expect(await screen.findByText('Old Rome Trip')).toBeInTheDocument();
+
+      await user.clear(box);
+      await user.type(box, 'may 2024');
+      expect(await screen.findByText('Old Rome Trip')).toBeInTheDocument();
+
+      await user.clear(box);
+      await user.type(box, 'diner');
+      expect(await screen.findByText("Dante's Diner")).toBeInTheDocument();
+      expect(screen.getByText('East Coast')).toBeInTheDocument();
+
+      await user.clear(box);
+      await user.type(box, 'zzzz');
+      expect(await screen.findByText('No trip matches “zzzz”')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Clear search' }));
+      expect(box).toHaveValue('');
+      expect(screen.queryByText('Old Rome Trip')).not.toBeInTheDocument();
     });
   });
 });

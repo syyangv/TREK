@@ -1,34 +1,24 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Headers,
-  HttpException,
-  Param,
-  Post,
-  Put,
-  UseGuards,
-} from '@nestjs/common';
+import type { TripAccess } from '../../db/repositories/Trips.repository';
 import type { User } from '../../types';
-import { ReservationsService } from './reservations.service';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
+import { CurrentUser } from '../auth-core/current-user.decorator';
+import { JwtAuthGuard } from '../auth-core/jwt-auth.guard';
 import { RequirePermission, TripAccessGuard } from '../permissions/trip-access.guard';
 import { Trip } from '../permissions/trip.decorator';
-import type { TripAccess } from '../database/database.service';
-import { AirtrailLinkService } from '../integrations/airtrail-link.service';
+import { withoutOrigin } from './reservation-origin.contract';
+import { ReservationWritesService } from './reservation-writes.service';
 import {
   ReservationCreateDto,
   ReservationUpdateDto,
   ReservationPositionsDto,
   ReservationTravelersDto,
 } from './reservations.dto';
+import { ReservationsService } from './reservations.service';
+import { Body, Controller, Delete, Get, Headers, HttpException, Param, Post, Put, UseGuards } from '@nestjs/common';
 
 type ReservationBody = Record<string, unknown> & {
   title?: string;
   type?: string;
-  create_budget_entry?: { total_price?: number; category?: string };
+  create_budget_entry?: { total_price?: number; category?: string; currency?: string | null };
 };
 
 /**
@@ -38,6 +28,8 @@ type ReservationBody = Record<string, unknown> & {
  * trip access (404), 'reservation_edit' permission (403), create 201 / rest 200,
  * the bespoke 404 bodies, the accommodation + budget side effects, the booking
  * notifications, and all WebSocket broadcasts with the forwarded X-Socket-Id.
+ * Create, edit, delete and reorder run the use cases of ReservationWritesService,
+ * which the MCP tools share, so both surfaces send the same events.
  * Invalid bodies (missing title, non-array positions/user_ids) now 400 through
  * the global ZodValidationPipe envelope instead of the bespoke strings.
  * /positions is declared before /:id so it wins over the param.
@@ -50,20 +42,17 @@ type ReservationBody = Record<string, unknown> & {
 export class ReservationsController {
   constructor(
     private readonly reservations: ReservationsService,
-    // Injected from AirtrailCoreModule — the split that retired airtrail.bridge.
-    private readonly airtrailLink: AirtrailLinkService,
+    private readonly writes: ReservationWritesService,
   ) {}
 
-
-
   @Get()
-  list(@CurrentUser() user: User, @Param('tripId') tripId: string) {
-    return { reservations: this.reservations.list(tripId) };
+  async list(@CurrentUser() user: User, @Param('tripId') tripId: string) {
+    return { reservations: await this.reservations.list(tripId) };
   }
 
   @RequirePermission('reservation_edit')
   @Post()
-  create(
+  async create(
     @CurrentUser() user: User,
     @Trip() trip: TripAccess,
     @Param('tripId') tripId: string,
@@ -71,27 +60,27 @@ export class ReservationsController {
     @Headers('x-socket-id') socketId?: string,
   ) {
     const body = rawBody as ReservationBody & { title: string };
-    if (body.create_assignment === true && !this.reservations.canEditDay(trip, user)) {
+    // Fork-only: scheduling the extra day stop mutates the day plan, so it needs
+    // day_edit on top of the reservation_edit this route already demands.
+    if (body.create_assignment === true && !(await this.reservations.canEditDay(trip, user))) {
       throw new HttpException({ error: 'No permission' }, 403);
     }
-    this.rejectForeignReferences(tripId, body);
-    const { reservation, accommodationCreated, assignmentCreated } = this.reservations.create(tripId, body as never);
-    if (accommodationCreated) {
-      this.reservations.broadcast(tripId, 'accommodation:created', {}, socketId);
-    }
-    if (assignmentCreated) {
-      this.reservations.broadcast(tripId, 'assignment:created', { assignment: assignmentCreated }, socketId);
-      this.reservations.reconcileAssignments(tripId, socketId);
-    }
-    this.reservations.syncBudgetOnCreate(tripId, reservation.id, body.title, body.type, body.create_budget_entry, socketId);
-    this.reservations.broadcast(tripId, 'reservation:created', { reservation }, socketId);
-    this.reservations.notifyBookingChange(tripId, user.id, body.title, body.type ?? '');
-    return { reservation };
+    await this.rejectForeignReferences(tripId, body);
+    // Before the writes: the price keeps the currency it was quoted in,
+    // at a rate frozen now (#2525).
+    const budgetEntry = await this.reservations.withFrozenRate(tripId, body.create_budget_entry);
+    // The booking and its linked cost are one write.
+    return this.writes.createBooking(
+      tripId,
+      withoutOrigin(body) as never,
+      budgetEntry,
+      this.writes.restWriter(tripId, user, socketId),
+    );
   }
 
   @RequirePermission('reservation_edit')
   @Put('positions')
-  updatePositions(
+  async updatePositions(
     @CurrentUser() user: User,
     @Param('tripId') tripId: string,
     @Body() body: ReservationPositionsDto,
@@ -99,90 +88,77 @@ export class ReservationsController {
   ) {
     // The legacy signature declares day_plan_position required, but the wire
     // contract tolerates absent values (bind NULL) — see the shared schema.
-    this.reservations.updatePositions(tripId, body.positions as { id: number; day_plan_position: number }[], body.day_id);
-    this.reservations.broadcast(tripId, 'reservation:positions', { positions: body.positions, day_id: body.day_id }, socketId);
+    await this.writes.reorderBookings(
+      tripId,
+      body.positions as { id: number; day_plan_position: number }[],
+      body.day_id,
+      this.writes.restWriter(tripId, user, socketId),
+    );
     return { success: true };
   }
 
   @RequirePermission('reservation_edit')
   @Put(':id')
-  update(
+  async update(
     @CurrentUser() user: User,
+    @Trip() trip: TripAccess,
     @Param('tripId') tripId: string,
     @Param('id') id: string,
     @Body() rawBody: ReservationUpdateDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
     const body = rawBody as ReservationBody;
-    const trip = body.create_assignment === true
-      ? this.reservations.verifyTripAccess(tripId, user.id)
-      : null;
-    if (body.create_assignment === true && (!trip || !this.reservations.canEditDay(trip, user))) {
+    if (body.create_assignment === true && !(await this.reservations.canEditDay(trip, user))) {
       throw new HttpException({ error: 'No permission' }, 403);
     }
-    const current = this.reservations.getReservation(id, tripId);
+    const current = await this.reservations.getReservation(id, tripId);
     if (!current) {
       throw new HttpException({ error: 'Reservation not found' }, 404);
     }
-    this.rejectForeignReferences(tripId, body);
-    const { reservation, accommodationChanged, assignmentCreated } = this.reservations.update(id, tripId, body as never, current as never);
-    if (accommodationChanged) {
-      this.reservations.broadcast(tripId, 'accommodation:updated', {}, socketId);
-    }
-    if (assignmentCreated) {
-      this.reservations.broadcast(tripId, 'assignment:created', { assignment: assignmentCreated }, socketId);
-      this.reservations.reconcileAssignments(tripId, socketId);
-    }
-    const cur = current as { title: string; type?: string };
-    this.reservations.syncBudgetOnUpdate(tripId, id, body.title ?? '', body.type, cur.title, cur.type, body.create_budget_entry, socketId);
-    this.reservations.broadcast(tripId, 'reservation:updated', { reservation }, socketId);
-    // Push a locally-edited AirTrail flight back to AirTrail (fire-and-forget,
-    // under the importer's credentials — see airtrailSync). #214
-    if ((reservation as any)?.external_source === 'airtrail' && (reservation as any)?.sync_enabled) {
-      void this.airtrailLink.pushReservationToAirtrail(Number((reservation as any).id), Number(tripId)).catch(() => {});
-    }
-    this.reservations.notifyBookingChange(tripId, user.id, body.title || cur.title, body.type || cur.type || '');
-    return { reservation };
+    await this.rejectForeignReferences(tripId, body);
+    // The booking and its linked cost are one write; a linked AirTrail flight is pushed back after it.
+    return this.writes.updateBooking(
+      id,
+      tripId,
+      body as never,
+      current,
+      body.create_budget_entry,
+      this.writes.restWriter(tripId, user, socketId),
+    );
   }
 
   @RequirePermission('reservation_edit')
   @Put(':id/travelers')
-  updateTravelers(
+  async updateTravelers(
     @CurrentUser() user: User,
     @Param('tripId') tripId: string,
     @Param('id') id: string,
     @Body() body: ReservationTravelersDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const result = this.reservations.setTravelers(id, tripId, body.user_ids);
+    const result = await this.reservations.setTravelers(id, tripId, body.user_ids);
     if (!result) {
       throw new HttpException({ error: 'Reservation not found' }, 404);
     }
-    this.reservations.broadcast(tripId, 'reservation:travelers-updated', { reservationId: Number(id), travelers: result.travelers }, socketId);
+    this.reservations.broadcast(
+      tripId,
+      'reservation:travelers-updated',
+      { reservationId: Number(id), travelers: result.travelers },
+      socketId,
+    );
     return { travelers: result.travelers, reservation: result.reservation };
   }
 
   @RequirePermission('reservation_edit')
   @Delete(':id')
-  remove(
+  async remove(
     @CurrentUser() user: User,
     @Param('tripId') tripId: string,
     @Param('id') id: string,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const { deleted, accommodationDeleted, deletedBudgetItemId } = this.reservations.remove(id, tripId);
-    if (!deleted) {
-      throw new HttpException({ error: 'Reservation not found' }, 404);
-    }
-    if (accommodationDeleted) {
-      this.reservations.broadcast(tripId, 'accommodation:deleted', { accommodationId: deleted.accommodation_id }, socketId);
-    }
-    if (deletedBudgetItemId) {
-      this.reservations.broadcast(tripId, 'budget:deleted', { itemId: deletedBudgetItemId }, socketId);
-    }
-    this.reservations.broadcast(tripId, 'reservation:deleted', { reservationId: Number(id) }, socketId);
-    this.reservations.notifyBookingChange(tripId, user.id, deleted.title, deleted.type || '');
-    return { success: true };
+    // A missing booking answers { error: 'Reservation not found' } with 404.
+    return this.writes.deleteBooking(id, tripId, this.writes.restWriter(tripId, user, socketId));
   }
 
   /**
@@ -192,11 +168,22 @@ export class ReservationsController {
    * and a foreign accommodation_id used to be stored verbatim and deleted with
    * the reservation. The MCP tools have refused foreign ids since they were
    * written; this is the REST half of the same rule.
+   *
+   * Two questions, two answers. Reaching into another trip is the older one and
+   * keeps its wording. An id that resolves to nothing at all is the other half
+   * of the same rule — it used to reach the statement and come back as the bare
+   * 500 SQLite's foreign keys produce (#2355) — and saying "not part of this
+   * trip" about an id that is part of nothing would send the caller looking in
+   * the wrong place.
    */
-  private rejectForeignReferences(tripId: string, body: ReservationBody): void {
-    const offenders = this.reservations.referencesOutsideTrip(tripId, body as never);
+  private async rejectForeignReferences(tripId: string, body: ReservationBody): Promise<void> {
+    const offenders = await this.reservations.referencesOutsideTrip(tripId, body as never);
     if (offenders.length > 0) {
       throw new HttpException({ error: `Not part of this trip: ${offenders.join(', ')}` }, 400);
+    }
+    const unknown = await this.reservations.unresolvedReferences(tripId, body as never);
+    if (unknown.length > 0) {
+      throw new HttpException({ error: `Unknown reference: ${unknown.join(', ')}` }, 400);
     }
   }
 }

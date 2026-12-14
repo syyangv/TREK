@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { LocalDriver } from '../../../../src/nest/storage/drivers/local.driver';
+import { MirrorDriver, type ReplicaFailure } from '../../../../src/nest/storage/drivers/mirror.driver';
+
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { LocalDriver } from '../../../../src/nest/storage/drivers/local.driver';
-import { MirrorDriver, type ReplicaFailure } from '../../../../src/nest/storage/drivers/mirror.driver';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 
 const tmpDirs: string[] = [];
 function makeTmpDir(): string {
@@ -27,7 +28,11 @@ async function put(driver: LocalDriver, key: string, body: string): Promise<void
   await driver.put(key, Readable.from(body));
 }
 
-function makeMirror(primary: LocalDriver, replicas: LocalDriver[], onReplicaFailure?: (f: ReplicaFailure) => void): MirrorDriver {
+function makeMirror(
+  primary: LocalDriver,
+  replicas: LocalDriver[],
+  onReplicaFailure?: (f: ReplicaFailure) => void,
+): MirrorDriver {
   return new MirrorDriver({ id: 'm', primary, replicas, tempDir: () => makeTmpDir(), onReplicaFailure });
 }
 
@@ -42,6 +47,20 @@ function emptyAsyncIterable(): AsyncIterable<never> {
 }
 
 describe('MirrorDriver.backfill', () => {
+  it.skipIf(process.platform === 'win32')('BKFL-MODE copies a prefix with the file mode its hook names', async () => {
+    const { driver: primary } = makeLocal('p');
+    const { driver: replica, root: replicaRoot } = makeLocal('r');
+    await put(primary, 'backups/a.zip', 'archive');
+    await put(primary, 'covers/c.jpg', 'cover');
+    const localFileModeFor = vi.fn((prefix: string) => (prefix === 'backups/' ? 0o600 : undefined));
+
+    await makeMirror(primary, [replica]).backfill(['backups/', 'covers/'], { ...HOOKS, localFileModeFor });
+
+    expect(localFileModeFor).toHaveBeenCalledWith('backups/');
+    expect(fs.statSync(path.join(replicaRoot, 'backups/a.zip')).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.join(replicaRoot, 'covers/c.jpg')).mode & 0o777).not.toBe(0o600);
+  });
+
   it('BKFL-001 copies missing objects to every replica, scoped to the given prefixes', async () => {
     const { driver: primary } = makeLocal('p');
     const { driver: replica, root: replicaRoot } = makeLocal('r');
@@ -141,7 +160,8 @@ describe('MirrorDriver.backfill', () => {
     const wrapped = {
       id: primary.id,
       list: (prefix: string) => primary.list(prefix),
-      getStream: (key: string, range?: unknown) => (primary.getStream as (k: string, r?: unknown) => unknown)(key, range),
+      getStream: (key: string, range?: unknown) =>
+        (primary.getStream as (k: string, r?: unknown) => unknown)(key, range),
       stat: async (key: string) =>
         key === 'backups/regained.zip' ? { key, size: 4, mtimeMs: Date.now() } : primary.stat(key),
     } as unknown as LocalDriver;

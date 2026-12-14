@@ -23,19 +23,24 @@
  * {s} (subdomain) and {r} (retina suffix).
  */
 
-import { OFM_POSITRON } from '../constants/mapDefaults';
-import { offlineDb, upsertSyncMeta } from '../db/offlineDb';
-import type { Place } from '../types';
-import { isVectorStyle, normalizeTileUrl, resolveTileUrl, withTileApiKey } from '../utils/tileUrl';
-import { isAuthed } from './authGate';
-import { clearVectorCache, prefetchVectorForPlaces } from './glPrefetcher';
-import { hasControllingServiceWorker } from './offlineMapCache';
-import { isStoragePersisted } from './persistentStorage';
+import type { Place } from '../types'
+import { offlineDb, upsertSyncMeta } from '../db/offlineDb'
+import { trackSyncSession } from './authGate'
+import { isStoragePersisted } from './persistentStorage'
+import { isOfflineForbiddenTemplate, isVectorStyle, normalizeTileUrl, resolveTileUrl, withTileApiKey } from '../utils/tileUrl'
+import { OFM_DARK, OFM_POSITRON } from '../constants/mapDefaults'
+import { clearVectorCache, prefetchStyleAssets, prefetchVectorForPlaces } from './glPrefetcher'
+import { isNativeIos } from '../native/platform'
+import { isIosDevice } from '../utils/iosDevice'
+import { openCacheStorage } from './openCacheStorage'
+import { GL_TILE_CACHE, hasGlRasterCache } from './glTileCache'
+import { useSettingsStore } from '../store/settingsStore'
+import { MAPLIBRE_FROM_TEMPLATE } from '@trek/shared'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Estimated average tile size in KB (raster basemap tiles ~15 KB). */
-const AVG_TILE_KB = 15;
+const AVG_TILE_KB = 15
 
 /**
  * Hard cap on prefetched tiles (~180 MB).
@@ -45,7 +50,22 @@ const AVG_TILE_KB = 15;
  * the LRU evicts freshly-prefetched tiles on arrival and the offline map goes
  * blank — which is exactly the bug this value was raised (from ~3413) to fix.
  */
-export const MAX_TILES = Math.floor((180 * 1024) / AVG_TILE_KB); // = 12288
+export const MAX_TILES = Math.floor((180 * 1024) / AVG_TILE_KB) // = 12288
+
+/**
+ * The tile budget on an iPhone or iPad. WebKit reads the origin's Cache Storage
+ * before the service worker can answer the app's first request, and that read
+ * grows with the number of entries: a full cache of 12,288 tiles held a home
+ * screen app on a black screen for about 8 s on every cold start, about 0.7 ms
+ * an entry (#3008). 2,048 keeps that near a second and still covers the zooms a
+ * trip map opens at.
+ */
+export const IOS_MAX_TILES = 2048
+
+/** How many tiles a prefetch may hold here: the iOS budget in Safari and its home screen apps. */
+export function tileBudget(): number {
+  return isIosDevice() && !isNativeIos() ? IOS_MAX_TILES : MAX_TILES
+}
 
 /**
  * Tile requests in flight at once.
@@ -54,7 +74,7 @@ export const MAX_TILES = Math.floor((180 * 1024) / AVG_TILE_KB); // = 12288
  * for the Service Worker's fetch handler, the connection pool and the origin's
  * IndexedDB queue (Workbox writes an expiration record per cached tile).
  */
-export const TILE_CONCURRENCY = 6;
+export const TILE_CONCURRENCY = 6
 
 /**
  * Deepest zoom prefetched when the browser refused persistent storage. Keeps the
@@ -64,7 +84,7 @@ export const TILE_CONCURRENCY = 6;
 export const UNPERSISTED_MAX_ZOOM = 12
 
 /** Name of the Workbox runtime cache holding map tiles (see vite.config.js). */
-const TILE_CACHE = 'map-tiles';
+const TILE_CACHE = 'map-tiles'
 
 /** Leaflet draws raster tiles at 256 px, which is what makes a screen N tiles wide. */
 const TILE_PX = 256
@@ -81,7 +101,7 @@ const DEFAULT_TILE_URL = OFM_POSITRON
  * fills the cache under URLs the map never requests. It also produced the dead
  * d.tile.openstreetmap.org lookups in #1733.
  */
-const SUBDOMAINS = ['a', 'b', 'c'];
+const SUBDOMAINS = ['a', 'b', 'c']
 
 /**
  * Pick the subdomain from the tile coordinates, the way Leaflet does.
@@ -91,7 +111,7 @@ const SUBDOMAINS = ['a', 'b', 'c'];
  * stores the tile once per host.
  */
 function subdomainFor(x: number, y: number): string {
-  return SUBDOMAINS[Math.abs(x + y) % SUBDOMAINS.length];
+  return SUBDOMAINS[Math.abs(x + y) % SUBDOMAINS.length]
 }
 
 // ── Tile math ──────────────────────────────────────────────────────────────────
@@ -122,19 +142,19 @@ export function latToTileY(lat: number, zoom: number): number {
 /** Expand a single-point bbox to min 0.1° span (~10 km) in each axis. */
 function ensureMinSpan(min: number, max: number, minSpan = 0.1): [number, number] {
   if (max - min < minSpan) {
-    const mid = (min + max) / 2;
-    return [mid - minSpan / 2, mid + minSpan / 2];
+    const mid = (min + max) / 2
+    return [mid - minSpan / 2, mid + minSpan / 2]
   }
-  return [min, max];
+  return [min, max]
 }
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
 export interface TileBbox {
-  minLat: number;
-  maxLat: number;
-  minLng: number;
-  maxLng: number;
+  minLat: number
+  maxLat: number
+  minLng: number
+  maxLng: number
 }
 
 // ── Core logic ────────────────────────────────────────────────────────────────
@@ -144,24 +164,24 @@ export interface TileBbox {
  * Returns null if no places have coordinates.
  */
 export function computeBbox(places: Place[], paddingFraction = 0.1): TileBbox | null {
-  const valid = places.filter((p) => p.lat !== null && p.lng !== null);
-  if (valid.length === 0) return null;
+  const valid = places.filter(p => p.lat !== null && p.lng !== null)
+  if (valid.length === 0) return null
 
-  const lats = valid.map((p) => p.lat as number);
-  const lngs = valid.map((p) => p.lng as number);
+  const lats = valid.map(p => p.lat as number)
+  const lngs = valid.map(p => p.lng as number)
 
-  const [rawMinLat, rawMaxLat] = ensureMinSpan(Math.min(...lats), Math.max(...lats));
-  const [rawMinLng, rawMaxLng] = ensureMinSpan(Math.min(...lngs), Math.max(...lngs));
+  const [rawMinLat, rawMaxLat] = ensureMinSpan(Math.min(...lats), Math.max(...lats))
+  const [rawMinLng, rawMaxLng] = ensureMinSpan(Math.min(...lngs), Math.max(...lngs))
 
-  const latPad = (rawMaxLat - rawMinLat) * paddingFraction;
-  const lngPad = (rawMaxLng - rawMinLng) * paddingFraction;
+  const latPad = (rawMaxLat - rawMinLat) * paddingFraction
+  const lngPad = (rawMaxLng - rawMinLng) * paddingFraction
 
   return {
     minLat: Math.max(-85.0511, rawMinLat - latPad),
     maxLat: Math.min(85.0511, rawMaxLat + latPad),
     minLng: Math.max(-180, rawMinLng - lngPad),
     maxLng: Math.min(180, rawMaxLng + lngPad),
-  };
+  }
 }
 
 /**
@@ -219,13 +239,13 @@ export function tileRange(
  * Used to enforce the size guard without actually fetching.
  */
 export function countTiles(bbox: TileBbox, minZoom: number, maxZoom: number): number {
-  let total = 0;
+  let total = 0
   for (let z = minZoom; z <= maxZoom; z++) {
     const { minX, maxX, minY, maxY } = tileRange(bbox, z)
     total += (maxX - minX + 1) * (maxY - minY + 1)
-    if (total > MAX_TILES) return total
+    if (total > tileBudget()) return total
   }
-  return total;
+  return total
 }
 
 /**
@@ -246,37 +266,59 @@ export function buildTileUrl(template: string, z: number, x: number, y: number, 
     .replace('{x}', String(x))
     .replace('{y}', String(y))
     .replace('{s}', subdomainFor(x, y))
-    .replace('{r}', '');
+    .replace('{r}', '')
 }
 
 /**
  * Enumerate the tile coordinates to prefetch, lowest zoom first, stopping at
- * the zoom level whose tiles would push the total past MAX_TILES.
+ * the zoom level whose tiles would push the total past the budget (tileBudget).
  */
-function enumerateTiles(bbox: TileBbox, minZoom: number, maxZoom: number): Array<[z: number, x: number, y: number]> {
-  const coords: Array<[number, number, number]> = [];
+function enumerateTiles(
+  bbox: TileBbox,
+  minZoom: number,
+  maxZoom: number,
+): Array<[z: number, x: number, y: number]> {
+  const coords: Array<[number, number, number]> = []
+  const budget = tileBudget()
 
   for (let z = minZoom; z <= maxZoom; z++) {
     const { minX, maxX, minY, maxY } = tileRange(bbox, z)
 
-    if (coords.length + (maxX - minX + 1) * (maxY - minY + 1) > MAX_TILES) break;
+    if (coords.length + (maxX - minX + 1) * (maxY - minY + 1) > budget) break
 
     for (let x = minX; x <= maxX; x++) {
-      for (let y = minY; y <= maxY; y++) coords.push([z, x, y]);
+      for (let y = minY; y <= maxY; y++) coords.push([z, x, y])
     }
   }
 
-  return coords;
+  return coords
 }
 
 /** Open the tile cache, or null where Cache Storage isn't available. */
-async function openTileCache(): Promise<Cache | null> {
-  try {
-    if (typeof caches === 'undefined') return null;
-    return await caches.open(TILE_CACHE);
-  } catch {
-    return null;
-  }
+async function openTileCache(cacheName: string = TILE_CACHE): Promise<Cache | null> {
+  return openCacheStorage(cacheName)
+}
+
+/**
+ * Whether the user's map fetches this template as a GL map: MapLibre drawing it
+ * through the `trek:template` keyword, from a host whose CORS answers the
+ * service worker keeps (glTileCache.ts). Such tiles are fetched with CORS into
+ * map-tiles-gl, every other template as Leaflet's images into map-tiles, never
+ * both, so a trip's tiles count once against the one budget.
+ */
+function fetchedAsGl(template: string): boolean {
+  const { map_provider: provider, maplibre_style: style } = useSettingsStore.getState().settings
+  return provider === 'maplibre-gl' && style === MAPLIBRE_FROM_TEMPLATE && hasGlRasterCache(template)
+}
+
+/**
+ * The URL a GL map requests for a tile: Leaflet's shard, since both pick it by
+ * (x + y) modulo the shard count, and `{r}` as `@2x` on a dense screen, as the
+ * map's raster style decides it (components/Map/basemapSpec.ts).
+ */
+function buildGlTileUrl(template: string, z: number, x: number, y: number, cartoKey?: string): string {
+  const retina = typeof window !== 'undefined' && window.devicePixelRatio > 1
+  return buildTileUrl(template.replace('{r}', retina ? '@2x' : ''), z, x, y, cartoKey)
 }
 
 /**
@@ -300,47 +342,97 @@ export async function prefetchTiles(
   tileUrlTemplate: string,
   minZoom = 0,
   maxZoom = 16,
-  cartoKey?: string
+  cartoKey?: string,
 ): Promise<number> {
-  if (!navigator.onLine) return 0;
-  if (!hasControllingServiceWorker()) return 0;
+  const isCurrent = trackSyncSession()
+  if (!navigator.onLine || !isCurrent()) return 0
+  if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return 0
 
-  const coords = enumerateTiles(bbox, minZoom, maxZoom);
-  if (coords.length === 0) return 0;
+  const coords = enumerateTiles(bbox, minZoom, maxZoom)
+  if (coords.length === 0) return 0
 
+  const gl = fetchedAsGl(tileUrlTemplate)
   // Checking Cache Storage from here is far cheaper than letting the request
   // reach the SW's CacheFirst handler, so a resumed or repeated prefetch over a
   // warm cache costs almost nothing.
-  const cache = await openTileCache();
-  // A fetch without a cache is not an offline prefetch. In particular, private
-  // browsing modes can expose `fetch` while rejecting Cache Storage operations.
-  if (!cache) return 0;
+  const cache = await openTileCache(gl ? GL_TILE_CACHE : TILE_CACHE)
 
-  let cursor = 0;
-  let fetched = 0;
+  let cursor = 0
+  let fetched = 0
 
   async function worker(): Promise<void> {
     while (cursor < coords.length) {
       // Going offline or logging out mid-run abandons the rest of the queue.
-      if (!navigator.onLine || !isAuthed()) return;
+      if (!navigator.onLine || !isCurrent()) return
 
-      const [z, x, y] = coords[cursor++];
-      const url = buildTileUrl(tileUrlTemplate, z, x, y, cartoKey);
+      const [z, x, y] = coords[cursor++]
+      const url = (gl ? buildGlTileUrl : buildTileUrl)(tileUrlTemplate, z, x, y, cartoKey)
 
-      if (cache && (await cache.match(url))) continue;
+      if (cache && (await cache.match(url))) continue
+      if (!isCurrent()) return
 
       // The SW CacheFirst handler stores the response. A rejected request (a CSP
       // refusal, a provider that is down, DNS) leaves nothing in the cache and
       // must not count towards the tally the caller logs as tiles cached: that
       // is what let a fully blocked prefetch still report success (#2180).
-      const reached = await fetch(url, { mode: 'no-cors' }).then(() => true, () => false)
+      const reached = await fetch(url, { mode: gl ? 'cors' : 'no-cors' }).then(() => true, () => false)
       if (reached) fetched++
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(TILE_CONCURRENCY, coords.length) }, worker));
+  await Promise.all(
+    Array.from({ length: Math.min(TILE_CONCURRENCY, coords.length) }, worker),
+  )
 
-  return fetched;
+  return fetched
+}
+
+const TRIM_KEY = 'trek_tile_trim_at'
+const TRIM_EVERY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Brings a tile cache on an iPhone or iPad back within IOS_MAX_TILES, oldest
+ * tiles first (Cache Storage lists keys in the order they were stored). The
+ * service worker's own limit is the same on every platform, so a cache filled
+ * before this budget, or by browsing, still grows past it there (#3008).
+ *
+ * Reading the keys of a large cache is itself slow on iOS, so this runs at most
+ * once a day and only when called after the app is up. Returns how many tiles
+ * it removed.
+ */
+export async function trimTileCacheForIos(now = Date.now()): Promise<number> {
+  if (!isIosDevice() || isNativeIos()) return 0
+  try {
+    const last = Number(localStorage.getItem(TRIM_KEY) || 0)
+    if (now - last < TRIM_EVERY_MS) return 0
+    localStorage.setItem(TRIM_KEY, String(now))
+  } catch {
+    return 0
+  }
+  try {
+    // Both tile caches: a template MapLibre draws fills map-tiles-gl instead.
+    let removed = 0
+    for (const name of [TILE_CACHE, GL_TILE_CACHE]) {
+      const cache = await openTileCache(name)
+      if (!cache) continue
+      const keys = await cache.keys()
+      const surplus = keys.slice(0, Math.max(0, keys.length - IOS_MAX_TILES))
+      for (const request of surplus) await cache.delete(request)
+      removed += surplus.length
+    }
+    return removed
+  } catch {
+    // Cache Storage refused: the tiles stay as they are and tomorrow tries again.
+    return 0
+  }
+}
+
+/** Trims the iOS tile cache once the app has started, never in the way of its first screens. */
+export function scheduleTileCacheTrim(delayMs = 15_000): void {
+  if (!isIosDevice() || isNativeIos()) return
+  window.setTimeout(() => {
+    void trimTileCacheForIos()
+  }, delayMs)
 }
 
 /**
@@ -350,22 +442,29 @@ export async function prefetchTiles(
  */
 export async function clearTileCache(): Promise<void> {
   try {
-    if (typeof caches !== 'undefined') await caches.delete(TILE_CACHE);
+    if (typeof caches !== 'undefined') {
+      await caches.delete(TILE_CACHE)
+      await caches.delete(GL_TILE_CACHE)
+    }
   } catch {
     /* Cache Storage unavailable (no SW / private mode) — nothing to clear */
   }
 
   // The vector basemap lives in its own runtime cache and has to go with it,
   // or "clear offline maps" leaves the larger half on disk.
-  await clearVectorCache();
+  await clearVectorCache()
 
   // Drop the recorded bboxes too, otherwise prefetchTilesForTrip would consider
   // these trips done and never refill the cache we just emptied.
   try {
-    const metas = await offlineDb.syncMeta.toArray();
-    await Promise.all(metas.filter((m) => m.tilesBbox !== null).map((m) => upsertSyncMeta({ ...m, tilesBbox: null })));
+    const metas = await offlineDb.syncMeta.toArray()
+    await Promise.all(
+      metas
+        .filter(m => m.tilesBbox !== null)
+        .map(m => upsertSyncMeta({ ...m, tilesBbox: null })),
+    )
   } catch (err) {
-    console.error('[tilePrefetch] failed to reset tile bboxes:', err);
+    console.error('[tilePrefetch] failed to reset tile bboxes:', err)
   }
 }
 
@@ -376,7 +475,29 @@ function sameBbox(a: [number, number, number, number], b: TileBbox): boolean {
     Math.abs(a[1] - b.minLat) < 1e-5 &&
     Math.abs(a[2] - b.maxLng) < 1e-5 &&
     Math.abs(a[3] - b.maxLat) < 1e-5
-  );
+  )
+}
+
+/** The OpenFreeMap styles the offline fallback draws; they share one tile set. */
+const OFFLINE_BASEMAPS: readonly string[] = [OFM_POSITRON, OFM_DARK]
+
+/**
+ * The offline basemap is a best-effort extra: a failed request leaves its tile
+ * uncached and the next sync tries again, so it stops neither the raster run
+ * nor the sync.
+ */
+function basemapFailed(): void {}
+
+/**
+ * The trip's region of the offline basemap: the light style's tiles, style,
+ * sprite and glyphs, and the dark style's own style, sprite and glyphs on top,
+ * whose tiles are the same ones.
+ */
+async function prefetchOfflineBasemap(places: Place[], template: string, cancelled: () => boolean): Promise<void> {
+  const light = template === OFM_DARK ? OFM_DARK : OFM_POSITRON
+  const other = light === OFM_DARK ? OFM_POSITRON : OFM_DARK
+  await prefetchVectorForPlaces(places, light, cancelled).catch(basemapFailed)
+  if (!cancelled()) await prefetchStyleAssets(other, computeBbox(places)).catch(basemapFailed)
 }
 
 /**
@@ -392,42 +513,40 @@ export async function prefetchTilesForTrip(
   places: Place[],
   tileUrlTemplate?: string,
   force = false,
-  cartoKey?: string
+  cartoKey?: string,
 ): Promise<void> {
+  const isCurrent = trackSyncSession()
+  if (!isCurrent()) return
   // Resolved rather than taken raw, so a keyless CARTO template pre-downloads the
   // basemap the map will actually draw instead of a few thousand watermarks.
-  const template = resolveTileUrl(tileUrlTemplate, DEFAULT_TILE_URL, cartoKey);
-  const bbox = computeBbox(places);
-  if (!bbox) return;
-
-  // Do this before either branch can update syncMeta. A service worker that is
-  // merely registered (but not controlling this page yet) cannot intercept the
-  // requests made by the map.
-  if (!hasControllingServiceWorker()) return;
+  const template = resolveTileUrl(tileUrlTemplate, DEFAULT_TILE_URL, cartoKey)
+  const bbox = computeBbox(places)
+  if (!bbox) return
 
   // Unchanged bbox → the tiles are already there. Skipping outright keeps a
   // routine login from re-walking thousands of tile URLs just to find them all
   // cached.
-  const existing = await offlineDb.syncMeta.get(tripId);
-  if (!force && existing?.tilesBbox && sameBbox(existing.tilesBbox, bbox)) return;
+  const existing = await offlineDb.syncMeta.get(tripId)
+  if (!isCurrent()) return
+  if (!force && existing?.tilesBbox && sameBbox(existing.tilesBbox, bbox)) return
 
   // The default basemap is a vector style, and walking a {z}/{x}/{y} template
   // over one would fetch nothing the map ever asks for. A user who configured
   // their own raster template keeps the path below unchanged.
+  const cancelled = () => !navigator.onLine || !isCurrent()
+  // Whatever the map is set to, the trip's region of the offline basemap goes
+  // along: offline, a Mapbox map or one the device cannot serve switches to it
+  // (components/Map/offlineBasemap.ts).
+  await prefetchOfflineBasemap(places, template, cancelled)
+  if (!isCurrent()) return
+
   if (isVectorStyle(template)) {
-    // `template === null` means the style/assets cache could not be opened or
-    // fetched. Do not turn that failed attempt into a permanent completion mark.
-    const result = await prefetchVectorForPlaces(places, template, () => !navigator.onLine || !isAuthed());
-    if (!result.template) return;
-    const meta = await offlineDb.syncMeta.get(tripId);
-    if (meta) {
-      await upsertSyncMeta({
-        ...meta,
-        tilesBbox: [bbox.minLng, bbox.minLat, bbox.maxLng, bbox.maxLat],
-      });
-    }
-    if (result.tiles > 0) console.info(`[tilePrefetch] trip ${tripId}: cached ${result.tiles} vector tiles`);
-    return;
+    const { tiles } = OFFLINE_BASEMAPS.includes(template)
+      ? { tiles: 0 }
+      : await prefetchVectorForPlaces(places, template, cancelled)
+    await markTilesCached(tripId, bbox, isCurrent)
+    if (tiles > 0) console.info(`[tilePrefetch] trip ${tripId}: cached ${tiles} vector tiles`)
+    return
   }
 
   // Zoom-clamp rather than skip: prefetchTiles fills zooms low→high and stops
@@ -440,23 +559,36 @@ export async function prefetchTilesForTrip(
   // tile providers that don't send CORS headers. To stop the browser evicting
   // these tiles under the inflated quota, we request persistent storage at app
   // init instead (sync/persistentStorage.ts).
-  // Check the cache separately because zero fetches can mean it is already warm.
-  if (!(await openTileCache())) return;
-  // Without persistence, opaque tile padding can evict the whole origin,
-  // including the app shell. Preserve the cheaper opening zooms first.
-  const maxZoom = isStoragePersisted() ? 16 : UNPERSISTED_MAX_ZOOM;
-  const fetched = await prefetchTiles(bbox, template, 0, maxZoom, cartoKey);
+  //
+  // When that request was refused, the padding stops being an accounting detail:
+  // a full run bills this origin tens of gigabytes it is not exempt from, and
+  // the browser answers by evicting the whole bucket, including the precached
+  // app shell, which then never comes back on its own. So cap the depth instead.
+  // The shallow zooms are the ones the trip map actually opens at and cost a few
+  // dozen tiles (#2180); the deep ones are the volume, and they are what the
+  // user loses rather than the ability to start the app at all (#2228).
+  const maxZoom = isStoragePersisted() ? 16 : UNPERSISTED_MAX_ZOOM
+  // Not for a host whose tiles may not be stored (OSM's tile usage policy), and
+  // not inside the iOS app, whose WebView runs no service worker to serve them:
+  // the offline basemap above stands in there.
+  const fetched = isOfflineForbiddenTemplate(template) || isNativeIos()
+    ? 0
+    : await prefetchTiles(bbox, template, 0, maxZoom, cartoKey)
 
-  // Update syncMeta with bbox and tile count
-  const meta = await offlineDb.syncMeta.get(tripId);
-  if (meta) {
+  await markTilesCached(tripId, bbox, isCurrent)
+
+  if (fetched > 0) {
+    console.info(`[tilePrefetch] trip ${tripId}: cached ${fetched} tiles`)
+  }
+}
+
+async function markTilesCached(tripId: number, bbox: TileBbox, isCurrent: () => boolean): Promise<void> {
+  if (!isCurrent()) return
+  const meta = await offlineDb.syncMeta.get(tripId)
+  if (meta && isCurrent()) {
     await upsertSyncMeta({
       ...meta,
       tilesBbox: [bbox.minLng, bbox.minLat, bbox.maxLng, bbox.maxLat],
-    });
-  }
-
-  if (fetched > 0) {
-    console.info(`[tilePrefetch] trip ${tripId}: cached ${fetched} tiles`);
+    })
   }
 }

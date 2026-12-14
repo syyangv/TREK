@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import MCollabChat from '../../../../src/mobile/screens/trip/tabs/MCollabChat'
-import type { ChatMessage } from '../../../../src/mobile/screens/trip/tabs/collabModel'
+import type { ChatMessage } from '../../../../src/components/Collab/collabModel'
 import type { TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { addListener, removeListener } from '../../../../src/api/websocket'
 import { useAuthStore } from '../../../../src/store/authStore'
@@ -11,7 +11,7 @@ import { resetAllStores, seedStore } from '../../../helpers/store'
 import { server } from '../../../helpers/msw/server'
 import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-CCHAT-001 to FE-MOB-CCHAT-031
+// FE-MOB-CCHAT-001 to FE-MOB-CCHAT-037
 
 const ME = 7
 
@@ -121,10 +121,14 @@ describe('MCollabChat', () => {
     expect(screen.queryByRole('button', { name: 'collab.chat.messageOptions' })).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-CCHAT-003: falls back to the empty state when the first page fails', async () => {
+  it('FE-MOB-CCHAT-003: distinguishes a failed load from an empty chat and retries', async () => {
     serveMessages([], { initialFails: true })
     await renderChat()
-    expect(screen.getByText('collab.chat.empty')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('common.errorPanelTitle')
+    expect(screen.queryByText('collab.chat.empty')).not.toBeInTheDocument()
+    serveMessages([chatMsg(1)])
+    fireEvent.click(screen.getByRole('button', { name: 'common.errorRetry' }))
+    expect(await screen.findByText('Message 1')).toBeInTheDocument()
   })
 
   it('FE-MOB-CCHAT-004: collapses consecutive messages of one sender into a single group', async () => {
@@ -166,6 +170,26 @@ describe('MCollabChat', () => {
     await renderChat()
     expect(screen.getByText('🎉')).toHaveClass('text-[2.5rem]')
     expect(screen.getByText('plain')).toHaveClass('whitespace-pre-wrap')
+  })
+
+  it('FE-MOB-CCHAT-034: a shared assistant answer carries its label, a typed message none', async () => {
+    serveMessages([chatMsg(1, { text: 'typed' }), chatMsg(2, { text: 'shared', origin: 'assistant' })])
+    await renderChat()
+    expect(screen.getAllByText('from the assistant')).toHaveLength(1)
+    expect(screen.getByText('shared').closest('.flex-col')).toHaveTextContent('from the assistant')
+    expect(screen.getByText('typed').closest('.flex-col')).not.toHaveTextContent('from the assistant')
+  })
+
+  it('FE-MOB-CCHAT-035: a message, its quote and the composer each take their direction from their own text', async () => {
+    serveMessages([
+      chatMsg(1, { text: 'Who has the JR Pass vouchers?' }),
+      chatMsg(2, { text: 'Me!', reply_to: 1, reply_text: 'Who has the JR Pass vouchers?', reply_username: 'Alice' }),
+    ])
+    await renderChat()
+    // In Arabic a Latin message keeps its question mark at its end.
+    for (const node of screen.getAllByText('Who has the JR Pass vouchers?')) expect(node).toHaveAttribute('dir', 'auto')
+    expect(screen.getByText('Me!')).toHaveAttribute('dir', 'auto')
+    expect(screen.getByPlaceholderText('collab.chat.placeholder')).toHaveAttribute('dir', 'auto')
   })
 
   it('FE-MOB-CCHAT-008: shows the quoted message above a reply bubble', async () => {
@@ -246,9 +270,18 @@ describe('MCollabChat', () => {
     expect(send).toBeEnabled()
     fireEvent.click(send)
 
-    expect(await screen.findByText('Landed safely')).toBeInTheDocument()
+    // React mirrors the draft into the textarea's text, so the composer itself
+    // matches the trimmed text; wait for the appended bubble, not the draft.
+    expect(await screen.findByText('Landed safely', { ignore: 'script, style, textarea' })).toBeInTheDocument()
     expect(sentBodies).toEqual([{ text: 'Landed safely' }])
     expect(input).toHaveValue('')
+  })
+
+  it('FE-MOB-CCHAT-038: the send button keeps the focus in the composer, so the keyboard stays open', async () => {
+    serveMessages([])
+    await renderChat()
+    fireEvent.change(screen.getByPlaceholderText('collab.chat.placeholder'), { target: { value: 'One more' } })
+    expect(fireEvent.mouseDown(screen.getByRole('button', { name: 'collab.chat.send' }))).toBe(false)
   })
 
   it('FE-MOB-CCHAT-014: keeps the draft and toasts when sending fails', async () => {
@@ -262,6 +295,39 @@ describe('MCollabChat', () => {
 
     await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('common.error'))
     expect(input).toHaveValue('no network')
+  })
+
+  // The strip shows the four pictures that will go out; the two the cap turned
+  // away vanished without a word, and the sender believed all six were sent.
+  it('FE-MOB-CCHAT-032: picking more images than fit on one message says so, and says it once', async () => {
+    serveMessages([])
+    let minted = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mock/${++minted}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const { planner } = await renderChat()
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    const files = Array.from({ length: 6 }, (_, i) => new File([new Uint8Array(8)], `${i}.png`, { type: 'image/png' }))
+    fireEvent.change(input, { target: { files } })
+
+    await waitFor(() => expect(document.querySelectorAll('img[src^="blob:mock/"]')).toHaveLength(4))
+    expect(planner.toast.error).toHaveBeenCalledTimes(1)
+    expect(planner.toast.error).toHaveBeenCalledWith('collab.chat.imageLimit:4')
+    expect(planner.toast.error).not.toHaveBeenCalledWith('collab.chat.imageRejected')
+  })
+
+  it('FE-MOB-CCHAT-033: a file of the wrong kind is still turned away with the type message', async () => {
+    serveMessages([])
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:mock/1')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const { planner } = await renderChat()
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(8)], 'notes.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('collab.chat.imageRejected'))
+    expect(planner.toast.error).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('img[src^="blob:mock/"]')).toHaveLength(0)
   })
 
   it('FE-MOB-CCHAT-015: auto-grows the composer and caps it at 100px', async () => {
@@ -398,7 +464,9 @@ describe('MCollabChat', () => {
 
     doubleTap(bubble(0))
     expect(screen.queryByRole('button', { name: 'common.delete' })).not.toBeInTheDocument()
-    fireEvent.pointerDown(document.body)
+    const backdrop = screen.getByRole('dialog').closest('[role="presentation"]')
+    if (!backdrop) throw new Error('Expected the dialog backdrop')
+    fireEvent.click(backdrop)
 
     doubleTap(bubble(1))
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
@@ -426,14 +494,14 @@ describe('MCollabChat', () => {
     expect(screen.getByText('Mine')).toBeInTheDocument()
   })
 
-  it('FE-MOB-CCHAT-026: a pointer down outside the popover closes it', async () => {
+  it('FE-MOB-CCHAT-026: tapping outside the action sheet closes it', async () => {
     serveMessages([chatMsg(1)])
     await renderChat()
 
     doubleTap(bubble())
     expect(screen.getByRole('button', { name: 'collab.chat.reply' })).toBeInTheDocument()
 
-    fireEvent.pointerDown(document.body)
+    fireEvent.click(screen.getByRole('dialog').closest('[role="presentation"]')!)
     expect(screen.queryByRole('button', { name: 'collab.chat.reply' })).not.toBeInTheDocument()
   })
 
@@ -444,6 +512,16 @@ describe('MCollabChat', () => {
     doubleTap(bubble())
     fireEvent.pointerDown(screen.getByRole('button', { name: '👏' }))
     expect(screen.getByRole('button', { name: 'collab.chat.reply' })).toBeInTheDocument()
+  })
+
+  it('opens the options with one tap and leaves the keyboard focus in the reply field', async () => {
+    serveMessages([chatMsg(1)])
+    await renderChat()
+    bubble().focus()
+    fireEvent.click(bubble())
+    expect(screen.getByRole('dialog', { name: 'collab.chat.messageOptions' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'collab.chat.reply' }))
+    expect(screen.getByPlaceholderText('collab.chat.placeholder')).toHaveFocus()
   })
 
   it('FE-MOB-CCHAT-028: applies remote create, delete and reaction events once each', async () => {
@@ -514,5 +592,36 @@ describe('MCollabChat', () => {
 
     unmount()
     expect(removeListener).toHaveBeenCalledWith(handler)
+  })
+
+  it('FE-MOB-CCHAT-036: a picture opens large on a tap, zooms on a second, and closes again', async () => {
+    serveMessages([
+      chatMsg(1, {
+        text: 'The beach',
+        attachments: [{ id: 9, url: '/uploads/collab/beach.jpg', original_name: 'beach.jpg', mime_type: 'image/jpeg' }],
+      }),
+    ])
+    await renderChat()
+    fireEvent.click(screen.getByRole('button', { name: 'beach.jpg' }))
+    const viewer = screen.getByRole('dialog', { name: 'beach.jpg' })
+    const image = viewer.querySelector('img') as HTMLImageElement
+    expect(image).toHaveAttribute('src', '/uploads/collab/beach.jpg')
+    fireEvent.click(image)
+    expect(image).toHaveClass('max-w-none')
+    expect(screen.getByRole('dialog', { name: 'beach.jpg' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close image' }))
+    expect(screen.queryByRole('dialog', { name: 'beach.jpg' })).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-CCHAT-037: a picture sent alone leaves no empty bubble beside it', async () => {
+    serveMessages([
+      chatMsg(1, { text: '', attachments: [{ id: 9, url: '/uploads/collab/a.jpg', original_name: 'a.jpg' }] }),
+      chatMsg(2, { text: 'Nice' }),
+    ])
+    await renderChat()
+    expect(screen.getByRole('button', { name: 'a.jpg' })).toBeInTheDocument()
+    expect(screen.getAllByText('Nice')).toHaveLength(1)
+    expect(document.querySelectorAll('.whitespace-pre-wrap')).toHaveLength(1)
   })
 })

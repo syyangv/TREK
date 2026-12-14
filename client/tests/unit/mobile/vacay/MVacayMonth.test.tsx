@@ -1,4 +1,3 @@
-import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import MVacayMonth from '../../../../src/mobile/screens/vacay/MVacayMonth';
@@ -12,6 +11,7 @@ const ctx: DayVisualContext = {
   companyHolidaySet: new Set(),
   companyHolidaysEnabled: true,
   holidays: {},
+  blockWeekends: true,
   weekendDays: [0, 6],
 };
 

@@ -1,9 +1,131 @@
+import type {
+  Ferrata,
+  RoadtripPreferences,
+  TourActivity,
+  TourDraft,
+  TourListItem,
+  TourObstacleCheck,
+  TourPackingLink,
+  TourProvenance,
+  TourVisit,
+  TourWaypoint,
+  TripAddon,
+} from '@trek/shared';
 import Dexie, { type Table } from 'dexie';
-import type { Trip, Day, Place, PackingItem, TodoItem, BudgetItem, Reservation, TripFile, Accommodation, TripMember, Tag, Category } from '../types';
+import type {
+  Accommodation,
+  BudgetItem,
+  Category,
+  Day,
+  PackingItem,
+  Place,
+  Reservation,
+  Settings,
+  Tag,
+  TodoItem,
+  Trip,
+  TripFile,
+  TripMember,
+} from '../types';
 
 /** TripMember enriched with tripId so we can index by trip. */
 export interface CachedTripMember extends TripMember {
   tripId: number;
+}
+
+/**
+ * A tour as the Tours list reads it, with the trip it belongs to (the list item
+ * carries none) and, once the route editor opened it online, its control
+ * points, so the tour still opens offline.
+ */
+export interface CachedTour extends TourListItem {
+  trip_id: number;
+  waypoints?: TourWaypoint[];
+  /** Where the tour came from, as its detail last said; kept across list refreshes, since it does not change. */
+  provenance?: TourProvenance;
+  /** A paddle tour's obstacle checklist as its detail last said; its revision tells whether the list's bench still matches. */
+  obstacle_check?: TourObstacleCheck;
+  /** ACT-01: the recorded tracks its detail last answered, kept while the list names the same ones. */
+  activities?: TourActivity[];
+  /** P2D-XD-01: the packing list or category the tour points at as last read, null for none; absent while never read. */
+  packing_link?: TourPackingLink | null;
+}
+
+/**
+ * The last settlement the server worked out for a trip, in the display currency
+ * it was asked for, so the Costs balances still read offline. The server nets
+ * them, so offline they stay as they were when last read.
+ */
+export interface CachedBudgetSettlement {
+  tripId: number;
+  base: string;
+  settlement: unknown;
+}
+
+/**
+ * One 0.05 degree tile of the via ferrata layer (see `ferrataGrid` in
+ * `@trek/shared`) as last loaded for a trip: the ferratas that reach into it,
+ * possibly none. Read straight from OpenStreetMap, not trip data; kept so the
+ * layer draws at once and offline, and refreshed after a week.
+ */
+interface CachedFerrataTile {
+  tripId: number;
+  /** The tile's key, `<row>:<col>`. */
+  tile: string;
+  fetchedAt: number;
+  ferratas: Ferrata[];
+}
+
+/**
+ * CW-03: a station of a city walk visited or skipped on one of its days, as the
+ * server last said, with the trip it belongs to so it drops with the trip. A
+ * mark made offline is not written here: it waits in the queue, and every read
+ * lays it over these rows (see repo/tourVisitRepo).
+ */
+export interface CachedTourStationVisit extends TourVisit {
+  trip_id: number;
+}
+
+/**
+ * The Tours planner's unsaved draft in one trip, as the account last said. A
+ * draft written offline is not written here: it waits in the queue, and every
+ * read lays the newest queued one over this row (see repo/tourDraftRepo).
+ */
+interface CachedTourDraft {
+  tripId: number;
+  draft: TourDraft;
+}
+
+/**
+ * The tags a trip owns, as the server last listed them: one row per trip, so the
+ * place form and the category filter still offer them offline. Not the `tags`
+ * table, which holds the signed-in user's personal ones.
+ */
+interface CachedTripTags {
+  tripId: number;
+  tags: Tag[];
+}
+
+/**
+ * The trip addons of one trip as the server last listed them, each on or off for
+ * that trip: one row per trip, so a trip opened offline shows the tabs it had.
+ */
+interface CachedTripAddons {
+  tripId: number;
+  addons: TripAddon[];
+}
+
+/**
+ * A road route as the router answered it, kept on the device so a trip opens
+ * with its roads drawn instead of asking the router for every leg again (#2794).
+ * `key` is RouteCalculator's cache key (profile, unit, waypoints, avoided
+ * roads), `route` its answer as it came, `savedAt` when it came: an old answer
+ * is asked again, and the oldest give way first.
+ */
+interface CachedRoute {
+  key: string;
+  route: unknown;
+  savedAt: number;
 }
 
 // ── Queue + sync types ────────────────────────────────────────────────────────
@@ -12,6 +134,19 @@ export interface CachedTripMember extends TripMember {
 // the entity changed underneath the offline edit (#1135 ask 3). It is surfaced
 // to the user for a keep-mine / keep-theirs decision rather than dropped.
 export type MutationStatus = 'pending' | 'syncing' | 'failed' | 'conflict';
+
+/**
+ * The format of a queued write as this build writes and replays it. A queued
+ * row outlives the bundle that wrote it: it can be replayed by the next build
+ * after a deploy, or by an older one when a tab still runs the previous bundle
+ * or the install is rolled back. Bump this when a row's fields or the way the
+ * replay reads them change so that an older build would send it wrongly. A
+ * build replays rows stamped with its own format or an older one, and leaves a
+ * row stamped with a newer one in the queue untouched for a build that knows
+ * it (see mutationQueue's flush). Rows queued before the stamp existed carry
+ * none and read as format 1.
+ */
+export const MUTATION_SCHEMA_VERSION = 1;
 
 export interface QueuedMutation {
   /** UUID — also used as X-Idempotency-Key sent to the server */
@@ -58,6 +193,84 @@ export interface QueuedMutation {
    * next one (see mutationQueue's STUCK_SYNCING_MS).
    */
   syncingSince?: number;
+  /**
+   * Not before this time (ms): set after the server answered with a 5xx, so a
+   * write the server keeps failing on is retried with growing gaps rather than
+   * on every trigger.
+   */
+  retryAfter?: number;
+  /**
+   * MUTATION_SCHEMA_VERSION of the build that queued the row. Optional because
+   * rows queued before it existed carry none; those read as format 1.
+   */
+  schemaVersion?: number;
+  /** The UI build that queued the row. For diagnosis only, never compared. */
+  buildVersion?: string;
+}
+
+/**
+ * A write that belongs to the signed-in account rather than to a trip (the
+ * Atlas: marks and the bucket list). It waits in a queue of its own,
+ * userMutationQueue, so it never needs a trip id it does not have, and a build
+ * that only knows the trip queue never sees it. sync/userMutationQueue replays
+ * it under the same lock and rules as the trip queue.
+ */
+export interface UserQueuedMutation {
+  /** UUID, also sent as X-Idempotency-Key on replay. */
+  id: string;
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /**
+   * The path, with a `{name}` placeholder for every entry of `ids`, filled in
+   * when the write is sent, so an id learned from an earlier create is used.
+   */
+  url: string;
+  /** The ids the url names, by placeholder. A negative one is a create still waiting in this queue. */
+  ids: Record<string, number>;
+  body: unknown;
+  /** What the write is about, read when its answer is reconciled (e.g. 'atlasCountry'). */
+  resource: string;
+  /** `<resource>:<id or code>`: the later writes to one entity wait behind a parked one. */
+  entity: string;
+  /** A create made offline: the temporary (negative) id it stands under until it syncs. */
+  tempId?: number;
+  createdAt: number;
+  status: MutationStatus;
+  attempts: number;
+  lastError: string | null;
+  /** When the row was marked 'syncing', so a killed tab's row is recognised (see QueuedMutation). */
+  syncingSince?: number;
+  /** Not before this time (ms), after a 5xx. */
+  retryAfter?: number;
+  /** MUTATION_SCHEMA_VERSION of the build that queued it; every row of this queue carries one. */
+  schemaVersion: number;
+  /** The UI build that queued the row. For diagnosis only, never compared. */
+  buildVersion: string;
+}
+
+/** The Atlas reads kept for offline use, one row per read. */
+export type AtlasSnapshotPart = 'stats' | 'regions' | 'bucketList' | 'flights';
+
+/**
+ * The last answer of one Atlas read as the server gave it. The database is the
+ * signed-in user's own (trek-offline-u<id>), so the row needs no user key. A
+ * write made offline is not written here: it waits in userMutationQueue, and
+ * every read lays it over this answer (see sync/atlasSnapshot).
+ */
+interface AtlasSnapshotRow {
+  part: AtlasSnapshotPart;
+  data: unknown;
+}
+
+/**
+ * The account's settings as the server last answered them, one row. Kept so an
+ * offline cold start draws the map provider, style and template the user chose
+ * instead of the built-in defaults; the server stays the source of truth and the
+ * next answer replaces the row. The database is the signed-in user's own, so the
+ * row needs no user key and goes with the database on logout.
+ */
+interface CachedAccountSettings {
+  key: 'account';
+  settings: Partial<Settings>;
 }
 
 export interface SyncMeta {
@@ -68,6 +281,14 @@ export interface SyncMeta {
   tilesBbox: [number, number, number, number] | null;
   /** Non-photo files available offline for this trip after the last sync. */
   filesCachedCount: number;
+  /**
+   * The rounded bbox the cached area places were fetched for. Compared rather
+   * than a timestamp: adding a place inside the area the trip already covers
+   * should not re-download it, and moving the trip should.
+   *
+   * Optional so a row written before this landed still reads.
+   */
+  areaPlacesKey?: string;
 }
 
 export interface BlobCacheEntry {
@@ -83,6 +304,33 @@ export interface BlobCacheEntry {
    *  across IndexedDB round-trips, so the LRU budget reads this instead. */
   bytes: number;
   mime: string;
+  cachedAt: number;
+}
+
+/**
+ * A place from the TREK Places index, cached for the area of one trip.
+ *
+ * NOT a trip place — those are in `places` and belong to the user. These are
+ * candidates: the shops, restaurants and stations that happen to be near where
+ * the trip goes, taken once so search still answers on a plane. They are
+ * disposable and are re-fetched whenever the trip's area changes.
+ *
+ * The key is the GERS id, which is stable across index rebuilds; `tripId` is
+ * indexed so the whole set can be dropped with the trip.
+ */
+export interface CachedAreaPlace {
+  /** GERS id, without the `gers:` prefix the server puts on `osm_id`. */
+  gers: string;
+  tripId: number;
+  name: string;
+  /** Lowercased, diacritics folded — what an offline search actually matches on. */
+  searchName: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  category: string | null;
+  website: string | null;
+  phone: string | null;
   cachedAt: number;
 }
 
@@ -124,7 +372,14 @@ function initialDbName(): string {
   }
 }
 
-class TrekOfflineDb extends Dexie {
+/**
+ * Exported for the upgrade tests (tests/unit/db/offlineDb.upgrade.test.ts),
+ * which open an older schema and upgrade it with this class. Every new
+ * version() needs a case there; a guard in that file fails without one.
+ * App code goes through `offlineDb`.
+ */
+export class TrekOfflineDb extends Dexie {
+  roadtripPreferences!: Table<{ tripId: number; preferences: RoadtripPreferences }, number>;
   trips!: Table<Trip, number>;
   days!: Table<Day, number>;
   places!: Table<Place, number>;
@@ -141,46 +396,143 @@ class TrekOfflineDb extends Dexie {
   syncMeta!: Table<SyncMeta, number>;
   blobCache!: Table<BlobCacheEntry, string>;
   importFiles!: Table<ImportSourceFile, [string, string]>;
+  areaPlaces!: Table<CachedAreaPlace, [string, number]>;
+  tours!: Table<CachedTour, number>;
+  budgetSettlements!: Table<CachedBudgetSettlement, number>;
+  ferrataTiles!: Table<CachedFerrataTile, [number, string]>;
+  tourStationVisits!: Table<CachedTourStationVisit, [number, string]>;
+  tourDrafts!: Table<CachedTourDraft, number>;
+  routeCache!: Table<CachedRoute, string>;
+  tripTags!: Table<CachedTripTags, number>;
+  tripAddons!: Table<CachedTripAddons, number>;
+  userMutationQueue!: Table<UserQueuedMutation, string>;
+  atlasSnapshot!: Table<AtlasSnapshotRow, AtlasSnapshotPart>;
+  accountSettings!: Table<CachedAccountSettings, 'account'>;
 
   constructor(name: string = ANON_DB_NAME) {
     super(name);
 
     this.version(1).stores({
-      trips:        'id',
-      days:         'id, trip_id',
-      places:       'id, trip_id',
+      trips: 'id',
+      days: 'id, trip_id',
+      places: 'id, trip_id',
       packingItems: 'id, trip_id',
-      todoItems:    'id, trip_id',
-      budgetItems:  'id, trip_id',
+      todoItems: 'id, trip_id',
+      budgetItems: 'id, trip_id',
       reservations: 'id, trip_id',
-      tripFiles:    'id, trip_id',
-      mutationQueue:'id, tripId, status, createdAt',
-      syncMeta:     'tripId',
-      blobCache:    'url, cachedAt',
+      tripFiles: 'id, trip_id',
+      mutationQueue: 'id, tripId, status, createdAt',
+      syncMeta: 'tripId',
+      blobCache: 'url, cachedAt',
     });
 
     this.version(2).stores({
       accommodations: 'id, trip_id',
-      tripMembers:    '[tripId+id], tripId',
-      tags:           'id',
-      categories:     'id',
+      tripMembers: '[tripId+id], tripId',
+      tags: 'id',
+      categories: 'id',
     });
 
     // v3: scope the blob cache by trip so it can be evicted with the trip and
     // bounded by an LRU budget (see enforceBlobBudget).
-    this.version(3).stores({
-      blobCache: 'url, cachedAt, tripId',
-    }).upgrade(async (tx) => {
-      await tx.table('blobCache').toCollection().modify((row: Partial<BlobCacheEntry>) => {
-        if (row.tripId == null) row.tripId = -1;
-        if (row.bytes == null) row.bytes = row.blob?.size ?? 0;
+    this.version(3)
+      .stores({
+        blobCache: 'url, cachedAt, tripId',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('blobCache')
+          .toCollection()
+          .modify((row: Partial<BlobCacheEntry>) => {
+            if (row.tripId == null) row.tripId = -1;
+            if (row.bytes == null) row.bytes = row.blob?.size ?? 0;
+          });
       });
-    });
 
     // v4: durable store for booking-import source files (survives a reload mid-parse).
     this.version(4).stores({
       importFiles: '[jobId+fileName], jobId, createdAt',
     });
+
+    // v5: places from the TREK Places index for the trip's area, so search
+    // answers offline. `searchName` is indexed because that is what an offline
+    // query filters on; `tripId` so the set drops with its trip.
+    this.version(6).stores({ roadtripPreferences: 'tripId' });
+    this.version(5).stores({
+      areaPlaces: 'gers, tripId, searchName',
+    });
+
+    // v7/v8: the same place near two trips is two rows now.
+    //
+    // Keyed on the GERS id alone, one row could only ever name one trip, and a
+    // bulkPut for the second trip rewrote the first trip's rows to point at it.
+    // Switching the second trip off then deleted the shared set by tripId, and
+    // the first trip's areaPlacesKey still matched its bbox, so nothing ever
+    // downloaded them again: a trip whose switch read "on" with no offline
+    // search behind it. Dexie cannot change a primary key in place, so the
+    // table is dropped and rebuilt, and every stored fingerprint is cleared so
+    // the next sync refills what the drop took.
+    this.version(7).stores({ areaPlaces: null });
+    this.version(8)
+      .stores({
+        areaPlaces: '[gers+tripId], gers, tripId, searchName',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('syncMeta')
+          .toCollection()
+          .modify((row: { areaPlacesKey?: string }) => {
+            delete row.areaPlacesKey;
+          });
+      });
+
+    // v9: the Tours facet, keyed like the place it belongs to, so a Tour still
+    // reads as one offline and can be edited there.
+    this.version(9).stores({ tours: 'place_id, trip_id' });
+
+    // v10: the Costs settlement, one per trip, so the balances read offline.
+    this.version(10).stores({ budgetSettlements: 'tripId' });
+
+    // v11: the via ferrata layer's loaded tiles, per trip, so the lines draw at
+    // once and offline; `tripId` so they drop with the trip.
+    this.version(11).stores({ ferrataTiles: '[tripId+tile], tripId, fetchedAt' });
+
+    // v12: the visits of the city walks, one row per station and day, so a
+    // walk's stops read as checked off offline; `trip_id` so they drop with the
+    // trip, `assignment_id` so one day's visits are replaced at once.
+    this.version(12).stores({ tourStationVisits: '[assignment_id+station_key], trip_id, assignment_id' });
+
+    // v13: the Tours planner's unsaved draft as the account last said it, one
+    // per trip (the database is the signed-in user's own), so it opens offline.
+    this.version(13).stores({ tourDrafts: 'tripId' });
+
+    // v14: road routes the router answered, by their cache key, so a trip with its
+    // whole route shown opens drawn instead of re-routing every leg (#2794). Not per
+    // trip: the same waypoints are the same road in any trip; `savedAt` to prune.
+    this.version(14).stores({ routeCache: 'key, savedAt' });
+
+    // v15: the tags a trip owns, one list per trip, so they are offered offline
+    // and go with the trip.
+    this.version(15).stores({ tripTags: 'tripId' });
+
+    // v16: the trip addons of each trip, on or off for that trip, one list per
+    // trip, so the tabs a trip switched off stay hidden offline too.
+    this.version(16).stores({ tripAddons: 'tripId' });
+
+    // v17: the globe Atlas offline. `atlasSnapshot` keeps the last answer of
+    // each Atlas read; `userMutationQueue` holds the account's own writes, which
+    // belong to no trip (`entity` so a write can ask whether an older one to the
+    // same thing still waits). Both are new tables: the rows an install already
+    // holds, its trip queue among them, stay exactly as they are.
+    this.version(17).stores({
+      atlasSnapshot: 'part',
+      userMutationQueue: 'id, status, createdAt, entity',
+    });
+
+    // v18: the account's settings as the server last answered them, one row, so
+    // an offline cold start shows the user's map instead of the defaults. A new
+    // table: nothing an install already holds is touched.
+    this.version(18).stores({ accountSettings: 'key' });
   }
 }
 
@@ -221,6 +573,15 @@ export async function reopenAnonymous(): Promise<void> {
 }
 
 /**
+ * Whether the open database belongs to a signed-in account. Account data (its
+ * settings) is only ever kept there, never in the anonymous database the next
+ * person on this device would open.
+ */
+export function isAccountDb(): boolean {
+  return _db.name !== ANON_DB_NAME;
+}
+
+/**
  * Delete the current user's scoped database entirely and return to the anonymous
  * DB. Used on logout so no trace of the account's data remains on the device.
  */
@@ -231,7 +592,11 @@ export async function deleteCurrentUserDb(): Promise<void> {
     await switchTo(ANON_DB_NAME);
     return;
   }
-  try { await _db.delete(); } catch { /* ignore — fall through to anon */ }
+  try {
+    await _db.delete();
+  } catch {
+    /* ignore — fall through to anon */
+  }
   _db = new TrekOfflineDb(ANON_DB_NAME);
   await _db.open();
 }
@@ -274,9 +639,93 @@ export async function upsertAccommodations(items: Accommodation[]): Promise<void
   await offlineDb.accommodations.bulkPut(items);
 }
 
+type TripScopedTable =
+  'days' | 'places' | 'packingItems' | 'todoItems' | 'budgetItems' | 'reservations' | 'tripFiles' | 'accommodations';
+
+/**
+ * Make one trip's rows in `table` match the server's list: put every row it
+ * sent and drop the ones it no longer has, so a place a collaborator deleted
+ * while this device was offline does not come back on the next offline read.
+ * Rows with a negative (temporary) id were created offline and have not
+ * synced yet; they stay.
+ */
+export async function replaceTripRows<T extends { id: number }>(
+  table: TripScopedTable,
+  tripId: number,
+  rows: T[]
+): Promise<void> {
+  const target = offlineDb[table] as unknown as Table<T, number>;
+  const keep = new Set(rows.map((r) => r.id));
+  await offlineDb.transaction('rw', target, async () => {
+    await target
+      .where('trip_id')
+      .equals(tripId)
+      .filter((row) => row.id > 0 && !keep.has(row.id))
+      .delete();
+    await target.bulkPut(rows);
+  });
+}
+
+/** The recorded tracks a cached detail holds, while the list still names the same ones (ACT-01). */
+function keptActivities(previous: CachedTour | undefined, tour: TourListItem): Pick<CachedTour, 'activities'> {
+  const refs = (item: Pick<TourListItem, 'activity_tracks'>) =>
+    (item.activity_tracks ?? []).map((ref) => `${ref.id}:${ref.track_place_id}:${ref.assignment_id}`).join(',');
+  return previous?.activities && refs(previous) === refs(tour) ? { activities: previous.activities } : {};
+}
+
+/**
+ * {@link replaceTripRows} for the Tours facet, which is keyed on `place_id`.
+ * A tour's cached control points survive the refresh only while its route
+ * reads the same: the list carries no waypoints, and a route edited elsewhere
+ * must not open offline with the old ones.
+ */
+export async function replaceTripTours(tripId: number, tours: TourListItem[]): Promise<void> {
+  const toursTable = offlineDb.tours;
+  await offlineDb.transaction('rw', toursTable, async () => {
+    const cached = new Map((await toursTable.where('trip_id').equals(tripId).toArray()).map((t) => [t.place_id, t]));
+    const keep = new Set(tours.map((t) => t.place_id));
+    await toursTable
+      .where('trip_id')
+      .equals(tripId)
+      .filter((t) => t.place_id > 0 && !keep.has(t.place_id))
+      .delete();
+    await toursTable.bulkPut(
+      tours.map((tour) => {
+        const previous = cached.get(tour.place_id);
+        const sameRoute =
+          previous !== undefined &&
+          previous.distance === tour.distance &&
+          previous.elevation_gain === tour.elevation_gain &&
+          previous.elevation_loss === tour.elevation_loss &&
+          previous.has_waypoints === tour.has_waypoints;
+        return {
+          ...tour,
+          trip_id: tripId,
+          ...(sameRoute && previous.waypoints ? { waypoints: previous.waypoints } : {}),
+          ...(previous?.provenance ? { provenance: previous.provenance } : {}),
+          ...(previous?.obstacle_check ? { obstacle_check: previous.obstacle_check } : {}),
+          ...keptActivities(previous, tour),
+          // The list carries no packing link (P2D-XD-01); the one last read stays.
+          ...(previous?.packing_link !== undefined ? { packing_link: previous.packing_link } : {}),
+        };
+      })
+    );
+  });
+}
+
 export async function upsertTripMembers(tripId: number, members: TripMember[]): Promise<void> {
-  const rows: CachedTripMember[] = members.map(m => ({ ...m, tripId }));
-  await offlineDb.tripMembers.bulkPut(rows);
+  const rows: CachedTripMember[] = members.map((m) => ({ ...m, tripId }));
+  const keep = new Set(rows.map((r) => r.id));
+  const membersTable = offlineDb.tripMembers;
+  await offlineDb.transaction('rw', membersTable, async () => {
+    // A member who left the trip leaves the cached list too.
+    await membersTable
+      .where('tripId')
+      .equals(tripId)
+      .filter((m) => !keep.has(m.id))
+      .delete();
+    await membersTable.bulkPut(rows);
+  });
 }
 
 export async function upsertTags(tags: Tag[]): Promise<void> {
@@ -301,9 +750,7 @@ export async function getCachedBlob(url: string): Promise<Blob | null> {
   try {
     const entry = await offlineDb.blobCache.get(url);
     if (!entry) return null;
-    return entry.blob.type
-      ? entry.blob
-      : new Blob([entry.blob], { type: entry.mime || 'application/octet-stream' });
+    return entry.blob.type ? entry.blob : new Blob([entry.blob], { type: entry.mime || 'application/octet-stream' });
   } catch {
     return null;
   }
@@ -321,17 +768,22 @@ const IMPORT_FILE_TTL_MS = 60 * 60_000;
 export async function saveImportFiles(jobId: string, files: File[]): Promise<void> {
   try {
     const now = Date.now();
-    await offlineDb.importFiles.bulkPut(files.map(f => ({ jobId, fileName: f.name, blob: f, createdAt: now })));
+    await offlineDb.importFiles.bulkPut(files.map((f) => ({ jobId, fileName: f.name, blob: f, createdAt: now })));
     // Prune leftovers from imports that were never reviewed.
-    await offlineDb.importFiles.where('createdAt').below(now - IMPORT_FILE_TTL_MS).delete();
-  } catch { /* the in-memory copy still serves the no-reload path */ }
+    await offlineDb.importFiles
+      .where('createdAt')
+      .below(now - IMPORT_FILE_TTL_MS)
+      .delete();
+  } catch {
+    /* the in-memory copy still serves the no-reload path */
+  }
 }
 
 /** A job's stored source files, rebuilt as File objects (name + type preserved for upload). */
 export async function getImportFiles(jobId: string): Promise<File[]> {
   try {
     const rows = await offlineDb.importFiles.where('jobId').equals(jobId).toArray();
-    return rows.map(r => new File([r.blob], r.fileName, { type: r.blob.type || 'application/octet-stream' }));
+    return rows.map((r) => new File([r.blob], r.fileName, { type: r.blob.type || 'application/octet-stream' }));
   } catch {
     return [];
   }
@@ -339,7 +791,11 @@ export async function getImportFiles(jobId: string): Promise<File[]> {
 
 /** Drop a job's stored source files once they've been handed to the review flow. */
 export async function deleteImportFiles(jobId: string): Promise<void> {
-  try { await offlineDb.importFiles.where('jobId').equals(jobId).delete(); } catch { /* ignore */ }
+  try {
+    await offlineDb.importFiles.where('jobId').equals(jobId).delete();
+  } catch {
+    /* ignore */
+  }
 }
 
 // ── Blob-cache budget ───────────────────────────────────────────────────────
@@ -359,9 +815,10 @@ export const BLOB_CACHE_MAX_BYTES = 100 * 1024 * 1024; // 100 MB
  */
 export async function enforceBlobBudget(
   maxCount = BLOB_CACHE_MAX_ENTRIES,
-  maxBytes = BLOB_CACHE_MAX_BYTES,
+  maxBytes = BLOB_CACHE_MAX_BYTES
 ): Promise<void> {
-  const entries = await offlineDb.blobCache.orderBy('cachedAt').toArray();
+  const blobCache = offlineDb.blobCache;
+  const entries = await blobCache.orderBy('cachedAt').toArray();
   let count = entries.length;
   let totalBytes = entries.reduce((sum, e) => sum + (e.bytes ?? 0), 0);
   if (count <= maxCount && totalBytes <= maxBytes) return;
@@ -373,56 +830,78 @@ export async function enforceBlobBudget(
     totalBytes -= e.bytes ?? 0;
     count -= 1;
   }
-  if (toDelete.length) await offlineDb.blobCache.bulkDelete(toDelete);
+  if (toDelete.length) await blobCache.bulkDelete(toDelete);
 }
 
 // ── Eviction / cleanup ────────────────────────────────────────────────────────
 
 /**
- * Delete one trip's cached READ data (eviction, per-trip opt-out). The offline
- * write queue is deliberately preserved except for already-dropped 'failed' rows:
- * a trip can be evicted for being stale, or turned off in the storage settings,
- * while it still holds unsynced offline edits (pending/syncing) or unresolved
- * conflicts — those must survive so the user's work is not silently lost (#1135).
- * The replay only needs the queued REST request, not the cached entities, and a
- * successful flush re-adds the canonical row. The full "Clear cache" wipe goes
- * through clearAll(), which intentionally drops everything.
+ * Delete one trip's cached READ data (eviction, per-trip opt-out, a trip the
+ * server no longer lists). The offline write queue is left alone entirely: a
+ * trip can be evicted for being stale, turned off in the storage settings, or
+ * deleted elsewhere while it still holds unsynced offline edits (pending/syncing),
+ * unresolved conflicts or parked 'failed' changes. Those must survive so the
+ * user's work is not silently lost (#1135); a parked change only goes when the
+ * user discards it in Settings > Offline. The replay only needs the queued REST
+ * request, not the cached entities, and a successful flush re-adds the
+ * canonical row. The full "Clear cache" wipe goes through clearAll(), which
+ * intentionally drops everything.
  */
 export async function clearTripData(tripId: number): Promise<void> {
-  await offlineDb.transaction(
+  const db = _db;
+  await db.transaction(
     'rw',
     [
-      offlineDb.days,
-      offlineDb.places,
-      offlineDb.packingItems,
-      offlineDb.todoItems,
-      offlineDb.budgetItems,
-      offlineDb.reservations,
-      offlineDb.tripFiles,
-      offlineDb.accommodations,
-      offlineDb.tripMembers,
-      offlineDb.mutationQueue,
-      offlineDb.syncMeta,
-      offlineDb.blobCache,
+      db.days,
+      db.places,
+      db.packingItems,
+      db.todoItems,
+      db.budgetItems,
+      db.reservations,
+      db.tripFiles,
+      db.accommodations,
+      db.tripMembers,
+      db.syncMeta,
+      db.blobCache,
+      db.areaPlaces,
+      db.roadtripPreferences,
+      db.tours,
+      db.budgetSettlements,
+      db.ferrataTiles,
+      db.tourStationVisits,
+      db.tourDrafts,
+      db.tripTags,
+      db.tripAddons,
     ],
     async () => {
-      await offlineDb.days.where('trip_id').equals(tripId).delete();
-      await offlineDb.places.where('trip_id').equals(tripId).delete();
-      await offlineDb.packingItems.where('trip_id').equals(tripId).delete();
-      await offlineDb.todoItems.where('trip_id').equals(tripId).delete();
-      await offlineDb.budgetItems.where('trip_id').equals(tripId).delete();
-      await offlineDb.reservations.where('trip_id').equals(tripId).delete();
-      await offlineDb.tripFiles.where('trip_id').equals(tripId).delete();
-      await offlineDb.accommodations.where('trip_id').equals(tripId).delete();
-      await offlineDb.tripMembers.where('tripId').equals(tripId).delete();
-      // Keep pending/syncing/conflict mutations — only purge dead 'failed' rows.
-      await offlineDb.mutationQueue.where('tripId').equals(tripId).and(m => m.status === 'failed').delete();
-      await offlineDb.syncMeta.where('tripId').equals(tripId).delete();
-      await offlineDb.blobCache.where('tripId').equals(tripId).delete();
-    },
+      await db.roadtripPreferences.delete(tripId);
+      await db.tourDrafts.delete(tripId);
+      await db.tripTags.delete(tripId);
+      await db.tripAddons.delete(tripId);
+      await db.budgetSettlements.delete(tripId);
+      await db.days.where('trip_id').equals(tripId).delete();
+      await db.places.where('trip_id').equals(tripId).delete();
+      await db.packingItems.where('trip_id').equals(tripId).delete();
+      await db.todoItems.where('trip_id').equals(tripId).delete();
+      await db.budgetItems.where('trip_id').equals(tripId).delete();
+      await db.reservations.where('trip_id').equals(tripId).delete();
+      await db.tripFiles.where('trip_id').equals(tripId).delete();
+      await db.accommodations.where('trip_id').equals(tripId).delete();
+      await db.tours.where('trip_id').equals(tripId).delete();
+      await db.tourStationVisits.where('trip_id').equals(tripId).delete();
+      await db.tripMembers.where('tripId').equals(tripId).delete();
+      await db.syncMeta.where('tripId').equals(tripId).delete();
+      await db.blobCache.where('tripId').equals(tripId).delete();
+      // The cached places around this trip's area go with it. They are searched
+      // across every trip, so leaving them behind kept a switched-off trip
+      // answering offline searches — and nothing else ever deleted them, so they
+      // accumulated for the life of the install.
+      await db.areaPlaces.where('tripId').equals(tripId).delete();
+      await db.ferrataTiles.where('tripId').equals(tripId).delete();
+    }
   );
   // Remove the trip row itself outside the transaction since it's a separate table
-  await offlineDb.trips.delete(tripId);
+  await db.trips.delete(tripId);
 }
 
 /** Wipe the entire offline database (called on logout). */

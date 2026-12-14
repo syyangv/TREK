@@ -2,14 +2,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { render, screen, waitFor, fireEvent } from '../../../helpers/render';
 import { server } from '../../../helpers/msw/server';
-import { buildAtlasController, buildAtlasData, type VisitedRegions } from '../../../helpers/atlas';
+import { buildAtlasController, buildAtlasData, type AtlasPopupState, type VisitedRegions } from '../../../helpers/atlas';
 import MAtlasCountryPopup from '../../../../src/mobile/screens/atlas/MAtlasCountryPopup';
-import type { AtlasController } from '../../../../src/mobile/screens/atlas/atlasController';
 import type { AtlasData } from '../../../../src/pages/atlas/atlasModel';
 
 // FE-MOB-ATLASPOP-001 to FE-MOB-ATLASPOP-026
 
-type ConfirmAction = AtlasController['confirmAction'];
+type ConfirmAction = AtlasPopupState['confirmAction'];
 
 const toast = vi.fn(() => 0);
 
@@ -30,6 +29,8 @@ beforeEach(() => {
     http.post('/api/addons/atlas/country/:code/mark', () => HttpResponse.json({ success: true })),
     http.post('/api/addons/atlas/region/:code/mark', () => HttpResponse.json({ success: true })),
     http.delete('/api/addons/atlas/region/:code/mark', () => HttpResponse.json({ success: true })),
+    // After a region goes the atlas asks whether the country is still marked (#2597).
+    http.get('/api/addons/atlas/country/:code', () => HttpResponse.json({ manually_marked: false })),
     http.post('/api/addons/atlas/bucket-list', () =>
       HttpResponse.json({ item: { id: 42, name: 'Germany', country_code: 'DE', lat: null, lng: null, notes: null, target_date: '2027-05' } }),
     ),
@@ -45,8 +46,7 @@ describe('MAtlasCountryPopup', () => {
   it('FE-MOB-ATLASPOP-002: a country choice shows the flag image and both option rows', () => {
     renderPopup({ confirmAction: chooseAction() });
 
-    const flag = document.querySelector('img') as HTMLImageElement | null;
-    expect(flag?.src).toContain('flagcdn.com/w80/de.png');
+    expect(screen.getByAltText('DE')).toBeInTheDocument();
     expect(screen.getByText('Germany')).toBeInTheDocument();
     expect(screen.getByText('atlas.markVisited')).toBeInTheDocument();
     expect(screen.getByText('atlas.markVisitedHint')).toBeInTheDocument();
@@ -230,7 +230,7 @@ describe('MAtlasCountryPopup', () => {
     fireEvent.click(screen.getByText('atlas.addToBucket'));
 
     await waitFor(() => expect(atlas.setConfirmAction).toHaveBeenCalledWith(null));
-    expect(body).toEqual({ name: 'Germany', country_code: 'DE', target_date: '2027-05' });
+    expect(body).toMatchObject({ name: 'Germany', country_code: 'DE', target_date: '2027-05' });
     expect(atlas.bucketList).toEqual([
       { id: 42, name: 'Germany', country_code: 'DE', lat: null, lng: null, notes: null, target_date: '2027-05' },
     ]);

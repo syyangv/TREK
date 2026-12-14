@@ -2,13 +2,15 @@
 
 The Map tab controls which map engine and tile source TREK uses in the Trip Planner and Journey maps.
 
-> **Note:** The Atlas view always uses Leaflet regardless of this setting.
+> **Note:** The Atlas draws its own globe and does not use this setting.
 
 ![Map Settings](assets/UsrSettingsMap.png)
 
 ## Where to find it
 
 Open the user menu in the top navigation bar, select **Settings**, then the **Map** tab. Unlike the General tab, changes here are not saved as you make them — click **Save Map** when you are done.
+
+Some map display options are not on this tab but on the **General** tab under **Travel & map**, and save as you change them: **Booking route labels**, **Always show booking routes**, **Compact markers for unplanned places** and **Explore places on the map**. See [Display-Settings](Display-Settings).
 
 ## Map provider
 
@@ -21,6 +23,8 @@ Choose the rendering engine:
 | **MapLibre GL** | Vector tiles from **OpenFreeMap**. **No access token required** — this is the reason to pick it over Mapbox GL. |
 
 Each GL provider stores its style in its own slot (`mapbox_style` for Mapbox GL, `maplibre_style` for MapLibre GL), so switching providers never clobbers the other one's style.
+
+New TREK installations from 5.3 use MapLibre GL with OpenFreeMap Liberty by default. An upgraded installation keeps its existing provider and styles. The administrator can set the starting provider for users, and users can still choose their own.
 
 ## Leaflet — tile source
 
@@ -37,6 +41,8 @@ When Leaflet is selected, pick a preset or enter a custom tile URL.
 | CartoDB Light (needs a key) | `https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png` |
 | CartoDB Dark (needs a key) | `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png` |
 | Stadia Smooth | `https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png` |
+| 高德地图 (Amap) | `https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}` |
+| 高德卫星 (Amap Satellite) | `https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}` |
 
 **OpenFreeMap Positron is the default** and is what every map falls back to when the field is empty. It needs no key,
 no account and has no request limit, and it is a MapLibre *style* rather than an XYZ template — TREK renders it with
@@ -66,8 +72,30 @@ never stored inside the tile URL itself, so switching keys later does not break 
 Other providers are unaffected, and a keyless CARTO template is treated as "not configured" so the map falls back to
 OpenFreeMap instead of drawing watermarked tiles. Save a key and your template is kept as you entered it.
 
-Offline pre-download works on OpenFreeMap and on CARTO. It does not work on the OpenStreetMap presets, whose tile
-servers do not permit bulk downloading.
+Offline pre-download works on every built-in preset: OpenFreeMap, CARTO, the Amap presets, Stadia Smooth and the two
+OpenStreetMap presets. The OpenStreetMap tile servers do not permit bulk downloading under their usage policy, so for a
+trip you keep offline prefer OpenFreeMap, CARTO with a key or the Amap presets.
+
+## Amap (高德地图) basemap
+
+Two presets: **高德地图 (Amap)** for the road map and **高德卫星 (Amap Satellite)** for imagery. They need no key and
+no account, and inside mainland China they are far better than anything else in the list: OpenStreetMap and
+OpenFreeMap are sparse there, and the foreign tile CDNs are slow or unreachable.
+
+These tiles are drawn in **GCJ-02**, an offset datum, while every coordinate in TREK is WGS-84. TREK handles that for
+you: a map on an Amap basemap switches to a shifted projection, so markers, routes, clusters and the coordinates you
+get from clicking the map all stay where they belong, on the planner map and on the journey map alike. Nothing is
+stored differently, only the drawing changes.
+
+Two consequences worth knowing:
+
+- The **satellite toggle** follows the basemap. On an Amap basemap it shows Amap imagery rather than Esri's, because
+  mixing the two datums on one map would move the photo a few hundred metres out from under the markers.
+- Amap has **no coverage outside China**. A trip to Lisbon on an Amap basemap gets a nearly empty map, so this is a
+  choice for instances whose trips are mostly domestic.
+
+Place *search* via Amap is a separate setting from the basemap, see
+[[Places and Search|Places-and-Search]] and [[Environment Variables|Environment-Variables]].
 
 ## Mapbox GL — access token and style
 
@@ -107,9 +135,13 @@ Enables pitch and 3D buildings on all styles. `Mapbox Standard` and `Standard Sa
 
 Enables antialiasing and globe projection for sharper edges. May impact performance on lower-end devices.
 
+### Hide Points of Interest
+
+`Mapbox Standard` and `Standard Satellite` label shops, restaurants and sights of their own. They look like your places but are part of the basemap: they cannot be clicked, and they sit a little off the same place added from the search. With this on, the trip map and the preview leave them out, so only your places stand out. It is off by default, applies to the Standard styles only (the other styles have no such switch), and takes effect without reloading the map.
+
 ## MapLibre GL — style
 
-MapLibre GL renders OpenFreeMap vector tiles and needs **no token at all**, so there is no token field on this provider — just a style.
+MapLibre GL can draw an OpenFreeMap style, follow the light or dark theme, or draw the tile template in **Map settings**. A template that requires a different projection or that MapLibre cannot load opens in Leaflet with the same template. MapLibre GL needs no access token of its own.
 
 **Built-in style presets:**
 
@@ -121,7 +153,7 @@ MapLibre GL renders OpenFreeMap vector tiles and needs **no token at all**, so t
 
 You can also type any `https://tiles.openfreemap.org/…` style URL. A style that is not an OpenFreeMap URL is rejected and replaced with Liberty when you save.
 
-The **3D Buildings & Terrain** and **High Quality Mode** toggles are Mapbox-only and are not shown for MapLibre GL.
+The **3D Buildings & Terrain**, **High Quality Mode** and **Hide Points of Interest** toggles are Mapbox-only and are not shown for MapLibre GL.
 
 ## Where a map opens
 
@@ -137,8 +169,13 @@ For each trip map — Trip Planner, Collections and shared-trip links — TREK t
 
 The small map preview on this settings page is the exception: it stays on a fixed city (Paris) — zoom 16 on the two GL previews, city-level zoom 12 under Leaflet — so you can judge label density, 3D buildings and satellite texture. It is not a setting and no real map opens there.
 
+## Routing engines
+
+The routes TREK draws and the travel times between stops come from the Valhalla of the TREK services, with a public OSRM router for a day it cannot answer; without the TREK services from the public OSRM router, and the avoidance of toll roads, motorways and ferries from a public Valhalla server. An admin picks the **Routing service** and can point TREK at engines of their own with **Own routing engine** and **Own Valhalla instance**, next to the map defaults under **Admin → User Defaults**. They are not part of this tab. See [Admin-User-Defaults](Admin-User-Defaults#own-routing-engine) and [Road-Trip](Road-Trip#routing-engines).
+
 ## See also
 
 - [Map-Features](Map-Features)
+- [Display-Settings](Display-Settings)
 - [Admin-Panel-Overview](Admin-Panel-Overview)
 - [User-Settings](User-Settings)

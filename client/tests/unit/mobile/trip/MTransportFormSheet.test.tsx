@@ -3,12 +3,19 @@ import MTransportFormSheet from '../../../../src/mobile/screens/trip/sheets/MTra
 import type { TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { useAddonStore } from '../../../../src/store/addonStore'
 import { useTripStore } from '../../../../src/store/tripStore'
+import { useAuthStore } from '../../../../src/store/authStore'
+import { server } from '../../../helpers/msw/server'
+import { http, HttpResponse } from 'msw'
+import { buildBudgetItem, buildUser } from '../../../helpers/factories'
+import { useSettingsStore } from '../../../../src/store/settingsStore'
+import { isBlurred } from '../../../helpers/bookingCodeBlur'
 import type { Day, Reservation, TripMember } from '../../../../src/types'
 import { buildPlanner } from '../../../helpers/mobileTrip'
+import { plannerSave } from '../../../helpers/bookingSave'
 import { resetAllStores, seedStore } from '../../../helpers/store'
-import { act, fireEvent, render, screen } from '../../../helpers/render'
+import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-TRFRM-001 to FE-MOB-TRFRM-048
+// FE-MOB-TRFRM-001 to FE-MOB-TRFRM-062
 //
 // The sheet's own pickers (airport/location search, day select, time picker) and
 // the embedded transit panel are replaced by minimal controlled stand-ins so the
@@ -27,12 +34,16 @@ const { AIRPORTS, LOCATIONS } = vi.hoisted(() => ({
   } as Record<string, { name: string; lat: number; lng: number; address: null }>,
 }))
 
-vi.mock('../../../../src/components/shared/CustomSelect', () => ({
-  default: ({ value, onChange, options = [] }: {
+vi.mock('../../../../src/components/shared/CustomSelect', async (importOriginal) => {
+  const { default: CustomSelect } = await importOriginal<typeof import('../../../../src/components/shared/CustomSelect')>()
+  return { default: ({ value, onChange, ariaLabel, options = [] }: {
     value: string | number
     onChange: (v: string | number) => void
+    ariaLabel?: string
     options?: { value: string | number; label: string }[]
-  }) => (
+  }) => ariaLabel === 'reservations.bookingType' ? (
+    <CustomSelect ariaLabel={ariaLabel} value={value} onChange={onChange} options={options} />
+  ) : (
     <select
       aria-label="day-select"
       value={String(value)}
@@ -43,8 +54,8 @@ vi.mock('../../../../src/components/shared/CustomSelect', () => ({
     >
       {options.map(o => <option key={String(o.value)} value={String(o.value)}>{o.label}</option>)}
     </select>
-  ),
-}))
+  ) }
+})
 
 vi.mock('../../../../src/components/shared/CustomTimePicker', () => ({
   default: ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
@@ -63,9 +74,10 @@ vi.mock('../../../../src/components/Planner/AirportSelect', () => ({
 }))
 
 vi.mock('../../../../src/components/Planner/LocationSelect', () => ({
-  default: ({ value, onChange }: { value: { name: string } | null; onChange: (l: unknown) => void }) => (
+  default: ({ value, onChange, places }: { value: { name: string } | null; onChange: (l: unknown) => void; places?: { name: string }[] }) => (
     <input
       aria-label="location-select"
+      data-picks={(places ?? []).map(p => p.name).join('|')}
       value={value?.name ?? ''}
       onChange={e => onChange(LOCATIONS[e.target.value] ?? null)}
     />
@@ -73,27 +85,43 @@ vi.mock('../../../../src/components/Planner/LocationSelect', () => ({
 }))
 
 vi.mock('../../../../src/components/Planner/TransitSearchPanel', () => ({
-  default: ({ day, places, onAdd, initialFrom }: {
+  default: ({ day, places, onAdd, initialFrom, initialTime, walk }: {
     day: { id: number }
     places: { name: string }[]
     onAdd: (p: Record<string, unknown>) => void
     initialFrom: { name: string } | null
+    initialTime: string | null
+    walk: { fromWalk: string } | null
   }) => (
     <div>
       <span data-testid="transit-day">{day.id}</span>
+      <span data-testid="transit-walk">{walk?.fromWalk ?? ''}</span>
       <span data-testid="transit-places">{places.map(p => p.name).join(',')}</span>
       <span data-testid="transit-from">{initialFrom?.name ?? ''}</span>
+      <span data-testid="transit-time">{initialTime ?? ''}</span>
       <button type="button" onClick={() => onAdd({ title: 'U4 to Prater', type: 'transit' })}>add-itinerary</button>
     </div>
   ),
 }))
 
 vi.mock('../../../../src/mobile/screens/trip/sheets/PlFileAttach', () => ({
-  default: ({ files, onAdd, onRemove }: { files: File[]; onAdd: (f: File[]) => void; onRemove: (i: number) => void }) => (
+  default: ({ files, onAdd, onRemove, canAttach = true, attached = [], linkable = [], onLink }: {
+    files: File[]
+    onAdd: (f: File[]) => void
+    onRemove: (i: number) => void
+    canAttach?: boolean
+    attached?: { id: number; original_name: string }[]
+    linkable?: { id: number; original_name: string }[]
+    onLink?: (f: { id: number; original_name: string }) => Promise<boolean>
+  }) => (
     <div>
-      <button type="button" onClick={() => onAdd([new File(['x'], 'extra.pdf')])}>attach-file</button>
+      {canAttach && <button type="button" onClick={() => onAdd([new File(['x'], 'extra.pdf')])}>attach-file</button>}
       {files.map((f, i) => (
         <button key={`${f.name}-${i}`} type="button" onClick={() => onRemove(i)}>{`drop-${f.name}`}</button>
+      ))}
+      {attached.map(f => <span key={f.id}>{`attached-${f.original_name}`}</span>)}
+      {linkable.map(f => (
+        <button key={f.id} type="button" onClick={() => { void onLink?.(f) }}>{`link-${f.original_name}`}</button>
       ))}
     </div>
   ),
@@ -112,8 +140,9 @@ const MEMBERS = [
 
 type SavePayload = Record<string, unknown> & { title: string }
 
-function makeSave(result: unknown = { id: 99 } as unknown) {
-  return vi.fn(async (_payload: SavePayload) => result)
+/** A save that stores `result` and runs the sheet's follow-up, as the planner does; null stores nothing. */
+function makeSave(result: { id: number } | null = { id: 99 }) {
+  return result ? plannerSave(result).save : vi.fn(async (_payload: SavePayload) => undefined)
 }
 
 function makePlanner(overrides: Record<string, unknown> = {}): TripPlanner {
@@ -139,6 +168,13 @@ const setValue = (el: HTMLElement, value: string) => fireEvent.change(el, { targ
 
 const typeTitle = (value: string) =>
   setValue(screen.getByPlaceholderText('reservations.titlePlaceholder'), value)
+
+const transportTypePicker = () => screen.getByRole('button', { name: 'reservations.bookingType' })
+
+function chooseTransportType(type: string) {
+  fireEvent.click(transportTypePicker())
+  fireEvent.click(screen.getByRole('button', { name: `reservations.type.${type}` }))
+}
 
 async function submit(label = 'common.add') {
   await act(async () => {
@@ -174,24 +210,26 @@ describe('MTransportFormSheet', () => {
 
   it('FE-MOB-TRFRM-004: offers every transport type and marks the active one', () => {
     renderSheet(makePlanner())
-    for (const type of ['flight', 'train', 'bus', 'car', 'taxi', 'bicycle', 'cruise', 'ferry', 'transport_other']) {
+    expect(transportTypePicker()).toHaveTextContent('reservations.type.flight')
+    fireEvent.click(transportTypePicker())
+    for (const type of ['flight', 'train', 'bus', 'car', 'taxi', 'bicycle', 'cruise', 'ferry', 'cable_car', 'transport_other']) {
       expect(screen.getByRole('button', { name: `reservations.type.${type}` })).toBeInTheDocument()
     }
     expect(screen.getByRole('button', { name: 'reservations.type.flight' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'reservations.type.bus' }))
-    expect(screen.getByRole('button', { name: 'reservations.type.bus' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'reservations.type.flight' })).toHaveAttribute('aria-pressed', 'false')
+    expect(transportTypePicker()).toHaveTextContent('reservations.type.bus')
+    expect(transportTypePicker()).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('FE-MOB-TRFRM-005: a car booking relabels the date rows as pick-up and return', () => {
     renderSheet(makePlanner())
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.bus' }))
+    chooseTransportType('bus')
     expect(screen.getByText('reservations.date')).toBeInTheDocument()
     expect(screen.getByText('reservations.startTime')).toBeInTheDocument()
     expect(screen.getByText('reservations.endDate')).toBeInTheDocument()
     expect(screen.getByText('reservations.endTime')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.car' }))
+    chooseTransportType('car')
     expect(screen.getByText('reservations.pickupDate')).toBeInTheDocument()
     expect(screen.getByText('reservations.pickupTime')).toBeInTheDocument()
     expect(screen.getByText('reservations.returnDate')).toBeInTheDocument()
@@ -201,7 +239,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-006: saves a simple two-endpoint booking with the day-anchored times', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ handleSaveTransport }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.bus' }))
+    chooseTransportType('bus')
     typeTitle('Bus to Kyoto')
     setValue(locationInputs()[0], 'osaka')
     setValue(locationInputs()[1], 'kyoto')
@@ -211,7 +249,7 @@ describe('MTransportFormSheet', () => {
     setValue(timeInputs()[1], '11:00')
     setValue(screen.getByPlaceholderText('reservations.confirmationPlaceholder'), 'BUS-4711')
     setValue(screen.getByPlaceholderText('reservations.notesPlaceholder'), 'Seat 4 reserved')
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.confirmed' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'reservations.confirmed' }))
 
     await submit()
 
@@ -227,7 +265,7 @@ describe('MTransportFormSheet', () => {
       location: null,
       confirmation_number: 'BUS-4711',
       notes: 'Seat 4 reserved',
-      metadata: null,
+      metadata: {},
       endpoints: [
         { role: 'from', sequence: 0, name: 'Osaka Station', code: null, lat: 34.7, lng: 135.5, timezone: null, local_date: '2026-05-01', local_time: '08:15' },
         { role: 'to', sequence: 1, name: 'Kyoto Station', code: null, lat: 34.98, lng: 135.75, timezone: null, local_date: '2026-05-02', local_time: '11:00' },
@@ -239,7 +277,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-007: falls back to the start day for the end date and keeps a bare time', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ handleSaveTransport, days: [] }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.taxi' }))
+    chooseTransportType('taxi')
     typeTitle('Airport transfer')
     setValue(timeInputs()[0], '05:40')
 
@@ -374,7 +412,7 @@ describe('MTransportFormSheet', () => {
     await submit()
 
     const payload = handleSaveTransport.mock.calls[0][0]
-    expect(payload.metadata).toBeNull()
+    expect(payload.metadata).toEqual({})
     expect(payload.endpoints).toEqual([])
     expect(payload.day_id).toBeNull()
   })
@@ -382,7 +420,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-012: saves a single-leg train with train number, platform and seat', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ handleSaveTransport }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.train' }))
+    chooseTransportType('train')
     typeTitle('ICE 599')
     setValue(locationInputs()[0], 'osaka')
     setValue(locationInputs()[1], 'kyoto')
@@ -411,7 +449,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-013: a multi-stop train writes per-leg train numbers and stop endpoints', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ handleSaveTransport }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.train' }))
+    chooseTransportType('train')
     typeTitle('Osaka via Nara')
     fireEvent.click(screen.getByRole('button', { name: 'reservations.layover.addStop' }))
     setValue(locationInputs()[0], 'osaka')
@@ -451,7 +489,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-046: a train row without a picked station no longer anchors the arrival', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ handleSaveTransport }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.train' }))
+    chooseTransportType('train')
     typeTitle('Osaka departure')
     setValue(locationInputs()[0], 'osaka')
     setValue(daySelects()[0], '12')
@@ -472,7 +510,7 @@ describe('MTransportFormSheet', () => {
 
   it('FE-MOB-TRFRM-043: removing a train stop restores the two-station route', () => {
     renderSheet(makePlanner())
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.train' }))
+    chooseTransportType('train')
     fireEvent.click(screen.getAllByRole('button', { name: 'reservations.layover.addStop' })[0])
     expect(locationInputs()).toHaveLength(3)
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
@@ -511,7 +549,7 @@ describe('MTransportFormSheet', () => {
   it('FE-MOB-TRFRM-014: reports a failing save through the toast', async () => {
     const planner = makePlanner({ handleSaveTransport: vi.fn(async () => { throw new Error('server said no') }) })
     renderSheet(planner)
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.bus' }))
+    chooseTransportType('bus')
     typeTitle('Broken bus')
     await submit()
     expect(planner.toast.error).toHaveBeenCalledWith('server said no')
@@ -593,7 +631,7 @@ describe('MTransportFormSheet', () => {
     expect(screen.getByPlaceholderText('reservations.titlePlaceholder')).toHaveValue('LH 716')
     expect(screen.getByPlaceholderText('reservations.confirmationPlaceholder')).toHaveValue('ABC123')
     expect(screen.getByPlaceholderText('reservations.notesPlaceholder')).toHaveValue('Exit row')
-    expect(screen.getByRole('button', { name: 'reservations.confirmed' }).className).toContain('bg-m-act')
+    expect(screen.getByRole('radio', { name: 'reservations.confirmed' }).className).toContain('bg-m-act')
     // Endpoints are read in sequence order, not array order.
     expect(airportInputs().map(i => i.value)).toEqual(['FRA', 'HND'])
     expect(daySelects().map(s => s.value)).toEqual(['11', '12'])
@@ -722,7 +760,7 @@ describe('MTransportFormSheet', () => {
       id: 46, trip_id: 1, type: 'hotel', title: 'Wrong type', status: 'pending', endpoints: [], metadata: null,
     } as unknown as Reservation
     renderSheet(makePlanner({ editingTransport }))
-    expect(screen.getByRole('button', { name: 'reservations.type.flight' })).toHaveAttribute('aria-pressed', 'true')
+    expect(transportTypePicker()).toHaveTextContent('reservations.type.flight')
   })
 
   it('FE-MOB-TRFRM-026: keeps a transit itinerary and its stops while the endpoints stay put', async () => {
@@ -770,7 +808,7 @@ describe('MTransportFormSheet', () => {
 
     await submit('common.update')
     const payload = handleSaveTransport.mock.calls[0][0]
-    expect(payload.metadata).toBeNull()
+    expect(payload.metadata).toEqual({})
     expect(payload.endpoints).toEqual([
       expect.objectContaining({ role: 'from', name: 'Osaka Station' }),
       expect.objectContaining({ role: 'to', sequence: 1, name: 'Nara Station' }),
@@ -808,7 +846,7 @@ describe('MTransportFormSheet', () => {
     renderSheet(planner)
 
     expect(screen.getByPlaceholderText('reservations.titlePlaceholder')).toHaveValue('Rental car')
-    expect(screen.getByRole('button', { name: 'reservations.type.car' })).toHaveAttribute('aria-pressed', 'true')
+    expect(transportTypePicker()).toHaveTextContent('reservations.type.car')
     expect(daySelects().map(s => s.value)).toEqual(['12', '13'])
     expect(timeInputs().map(i => i.value)).toEqual(['09:00', '18:00'])
     expect(screen.getByRole('button', { name: 'drop-voucher.pdf' })).toBeInTheDocument()
@@ -821,6 +859,18 @@ describe('MTransportFormSheet', () => {
     expect((addFile.mock.calls[0][1] as FormData).get('description')).toBe('Rental car')
   })
 
+  it('FE-MOB-TRFRM-029b: a parsed price keeps the currency it was quoted in (#2525)', async () => {
+    const handleSaveTransport = makeSave()
+    const planner = makePlanner({
+      transportPrefill: { type: 'train', title: 'Amtrak', metadata: { price: 117, priceCurrency: 'USD' }, endpoints: [] },
+      handleSaveTransport,
+    })
+    renderSheet(planner)
+    await submit()
+    // Sent without it, the server stored 117 in the trip currency.
+    expect(handleSaveTransport.mock.calls[0][0].create_budget_entry).toEqual({ total_price: 117, category: 'transport', currency: 'USD' })
+  })
+
   it('FE-MOB-TRFRM-030: a prefill without a price and with the budget addon off skips the cost entry', async () => {
     seedStore(useAddonStore, { addons: [] })
     const handleSaveTransport = makeSave()
@@ -829,7 +879,7 @@ describe('MTransportFormSheet', () => {
       handleSaveTransport,
     })
     renderSheet(planner)
-    expect(screen.queryByRole('button', { name: 'reservations.createExpense' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create expense' })).not.toBeInTheDocument()
     await submit()
     expect(handleSaveTransport.mock.calls[0][0]).not.toHaveProperty('create_budget_entry')
   })
@@ -890,10 +940,10 @@ describe('MTransportFormSheet', () => {
     const handleSaveTransport = makeSave()
     const onOpenExpense = vi.fn()
     renderSheet(makePlanner({ handleSaveTransport }), onOpenExpense)
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.ferry' }))
+    chooseTransportType('ferry')
     typeTitle('Ferry ticket')
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'reservations.createExpense' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Create expense' }))
     })
     expect(handleSaveTransport).toHaveBeenCalledTimes(1)
     expect(onOpenExpense).toHaveBeenCalledWith({
@@ -911,7 +961,7 @@ describe('MTransportFormSheet', () => {
 
   it('FE-MOB-TRFRM-038: the automated tab asks for a day before it searches', () => {
     renderSheet(makePlanner({ transportModalAutomated: true }))
-    expect(screen.getByRole('dialog', { name: 'transit.title' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'transit.journey' })).toBeInTheDocument()
     expect(screen.getByText('transit.pickDay')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'common.add' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'common.cancel' })).toBeInTheDocument()
@@ -921,7 +971,7 @@ describe('MTransportFormSheet', () => {
     const planner = makePlanner({
       transportModalAutomated: true,
       transportModalDayId: 12,
-      transitPrefill: { from: { name: 'Hotel', lat: 34.7, lng: 135.5 }, to: null },
+      transitPrefill: { from: { name: 'Hotel', lat: 34.7, lng: 135.5 }, to: null, time: '08:15' },
       places: [{ id: 1, name: 'Fushimi Inari' }, { id: 2, name: 'Nishiki Market' }],
       assignments: { '12': [{ id: 9, place_id: 2, order_index: 1 }, { id: 8, place_id: 1, order_index: 0 }] },
     })
@@ -929,13 +979,26 @@ describe('MTransportFormSheet', () => {
     expect(screen.getByTestId('transit-day')).toHaveTextContent('12')
     expect(screen.getByTestId('transit-places')).toHaveTextContent('Fushimi Inari,Nishiki Market')
     expect(screen.getByTestId('transit-from')).toHaveTextContent('Hotel')
+    // A leg picked from the timeline's connector menu carries its departure (#2398).
+    expect(screen.getByTestId('transit-time')).toHaveTextContent('08:15')
+    expect(screen.getByTestId('transit-walk')).toBeEmptyDOMElement()
+  })
+
+  it('FE-MOB-TRFRM-039b: a leg between two city walks hands the panel what it says of them (CW-08)', () => {
+    const walk = { dayId: 12, fromWalk: 'Old town', toWalk: 'Harbour', ends: null, endsNextDay: false, endsAtLeast: false, nextStarts: '13:00' }
+    renderSheet(makePlanner({
+      transportModalAutomated: true,
+      transportModalDayId: 12,
+      transitPrefill: { from: { name: 'Old bridge', lat: 52.51, lng: 13.42 }, to: null, time: null, walk },
+    }))
+    expect(screen.getByTestId('transit-walk')).toHaveTextContent('Old town')
   })
 
   it('FE-MOB-TRFRM-040: the transit panel saves its itinerary through the shared save path', async () => {
     const handleSaveTransport = makeSave()
     renderSheet(makePlanner({ transportModalAutomated: true, transportModalDayId: 12, handleSaveTransport }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'add-itinerary' })) })
-    expect(handleSaveTransport).toHaveBeenCalledWith({ title: 'U4 to Prater', type: 'transit' })
+    expect(handleSaveTransport).toHaveBeenCalledWith({ title: 'U4 to Prater', type: 'transit' }, undefined)
   })
 
   it('FE-MOB-TRFRM-041: switching between manual and automated swaps the form', () => {
@@ -943,14 +1006,225 @@ describe('MTransportFormSheet', () => {
     expect(screen.getByText('reservations.bookingType')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'transport.modeAutomated' }))
     expect(screen.queryByText('reservations.bookingType')).not.toBeInTheDocument()
-    expect(screen.getByText('transit.searchHint')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'transit.journey' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'transport.modeManual' }))
     expect(screen.getByText('reservations.bookingType')).toBeInTheDocument()
   })
 
   it('FE-MOB-TRFRM-042: a new booking opened from a day preselects that day', () => {
     renderSheet(makePlanner({ transportModalDayId: 13 }))
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.bus' }))
+    chooseTransportType('bus')
     expect(daySelects().map(s => s.value)).toEqual(['13', '13'])
+  })
+
+  // ── Blur booking codes in the edit sheet (#2457) ───────────────────────────
+
+  describe('blur booking codes (#2457)', () => {
+    /** Both sources the phone reads the preference from: the settings store and planner.settings. */
+    function plannerWithBlur(on: boolean, overrides: Record<string, unknown> = {}) {
+      useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, blur_booking_codes: on } })
+      return makePlanner({
+        settings: { time_format: '24h', date_format: 'DD.MM.YYYY', default_currency: 'EUR', distance_unit: 'km', blur_booking_codes: on },
+        ...overrides,
+      })
+    }
+    const codeFields = () => screen.getAllByPlaceholderText('reservations.confirmationPlaceholder') as HTMLInputElement[]
+
+    const layover = () => ({
+      id: 45, trip_id: 1, type: 'flight', title: 'FRA-IST-HND', status: 'pending',
+      day_id: 11, end_day_id: 12, confirmation_number: 'BOOK1',
+      metadata: {
+        legs: [
+          { from: 'FRA', to: 'IST', confirmation_number: 'ABC123', dep_day_id: 11, dep_time: '10:20', arr_day_id: 11, arr_time: '14:05' },
+          { from: 'IST', to: 'HND', confirmation_number: 'XYZ789', dep_day_id: 11, dep_time: '16:30', arr_day_id: 12, arr_time: '09:00' },
+        ],
+      },
+      endpoints: [
+        { id: 1, reservation_id: 45, role: 'from', sequence: 0, name: 'Frankfurt (FRA)', code: 'FRA', lat: 50.03, lng: 8.57, timezone: 'Europe/Berlin', local_date: null, local_time: null },
+        { id: 2, reservation_id: 45, role: 'stop', sequence: 1, name: 'Istanbul (IST)', code: 'IST', lat: 41.27, lng: 28.75, timezone: 'Europe/Istanbul', local_date: null, local_time: null },
+        { id: 3, reservation_id: 45, role: 'to', sequence: 2, name: 'Tokyo (HND)', code: 'HND', lat: 35.55, lng: 139.78, timezone: 'Asia/Tokyo', local_date: null, local_time: null },
+      ],
+    } as unknown as Reservation)
+
+    it('FE-MOB-TRFRM-049: the booking code and every segment code are blurred while the setting is on', () => {
+      renderSheet(plannerWithBlur(true, { editingTransport: layover() }))
+      const codes = codeFields()
+      expect(codes.map(i => i.value)).toEqual(['ABC123', 'XYZ789', 'BOOK1'])
+      expect(codes.map(i => isBlurred(i))).toEqual([true, true, true])
+    })
+
+    it('FE-MOB-TRFRM-050: focusing a code field reveals it for editing, leaving it hides it again', () => {
+      renderSheet(plannerWithBlur(true, { editingTransport: layover() }))
+      const field = codeFields()[2]
+      expect(isBlurred(field)).toBe(true)
+      act(() => field.focus())
+      expect(isBlurred(field)).toBe(false)
+      act(() => field.blur())
+      expect(isBlurred(field)).toBe(true)
+    })
+
+    it('FE-MOB-TRFRM-051: with the setting off every code field stays plain', () => {
+      renderSheet(plannerWithBlur(false, { editingTransport: layover() }))
+      expect(codeFields().map(i => isBlurred(i))).toEqual([false, false, false])
+    })
+
+    it('FE-MOB-TRFRM-052: blurred codes still save unchanged', async () => {
+      const handleSaveTransport = makeSave()
+      renderSheet(plannerWithBlur(true, { editingTransport: layover(), handleSaveTransport }))
+      await submit('common.update')
+      const payload = handleSaveTransport.mock.calls[0][0]
+      const legs = (payload.metadata as { legs: Record<string, unknown>[] }).legs
+      expect(legs.map(l => l.confirmation_number)).toEqual(['ABC123', 'XYZ789'])
+      expect(payload.confirmation_number).toBe('BOOK1')
+    })
+  })
+
+  it('FE-MOB-TRFRM-053: the manual From and To fields offer the trip places that have a location, each once (#2468)', () => {
+    renderSheet(makePlanner({
+      places: [
+        { id: 1, name: 'Fushimi Inari', lat: 34.97, lng: 135.77 },
+        { id: 2, name: 'No pin yet', lat: null, lng: null },
+        { id: 3, name: 'Fushimi Inari', lat: 34.97, lng: 135.77 },
+      ],
+    }))
+    chooseTransportType('bus')
+
+    const fields = locationInputs()
+    expect(fields).toHaveLength(2)
+    for (const field of fields) expect(field).toHaveAttribute('data-picks', 'Fushimi Inari')
+  })
+
+  // ── Files and costs of a saved transport (#2084) ───────────────────────────
+
+  const SHINKANSEN = {
+    id: 61, trip_id: 1, type: 'train', title: 'Shinkansen', status: 'confirmed', day_id: 12, metadata: {}, endpoints: [],
+  } as unknown as Reservation
+  const TRIP_FILES = [
+    { id: 7, trip_id: 1, reservation_id: 61, original_name: 'eticket.pdf', url: '/uploads/eticket.pdf', deleted_at: null },
+    { id: 8, trip_id: 1, original_name: 'railpass.pdf', url: '/uploads/railpass.pdf', deleted_at: null },
+  ]
+
+  it('FE-MOB-TRFRM-054: an edited transport lists its files and links another trip file to itself', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 1 }) })
+    seedStore(useTripStore, { trip: { id: 1, user_id: 1, currency: 'EUR' } as never, files: TRIP_FILES as never })
+    let body: unknown = null
+    server.use(
+      http.post('/api/trips/1/files/8/link', async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json({ success: true })
+      }),
+      http.get('/api/trips/1/files', () => HttpResponse.json({ files: TRIP_FILES })),
+    )
+    renderSheet(makePlanner({ editingTransport: SHINKANSEN }))
+    expect(screen.getByText('attached-eticket.pdf')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'link-railpass.pdf' }))
+    await waitFor(() => expect(body).toEqual({ reservation_id: 61 }))
+  })
+
+  it('FE-MOB-TRFRM-055: without upload permission the files of a transport are still shown, without the picker', () => {
+    seedStore(useTripStore, { files: TRIP_FILES as never })
+    renderSheet(makePlanner({ editingTransport: SHINKANSEN, canUploadFiles: false }))
+    expect(screen.getByText('attached-eticket.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'attach-file' })).not.toBeInTheDocument()
+    // Nobody is signed in here, so linking is not offered either.
+    expect(screen.queryByRole('button', { name: 'link-railpass.pdf' })).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-TRFRM-056: a linked expense of the transport opens in the cost sheet for editing', () => {
+    const fare = buildBudgetItem({ id: 90, trip_id: 1, name: 'Train fare', total_price: 140, reservation_id: 61 })
+    seedStore(useTripStore, { trip: { id: 1, currency: 'EUR' } as never, budgetItems: [fare] })
+    const onOpenExpense = vi.fn()
+    renderSheet(makePlanner({ editingTransport: SHINKANSEN }), onOpenExpense)
+    fireEvent.click(screen.getByText('Train fare'))
+    expect(onOpenExpense).toHaveBeenCalledWith({ editItem: fare })
+  })
+
+  it('FE-MOB-TRFRM-057: a new transport has nothing to link its costs to yet', () => {
+    seedStore(useTripStore, { trip: { id: 1, currency: 'EUR' } as never, budgetItems: [buildBudgetItem({ id: 91, trip_id: 1, name: 'Loose' })] })
+    renderSheet(makePlanner())
+    expect(screen.getByRole('button', { name: 'Create expense' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Link' })).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-TRFRM-058: files attached while editing a transport are uploaded against it (#2534)', async () => {
+    const handleSaveTransport = makeSave(SHINKANSEN)
+    const addFile = vi.fn(async (_tripId: number, _form: FormData) => undefined)
+    renderSheet(makePlanner({ editingTransport: SHINKANSEN, handleSaveTransport, tripActions: { addFile } }))
+    fireEvent.click(screen.getByRole('button', { name: 'attach-file' }))
+
+    await submit('common.update')
+    expect(addFile).toHaveBeenCalledTimes(1)
+    const fd = addFile.mock.calls[0][1] as FormData
+    expect(fd.get('reservation_id')).toBe('61')
+    expect(fd.get('description')).toBe('Shinkansen')
+    expect((fd.get('file') as File).name).toBe('extra.pdf')
+  })
+
+  it('FE-MOB-TRFRM-061: a failed upload keeps the sheet and the file left, and the retry updates the same booking (#2883)', async () => {
+    const { save, failures } = plannerSave({ id: 99 })
+    const addFile = vi.fn(async (_tripId: number, _form: FormData) => undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('413'))
+    const planner = makePlanner({ importReviewActive: true, handleSaveTransport: save, tripActions: { addFile } })
+    renderSheet(planner)
+    typeTitle('Flight with docs')
+    fireEvent.click(screen.getByRole('button', { name: 'attach-file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'attach-file' }))
+
+    await submit()
+    await waitFor(() => expect(failures).toHaveLength(1))
+    expect(planner.advanceImportReview).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('button', { name: 'drop-extra.pdf' })).toHaveLength(1)
+    expect(save.mock.calls[0][1]?.saved).toBeUndefined()
+
+    await submit()
+    await waitFor(() => expect(planner.advanceImportReview).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[1][1]?.saved).toEqual({ id: 99 })
+    expect(addFile).toHaveBeenCalledTimes(3)
+    expect((addFile.mock.calls[2][1] as FormData).get('reservation_id')).toBe('99')
+  })
+
+  it('FE-MOB-TRFRM-062: the next transport of an import review is added, not written over the one saved before it', async () => {
+    // The review keeps the sheet open and only swaps the draft, so the open flag never changes.
+    const { save } = plannerSave({ id: 99 })
+    const review = { importReviewActive: true, handleSaveTransport: save }
+    const first = makePlanner({ ...review, transportPrefill: { type: 'bus', title: 'Shuttle', metadata: {}, endpoints: [] } })
+    const { rerender, onOpenExpense } = renderSheet(first)
+    await submit()
+    await waitFor(() => expect(first.advanceImportReview).toHaveBeenCalledTimes(1))
+
+    const second = makePlanner({ ...review, transportPrefill: { type: 'train', title: 'Amtrak', metadata: {}, endpoints: [] } })
+    rerender(<MTransportFormSheet planner={second} onOpenExpense={onOpenExpense} />)
+    expect(screen.getByPlaceholderText('reservations.titlePlaceholder')).toHaveValue('Amtrak')
+    await submit()
+    await waitFor(() => expect(second.advanceImportReview).toHaveBeenCalledTimes(1))
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][1]?.saved).toBeUndefined()
+  })
+
+  it('FE-MOB-TRFRM-059: a failed transport edit keeps the attached files off the server', async () => {
+    const handleSaveTransport = vi.fn(async (_payload: SavePayload) => undefined)
+    const addFile = vi.fn(async (_tripId: number, _form: FormData) => undefined)
+    renderSheet(makePlanner({ editingTransport: SHINKANSEN, handleSaveTransport, tripActions: { addFile } }))
+    fireEvent.click(screen.getByRole('button', { name: 'attach-file' }))
+
+    await submit('common.update')
+    expect(handleSaveTransport).toHaveBeenCalled()
+    expect(addFile).not.toHaveBeenCalled()
+  })
+
+  it('FE-MOB-TRFRM-060: editing a bus with a stored price sends an empty metadata object, not null, so the price survives (#2233)', async () => {
+    const handleSaveTransport = makeSave()
+    const editingTransport = {
+      id: 62, trip_id: 1, type: 'bus', title: 'Airport shuttle', status: 'confirmed', day_id: 12,
+      metadata: { price: '45', priceCurrency: 'EUR' }, endpoints: [],
+    } as unknown as Reservation
+    renderSheet(makePlanner({ editingTransport, handleSaveTransport }))
+    typeTitle('Airport shuttle (late)')
+
+    await submit('common.update')
+    // The server reads null as "clear the column" and only carries the expense
+    // price over into an object, so null here would wipe price / priceCurrency.
+    expect(handleSaveTransport.mock.calls[0][0].metadata).toEqual({})
   })
 })

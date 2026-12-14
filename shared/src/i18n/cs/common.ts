@@ -1,12 +1,14 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Vytvořit',
   'common.save': 'Uložit',
   'common.showMore': 'Zobrazit více',
   'common.showLess': 'Zobrazit méně',
   'common.cancel': 'Zrušit',
   'common.clear': 'Vymazat',
   'common.delete': 'Smazat',
+  'common.remove': 'Odstranit',
   'common.preview': 'Náhled',
   'common.edit': 'Upravit',
   'common.add': 'Přidat',
@@ -35,7 +37,11 @@ const common: TranslationStrings = {
   'common.rename': 'Přejmenovat',
   'common.discardChanges': 'Zahodit změny',
   'common.discard': 'Zahodit',
+  'common.unsavedTitle': 'Zahodit změny?',
+  'common.unsavedMessage': 'To, co jste zde zadali, ještě není uložené.',
+  'common.keepEditing': 'Pokračovat v úpravách',
   'common.name': 'Jméno',
+  'common.title': 'Název',
   'common.email': 'E-mail',
   'common.password': 'Heslo',
   'common.saving': 'Ukládání...',
@@ -43,29 +49,30 @@ const common: TranslationStrings = {
   'common.collapse': 'Sbalit',
   'common.saved': 'Uloženo',
   'common.update': 'Aktualizovat',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Změnit',
   'common.uploading': 'Nahrávání…',
   'common.backToPlanning': 'Zpět k plánování',
-  'common.reset': 'Resetovat',
   'common.copy': 'Kopírovat',
   'common.copied': 'Zkopírováno',
   'common.justNow': 'právě teď',
   'common.hoursAgo': 'před {count} h',
+  'common.hoursAgo.one': 'před {count} h',
+  'common.hoursAgo.few': 'před {count} h',
   'common.daysAgo': 'před {count} d',
-  'common.datepicker.prevMonth': 'Previous month', // en-fallback
-  'common.datepicker.nextMonth': 'Next month', // en-fallback
-  'common.datepicker.prevYear': 'Previous year', // en-fallback
-  'common.datepicker.nextYear': 'Next year', // en-fallback
-  'common.datepicker.prevYears': 'Previous years', // en-fallback
-  'common.datepicker.nextYears': 'Next years', // en-fallback
-  'common.datepicker.selectMonth': 'Select month', // en-fallback
-  'common.datepicker.selectYear': 'Select year', // en-fallback
-  'common.datepicker.enterManually': 'Enter date manually', // en-fallback
-  'common.datepicker.typeDate': 'Type a date', // en-fallback
-  'common.datepicker.dialog': 'Date picker', // en-fallback
-  'common.datepicker.clearDate': 'Clear date', // en-fallback
+  'common.daysAgo.one': 'před {count} d',
+  'common.daysAgo.few': 'před {count} d',
+  'common.datepicker.prevMonth': 'Předchozí měsíc',
+  'common.datepicker.nextMonth': 'Další měsíc',
+  'common.datepicker.prevYear': 'Předchozí rok',
+  'common.datepicker.nextYear': 'Další rok',
+  'common.datepicker.prevYears': 'Předchozí roky',
+  'common.datepicker.nextYears': 'Další roky',
+  'common.datepicker.selectMonth': 'Vybrat měsíc',
+  'common.datepicker.selectYear': 'Vybrat rok',
+  'common.datepicker.enterManually': 'Zadat datum ručně',
+  'common.datepicker.typeDate': 'Zadejte datum',
+  'common.datepicker.dialog': 'Výběr data',
+  'common.datepicker.clearDate': 'Smazat datum',
   'common.errorTitle': 'Něco se pokazilo',
   'common.errorBody': 'Tato část aplikace přestala fungovat. Vaše data jsou v bezpečí.',
   'common.errorPanelTitle': 'Tuto sekci se nepodařilo zobrazit',
@@ -75,5 +82,10 @@ const common: TranslationStrings = {
   'common.errorUpdateTitle': 'Je dostupná nová verze',
   'common.errorUpdateBody': 'TREK byl aktualizován, zatímco byla tato karta otevřená. Načtěte znovu pro novou verzi.',
   'common.errorPluginTitle': 'Tento plugin se nepodařilo zobrazit',
+  'common.needsConnection': 'Na tohle je potřeba připojení. Zkus to znovu, až bude TREK zase online.',
+  'common.errorDetails': 'Podrobnosti',
+  'common.share': 'Sdílet',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

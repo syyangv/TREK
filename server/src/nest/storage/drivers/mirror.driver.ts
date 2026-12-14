@@ -1,21 +1,23 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
-import type { Readable } from 'node:stream';
-import { assertValidKey, assertValidPrefix } from '../storage-keys';
 import { contentTypeFor } from '../content-type';
+import { assertValidKey, assertValidPrefix } from '../storage-keys';
 import {
   describeError,
   isLocalTempFile,
   StorageInvalidKeyError,
   StorageNotFoundError,
   type ByteRange,
+  type ListOptions,
   type LocalTempFile,
   type ObjectStat,
   type PutOptions,
   type StorageDriver,
 } from '../storage.types';
+
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export interface ReplicaFailure {
   backend: string;
@@ -38,6 +40,7 @@ export interface BackfillProgress {
 export interface BackfillHooks {
   onProgress(progress: BackfillProgress): void;
   isCancelled(): boolean;
+  localFileModeFor?(prefix: string): number | undefined;
 }
 
 export interface BackfillResult extends BackfillProgress {
@@ -110,7 +113,7 @@ export class MirrorDriver implements StorageDriver {
     } else {
       file = path.join(this.tempDir(), randomUUID());
       try {
-        await pipeline(source, fs.createWriteStream(file));
+        await pipeline(source, fs.createWriteStream(file, { flags: 'wx', mode: opts?.localFileMode }));
       } catch (err) {
         await fs.promises.rm(file, { force: true });
         throw err;
@@ -194,11 +197,11 @@ export class MirrorDriver implements StorageDriver {
     }
   }
 
-  async *list(prefix: string): AsyncIterable<ObjectStat> {
+  async *list(prefix: string, opts: ListOptions = {}): AsyncIterable<ObjectStat> {
     assertValidPrefix(prefix);
     let yieldedAny = false;
     try {
-      for await (const stat of this.primary.list(prefix)) {
+      for await (const stat of this.primary.list(prefix, opts)) {
         yieldedAny = true;
         yield stat;
       }
@@ -209,7 +212,7 @@ export class MirrorDriver implements StorageDriver {
       if (yieldedAny || !shouldFallback(err)) throw err;
       for (const replica of this.replicas) {
         try {
-          for await (const stat of replica.list(prefix)) yield stat;
+          for await (const stat of replica.list(prefix, opts)) yield stat;
           return;
         } catch {
           /* try next replica */
@@ -256,6 +259,7 @@ export class MirrorDriver implements StorageDriver {
 
     const primaryKeys = new Set<string>();
     for (const prefix of prefixes) {
+      const localFileMode = hooks.localFileModeFor?.(prefix);
       for await (const stat of this.primary.list(prefix)) {
         if (hooks.isCancelled()) return { ...progress, cancelled: true };
         primaryKeys.add(stat.key);
@@ -285,7 +289,7 @@ export class MirrorDriver implements StorageDriver {
           const file = path.join(this.tempDir(), randomUUID());
           try {
             const { stream } = await this.primary.getStream(stat.key);
-            await pipeline(stream, fs.createWriteStream(file));
+            await pipeline(stream, fs.createWriteStream(file, { flags: 'wx', mode: localFileMode }));
           } catch (err) {
             await fs.promises.rm(file, { force: true });
             throw err;
@@ -293,7 +297,10 @@ export class MirrorDriver implements StorageDriver {
           try {
             for (const replica of needy) {
               try {
-                await replica.put(stat.key, fs.createReadStream(file), { contentType: contentTypeFor(stat.key) });
+                await replica.put(stat.key, fs.createReadStream(file), {
+                  contentType: contentTypeFor(stat.key),
+                  localFileMode,
+                });
                 progress.copied += 1;
               } catch (err) {
                 progress.failed += 1;

@@ -1,7 +1,8 @@
-// FE-TP-HOOK-001 to FE-TP-HOOK-115
+// FE-TP-HOOK-001 to FE-TP-HOOK-177
 import React from 'react'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { TranslationProvider } from '../../i18n/TranslationContext'
+import { useTranslation } from '../../i18n'
 import { useTripPlanner } from './useTripPlanner'
 import { useTripStore, type TripStoreState } from '../../store/tripStore'
 import { useAuthStore } from '../../store/authStore'
@@ -9,16 +10,20 @@ import { useSettingsStore } from '../../store/settingsStore'
 import { usePermissionsStore } from '../../store/permissionsStore'
 import { usePluginStore } from '../../store/pluginStore'
 import { useBackgroundTasksStore } from '../../store/backgroundTasksStore'
-import { resetAllStores, seedStore } from '../../../tests/helpers/store'
-import { buildUser, buildTrip, buildDay, buildPlace, buildAssignment, buildReservation } from '../../../tests/helpers/factories'
+import { useAddonStore } from '../../store/addonStore'
+import { resetAllStores, seedStore, seedInstanceAddons } from '../../../tests/helpers/store'
+import { buildUser, buildTrip, buildDay, buildPlace, buildAssignment, buildReservation, buildBudgetItem } from '../../../tests/helpers/factories'
 import {
-  addonsApi, accommodationsApi, authApi, tripsApi, assignmentsApi,
-  healthApi, airtrailApi, mapsApi,
+  authApi, tripsApi, assignmentsApi,
+  healthApi, airtrailApi, mapsApi, toursApi,
 } from '../../api/client'
 import { accommodationRepo } from '../../repo/accommodationRepo'
-import { offlineDb } from '../../db/offlineDb'
+import { offlineDb, saveImportFiles, getImportFiles } from '../../db/offlineDb'
 import { getCached, fetchPhoto } from '../../services/photoService'
-import type { Place, Reservation, Settings } from '../../types'
+import type { TourListItem } from '@trek/shared'
+import type { Accommodation, Place, Reservation, Settings } from '../../types'
+import { PHONE_QUERY } from '../../mobile/useIsPhone'
+import { makeActions, type PlannerActions } from '../../../tests/helpers/plannerActions'
 
 // ── Router ────────────────────────────────────────────────────────────────────
 // Only useParams/useNavigate/useSearchParams are consumed by the hook, so the
@@ -73,9 +78,10 @@ vi.mock('../../sync/networkMode', async (importOriginal) => {
   }
 })
 
-vi.mock('../../repo/accommodationRepo', () => ({
-  accommodationRepo: { list: vi.fn(async () => ({ accommodations: [] })) },
-}))
+vi.mock('../../repo/accommodationRepo', async importOriginal => {
+  const real = await importOriginal<typeof import('../../repo/accommodationRepo')>()
+  return { accommodationRepo: { ...real.accommodationRepo, list: vi.fn(async () => ({ accommodations: [] })) } }
+})
 
 vi.mock('../../services/photoService', () => ({
   getCached: vi.fn(() => undefined),
@@ -84,57 +90,7 @@ vi.mock('../../services/photoService', () => ({
 
 // ── Store fixtures ────────────────────────────────────────────────────────────
 
-interface PlannerActions {
-  loadTrip: ReturnType<typeof vi.fn>
-  loadReservations: ReturnType<typeof vi.fn>
-  loadBudgetItems: ReturnType<typeof vi.fn>
-  loadFiles: ReturnType<typeof vi.fn>
-  refreshDays: ReturnType<typeof vi.fn>
-  addPlace: ReturnType<typeof vi.fn>
-  updatePlace: ReturnType<typeof vi.fn>
-  deletePlace: ReturnType<typeof vi.fn>
-  deletePlacesMany: ReturnType<typeof vi.fn>
-  updatePlacesMany: ReturnType<typeof vi.fn>
-  addFile: ReturnType<typeof vi.fn>
-  assignPlaceToDay: ReturnType<typeof vi.fn>
-  removeAssignment: ReturnType<typeof vi.fn>
-  reorderAssignments: ReturnType<typeof vi.fn>
-  reorderDays: ReturnType<typeof vi.fn>
-  insertDay: ReturnType<typeof vi.fn>
-  updateDayTitle: ReturnType<typeof vi.fn>
-  addReservation: ReturnType<typeof vi.fn>
-  updateReservation: ReturnType<typeof vi.fn>
-  deleteReservation: ReturnType<typeof vi.fn>
-  setSelectedDay: ReturnType<typeof vi.fn>
-}
-
 let actions: PlannerActions
-
-function makeActions(): PlannerActions {
-  return {
-    loadTrip: vi.fn(async () => undefined),
-    loadReservations: vi.fn(async () => undefined),
-    loadBudgetItems: vi.fn(async () => undefined),
-    loadFiles: vi.fn(async () => undefined),
-    refreshDays: vi.fn(async () => undefined),
-    addPlace: vi.fn(async () => ({ id: 900, name: 'New' })),
-    updatePlace: vi.fn(async () => undefined),
-    deletePlace: vi.fn(async () => undefined),
-    deletePlacesMany: vi.fn(async () => undefined),
-    updatePlacesMany: vi.fn(async () => undefined),
-    addFile: vi.fn(async () => undefined),
-    assignPlaceToDay: vi.fn(async () => ({ id: 555 })),
-    removeAssignment: vi.fn(async () => undefined),
-    reorderAssignments: vi.fn(async () => undefined),
-    reorderDays: vi.fn(async () => undefined),
-    insertDay: vi.fn(async () => undefined),
-    updateDayTitle: vi.fn(async () => undefined),
-    addReservation: vi.fn(async () => ({ id: 77 })),
-    updateReservation: vi.fn(async () => ({ id: 77 })),
-    deleteReservation: vi.fn(async () => undefined),
-    setSelectedDay: vi.fn(() => undefined),
-  }
-}
 
 const toasts: Array<{ message: string; type: string }> = []
 
@@ -187,13 +143,12 @@ beforeEach(() => {
   }) as unknown as typeof window.__addToast
   seedStore(useAuthStore, { user: buildUser({ id: 1 }), isAuthenticated: true, placesPhotosEnabled: false })
 
-  vi.spyOn(addonsApi, 'enabled').mockResolvedValue({ addons: [] })
+  // The instance's addon list has answered with none on, and the trip names none of its own.
+  seedInstanceAddons([])
   vi.spyOn(authApi, 'getAppConfig').mockResolvedValue({})
   vi.spyOn(healthApi, 'features').mockResolvedValue({ bookingImport: false, aiParsing: false })
   vi.spyOn(tripsApi, 'getMembers').mockResolvedValue({ owner: null, members: [] })
-  vi.spyOn(accommodationsApi, 'list').mockResolvedValue({ accommodations: [] })
   vi.spyOn(assignmentsApi, 'updateTime').mockResolvedValue({})
-  vi.spyOn(assignmentsApi, 'updateNotes').mockResolvedValue({})
   vi.spyOn(airtrailApi, 'sync').mockResolvedValue({ changed: 0 })
   vi.spyOn(mapsApi, 'reverse').mockResolvedValue({ name: '', address: '' } as never)
   vi.spyOn(mapsApi, 'search').mockResolvedValue({ places: [] } as never)
@@ -268,16 +223,13 @@ describe('useTripPlanner — bootstrap', () => {
     await waitFor(() => expect(tripsApi.getMembers).toHaveBeenCalledTimes(1))
 
     env.forcedOffline = true
-    act(() => { result.current.refreshMembers() })
+    await act(async () => { await result.current.refreshMembers() })
 
     expect(tripsApi.getMembers).toHaveBeenCalledTimes(1)
   })
 
   it('FE-TP-HOOK-006: enabled addons and collab feature flags reach the returned state', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({
-      addons: [{ id: 'packing' }, { id: 'budget' }, { id: 'collab' }],
-      collabFeatures: { chat: true, notes: false, polls: false, whatsnext: true },
-    })
+    seedInstanceAddons(['packing', 'budget', 'collab'], { chat: true, notes: false, polls: false, whatsnext: true })
     seedTrip()
 
     const { result } = await renderPlanner()
@@ -330,27 +282,26 @@ describe('useTripPlanner — bootstrap', () => {
     expect(actions.loadReservations).toHaveBeenCalledTimes(1)
   })
 
-  it('FE-TP-HOOK-011: the accommodations:refresh event reloads the accommodation list', async () => {
+  it('FE-TP-HOOK-011: stays booked elsewhere in one burst reload the stay list once and show in it', async () => {
     seedTrip()
-    await renderPlanner()
-    await waitFor(() => expect(accommodationRepo.list).toHaveBeenCalledTimes(1))
+    const { result } = await renderPlanner()
+    const booked = [8, 9].map(id => ({ id, trip_id: 42 }))
+    vi.mocked(accommodationRepo.list).mockResolvedValue({ accommodations: booked as never })
 
-    await act(async () => {
-      window.dispatchEvent(new Event('accommodations:refresh'))
-    })
-
-    await waitFor(() => expect(accommodationRepo.list).toHaveBeenCalledTimes(2))
+    act(() => booked.forEach(accommodation =>
+      useTripStore.getState().handleRemoteEvent({ type: 'accommodation:created', accommodation })))
+    await waitFor(() => expect(result.current.tripAccommodations.map(a => a.id)).toEqual([8, 9]))
+    expect(accommodationRepo.list).toHaveBeenCalledTimes(2)
   })
 
-  it('FE-TP-HOOK-012: the splash gate opens once the trip finished loading', async () => {
+  it('FE-TP-HOOK-012: a trip that opens at once never asks for the splash, and holds no minimum', async () => {
     vi.useFakeTimers()
     seedTrip()
 
     const { result } = await renderPlanner()
-    expect(result.current.splashDone).toBe(false)
 
     await act(async () => { vi.advanceTimersByTime(1600) })
-    expect(result.current.splashDone).toBe(true)
+    expect(result.current.slowOpen).toBe(false)
 
     vi.useRealTimers()
   })
@@ -383,7 +334,7 @@ describe('useTripPlanner — bootstrap', () => {
 
 describe('useTripPlanner — tabs', () => {
   it('FE-TP-HOOK-015: addon tabs appear only for enabled addons', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'packing' }, { id: 'documents' }] })
+    seedInstanceAddons(['packing', 'documents'])
     seedTrip()
 
     const { result } = await renderPlanner()
@@ -396,7 +347,7 @@ describe('useTripPlanner — tabs', () => {
   })
 
   it('FE-TP-HOOK-016: switching to the Costs tab loads the budget items and persists the tab', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'budget' }] })
+    seedInstanceAddons(['budget'])
     seedTrip()
     const { result } = await renderPlanner()
     await waitFor(() => expect(result.current.TRIP_TABS.map(t => t.id)).toContain('finanzplan'))
@@ -505,7 +456,7 @@ describe('useTripPlanner — tabs', () => {
   // ── ?tab= deep link (startup destination, shortcuts, wrapper apps) ──────────
 
   it('FE-TP-HOOK-104: ?tab= opens that tab on the very first render and clears the param', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'budget' }] })
+    seedInstanceAddons(['budget'])
     searchParams = new URLSearchParams('tab=finanzplan')
     seedTrip()
 
@@ -538,7 +489,7 @@ describe('useTripPlanner — tabs', () => {
 
   // The lazy loads live in handleTabChange, which a deep link never goes through.
   it('FE-TP-HOOK-107: starting on Costs still loads the budget items', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'budget' }] })
+    seedInstanceAddons(['budget'])
     searchParams = new URLSearchParams('tab=finanzplan')
     seedTrip()
 
@@ -548,7 +499,7 @@ describe('useTripPlanner — tabs', () => {
   })
 
   it('FE-TP-HOOK-108: starting on Files still loads the files', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'documents' }] })
+    seedInstanceAddons(['documents'])
     searchParams = new URLSearchParams('tab=dateien')
     seedTrip()
 
@@ -560,13 +511,7 @@ describe('useTripPlanner — tabs', () => {
   // enabledAddons is an optimistic guess until the feed answers, and 'collab'
   // is guessed off — evicting on that guess would drop a requested tab.
   it('FE-TP-HOOK-109: a requested collab tab survives until the addon feed answers', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [{ id: 'collab' }] })
-    // Collab is intentionally hidden for solo trips; this exercises the
-    // addon-loading race for a trip that has a companion.
-    vi.mocked(tripsApi.getMembers).mockResolvedValue({
-      owner: { id: 1, username: 'owner', avatar_url: null } as never,
-      members: [{ id: 2, username: 'friend', avatar_url: null }],
-    } as never)
+    seedInstanceAddons(['collab'])
     searchParams = new URLSearchParams('tab=collab')
     seedTrip()
 
@@ -578,7 +523,7 @@ describe('useTripPlanner — tabs', () => {
   })
 
   it('FE-TP-HOOK-110: but a tab whose addon really is off still falls back to plan', async () => {
-    vi.mocked(addonsApi.enabled).mockResolvedValue({ addons: [] })
+    seedInstanceAddons([])
     searchParams = new URLSearchParams('tab=finanzplan')
     seedTrip()
 
@@ -645,6 +590,47 @@ describe('useTripPlanner — map derivations', () => {
     expect(result.current.mapPlaces.map(p => p.id)).toEqual([2])
   })
 
+  it('FE-TP-HOOK-177: losing the last track moves the "Tracks" filter back to all', async () => {
+    // The phone map has no places list mounted, so this hook is what keeps the
+    // filter from pointing at a pool no control offers any more.
+    seedTrip({
+      places: [geo(1), geo(2, { route_geometry: '[[1,2]]' })],
+      placesFilter: 'tracks',
+    })
+
+    const { result } = await renderPlanner()
+    expect(useTripStore.getState().placesFilter).toBe('tracks')
+
+    act(() => { useTripStore.setState({ places: [geo(1)] }) })
+
+    await waitFor(() => expect(useTripStore.getState().placesFilter).toBe('all'))
+    expect(result.current.mapPlaces.map(p => p.id)).toEqual([1])
+  })
+
+  it('Tours enabled clears a stale Tracks filter even while track geometry remains', async () => {
+    const tour: TourListItem = {
+      place_id: 7, name: 'Ridge walk', tour_type: 'hike', distance: 4, elevation_gain: 100,
+      elevation_loss: 80, duration: null, difficulty: null, wanderer_ref: null, match_confidence: 1,
+      max_hiking_difficulty: 2, planned: false, caution: false,
+    }
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    seedInstanceAddons(['tours'])
+    vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [tour] })
+    seedTrip({
+      places: [
+        buildPlace({ id: 7, lat: 1, lng: 2, tour_place_id: 7, route_geometry: '[[1,2],[3,4]]' }),
+        buildPlace({ id: 8, lat: 3, lng: 4, route_geometry: '[[5,6],[7,8]]' }),
+      ],
+      placesFilter: 'tracks',
+    })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(useTripStore.getState().placesFilter).toBe('all'))
+
+    expect(result.current.enabledAddons.tours).toBe(true)
+    expect(result.current.mapPlaces.map(place => place.id)).toEqual([7, 8])
+  })
+
   it('FE-TP-HOOK-027: the category filter honours the uncategorized bucket', async () => {
     seedTrip({
       places: [geo(1, { category_id: 3 }), geo(2, { category_id: null })],
@@ -657,6 +643,20 @@ describe('useTripPlanner — map derivations', () => {
 
     act(() => { useTripStore.setState({ placesCategoryFilter: new Set(['3']) }) })
     expect(result.current.mapPlaces.map(p => p.id)).toEqual([1])
+  })
+
+  it('FE-TP-HOOK-176: the rating floor the lists set also thins the markers', async () => {
+    seedTrip({
+      places: [geo(1, { rating_avg: 4.5 }), geo(2, { rating_avg: 3 }), geo(3, { rating_avg: null })],
+      placesRatingFilter: 4,
+    })
+
+    const { result } = await renderPlanner()
+
+    expect(result.current.mapPlaces.map(p => p.id)).toEqual([1])
+
+    act(() => { useTripStore.getState().setPlacesRatingFilter('all') })
+    expect(result.current.mapPlaces.map(p => p.id)).toEqual([1, 2, 3])
   })
 
   it('FE-TP-HOOK-028: the unplanned filter drops places that sit on a day', async () => {
@@ -759,6 +759,31 @@ describe('useTripPlanner — map derivations', () => {
 
     expect(result.current.dayOrderMap).toEqual({})
     expect(result.current.dayPlaces).toEqual([])
+  })
+
+  it('FE-TP-HOOK-031c: a service stop on the selected day takes no number on the map', async () => {
+    const hamburg = geo(1)
+    const pump = geo(2, { stop_type: 'fuel' })
+    const berlin = geo(3)
+    seedTrip({
+      places: [hamburg, pump, berlin],
+      selectedDayId: 7,
+      assignments: {
+        '7': [
+          buildAssignment({ id: 10, day_id: 7, place: hamburg, order_index: 0 }),
+          buildAssignment({ id: 11, day_id: 7, place: pump, order_index: 1 }),
+          buildAssignment({ id: 12, day_id: 7, place: berlin, order_index: 2 }),
+        ],
+      },
+    })
+
+    const { result } = await renderPlanner()
+
+    // The pump is drawn without a badge and the rail gives it no number, so the stop
+    // after it is the second, not the third. The pin and the rail have to agree.
+    expect(result.current.dayOrderMap).toEqual({ 1: [1], 3: [2] })
+    // Still on the map: what is skipped is the number, not the stop.
+    expect(result.current.dayPlaces).toHaveLength(3)
   })
 
   it('FE-TP-HOOK-032: without a selected day both day derivations stay empty', async () => {
@@ -1029,9 +1054,51 @@ describe('useTripPlanner — add place entry points', () => {
 
     expect(result.current.prefillCoords).toEqual({
       lat: 1, lng: 2, name: 'Cafe', address: '', website: undefined, phone: undefined, osm_id: 'node/1',
+      // A marker with no category behind it is an ordinary place, and the form is told so
+      // rather than left to guess: `stop_type` is write-once on the server, so an absent
+      // field and an explicit "not a service stop" are different answers.
+      stop_type: null, duration_minutes: undefined,
     })
     expect(result.current.showPlaceForm).toBe(true)
     expect(mapsApi.reverse).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-141: a plugin POI prefills with its own id, and a website only when it is a web address', async () => {
+    seedTrip()
+    const { result } = await renderPlanner()
+    const trailhead = {
+      lat: 47.1, lng: 11.2, name: 'Trailhead', address: 'Hut 1', website: 'https://trails.example/th-1', phone: '+43 1',
+      osm_id: 'plugin:trail-finder:th-1', category: 'plugin:trail-finder/trailheads', source: 'plugin:trail-finder',
+      details: [{ label: 'Length', value: '12 km' }], icon: 'Signpost', color: '#2f855a',
+    }
+
+    act(() => { result.current.openAddPlaceFromPoi(trailhead) })
+
+    // Only the fields the form has: the details, icon and colour stay on the map.
+    expect(result.current.prefillCoords).toMatchObject({
+      lat: 47.1, lng: 11.2, name: 'Trailhead', address: 'Hut 1', website: 'https://trails.example/th-1', phone: '+43 1',
+      osm_id: 'plugin:trail-finder:th-1', stop_type: null, duration_minutes: undefined,
+    })
+    expect(mapsApi.reverse).not.toHaveBeenCalled()
+
+    act(() => { result.current.openAddPlaceFromPoi({ ...trailhead, website: 'javascript:alert(1)' }) })
+    expect(result.current.prefillCoords?.website).toBeUndefined()
+    act(() => { result.current.openAddPlaceFromPoi({ ...trailhead, website: 'trails.example' }) })
+    expect(result.current.prefillCoords?.website).toBe('https://trails.example')
+  })
+
+  it('FE-TP-HOOK-142: a plugin POI tapped on the map opens the same prefilled form', async () => {
+    seedTrip()
+    const { result } = await renderPlanner()
+
+    act(() => {
+      result.current.handlePoiClick({
+        lat: 47.1, lng: 11.2, name: 'Trailhead', address: null, website: null, phone: null, osm_id: 'plugin:trail-finder:th-1',
+      })
+    })
+
+    expect(result.current.showPlaceForm).toBe(true)
+    expect(result.current.prefillCoords).toMatchObject({ name: 'Trailhead', osm_id: 'plugin:trail-finder:th-1', website: undefined })
   })
 
   it('FE-TP-HOOK-050: the pool editor resolves a place\'s lone assignment for its times', async () => {
@@ -1097,8 +1164,8 @@ describe('useTripPlanner — place CRUD', () => {
     })
 
     expect(actions.updatePlace).toHaveBeenCalledWith(42, 1, { name: 'Nara' })
-    expect(assignmentsApi.updateTime).toHaveBeenCalledWith(42, 10, { place_time: '09:00', end_time: '10:00' })
-    expect(actions.refreshDays).toHaveBeenCalledWith(42)
+    expect(actions.setAssignmentTimes).toHaveBeenCalledWith(42, 7, 10, { place_time: '09:00', end_time: '10:00' })
+    expect(assignmentsApi.updateTime).not.toHaveBeenCalled()
   })
 
   it('FE-TP-HOOK-053b: a changed assignment note is stripped off the place and PUT per assignment (#2163)', async () => {
@@ -1116,8 +1183,7 @@ describe('useTripPlanner — place CRUD', () => {
     })
 
     expect(actions.updatePlace).toHaveBeenCalledWith(42, 1, { name: 'Nara' })
-    expect(assignmentsApi.updateNotes).toHaveBeenCalledWith(42, 10, { notes: 'Book the 10:00 entry' })
-    expect(actions.refreshDays).toHaveBeenCalledWith(42)
+    expect(actions.setAssignmentNotes).toHaveBeenCalledWith(42, 7, 10, 'Book the 10:00 entry')
   })
 
   it('FE-TP-HOOK-053c: without assignment_notes in the payload no notes write happens; an empty string clears (#2163)', async () => {
@@ -1134,13 +1200,13 @@ describe('useTripPlanner — place CRUD', () => {
     await act(async () => {
       await result.current.handleSavePlace({ name: 'Nara' })
     })
-    expect(assignmentsApi.updateNotes).not.toHaveBeenCalled()
+    expect(actions.setAssignmentNotes).not.toHaveBeenCalled()
 
     // An empty string is an explicit clear and goes out as null.
     await act(async () => {
       await result.current.handleSavePlace({ name: 'Nara', assignment_notes: '' })
     })
-    expect(assignmentsApi.updateNotes).toHaveBeenCalledWith(42, 10, { notes: null })
+    expect(actions.setAssignmentNotes).toHaveBeenCalledWith(42, 7, 10, null)
   })
 
   it('FE-TP-HOOK-054: editing an unassigned place skips the per-assignment time write', async () => {
@@ -1154,7 +1220,7 @@ describe('useTripPlanner — place CRUD', () => {
       await result.current.handleSavePlace({ name: 'Nara', _pendingFiles: [new File(['x'], 'a.pdf')] })
     })
 
-    expect(assignmentsApi.updateTime).not.toHaveBeenCalled()
+    expect(actions.setAssignmentTimes).not.toHaveBeenCalled()
     expect(actions.addFile).toHaveBeenCalledTimes(1)
   })
 
@@ -1179,6 +1245,7 @@ describe('useTripPlanner — place CRUD', () => {
     const place = buildPlace({ id: 1, lat: 1, lng: 2, route_geometry: '[[1,2]]', route_color: '#ff0000' })
     seedTrip({
       places: [place],
+      days: [buildDay({ id: 7, day_number: 1 })],
       assignments: { '7': [buildAssignment({ id: 10, day_id: 7, place, order_index: 2 })] },
     })
 
@@ -1195,6 +1262,104 @@ describe('useTripPlanner — place CRUD', () => {
     expect(actions.assignPlaceToDay).toHaveBeenCalledWith(42, 7, 900, 2)
   })
 
+  it('preserves legacy deletion behavior for a dormant Tour and forgets only its stale assignment undo', async () => {
+    const tourPlace = buildPlace({ id: 1, name: 'Ridge walk', tour_place_id: 1 })
+    const unrelatedUndo = vi.fn()
+    const tourAssignmentUndo = vi.fn()
+    seedTrip({ places: [tourPlace] })
+    actions.deletePlace.mockResolvedValue({ success: true, tourPlaceIds: [1] })
+
+    const { result } = await renderPlanner()
+    act(() => {
+      result.current.pushUndo('Unrelated place edit', unrelatedUndo)
+      result.current.pushUndo('Remove Tour from day', tourAssignmentUndo, [7], [1])
+      result.current.handleDeletePlace(1)
+    })
+    expect(result.current.deletePlaceIsTour).toBe(true)
+
+    await act(async () => { await result.current.confirmDeletePlace() })
+
+    expect(actions.deletePlace).toHaveBeenCalledWith(42, 1)
+    expect(actions.addPlace).not.toHaveBeenCalled()
+    expect(result.current.lastActionLabel).toBe('Unrelated place edit')
+    expect(result.current.canUndo).toBe(true)
+    await act(async () => { await result.current.undo() })
+    expect(unrelatedUndo).toHaveBeenCalledTimes(1)
+    expect(tourAssignmentUndo).not.toHaveBeenCalled()
+  })
+
+  it('allows permanent Tour deletion only in TOUR-PLANNER and leaves cancellation inert', async () => {
+    const tourPlace = buildPlace({ id: 1, name: 'Ridge walk', tour_place_id: 1 })
+    seedTrip({ places: [tourPlace] })
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [] })
+    actions.deletePlace.mockResolvedValue({ success: true, tourPlaceIds: [1] })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.toursEnabled).toBe(true))
+
+    act(() => {
+      result.current.handleDeletePlace(1)
+    })
+    expect(result.current.deletePlaceId).toBeNull()
+    expect(actions.deletePlace).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.handleDeleteTour(1)
+    })
+    expect(result.current.deletePlaceId).toBe(1)
+    act(() => {
+      result.current.setDeletePlaceId(null)
+    })
+    await act(async () => {
+      await result.current.confirmDeletePlace()
+    })
+    expect(actions.deletePlace).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.handleDeleteTour(1)
+    })
+    let deletedTourId: number | null = null
+    await act(async () => {
+      deletedTourId = await result.current.confirmDeletePlace()
+    })
+    expect(actions.deletePlace).toHaveBeenCalledWith(42, 1)
+    expect(actions.deletePlace).toHaveBeenCalledTimes(1)
+    expect(deletedTourId).toBe(1)
+    expect(actions.addPlace).not.toHaveBeenCalled()
+    expect(result.current.canUndo).toBe(false)
+  })
+
+  it('uses the server facet result to suppress Undo for a dormant Tour when Tours is off', async () => {
+    const dormantPlace = buildPlace({ id: 1, name: 'Dormant route' })
+    seedTrip({ places: [dormantPlace] })
+    actions.deletePlace.mockResolvedValue({ success: true, tourPlaceIds: [1] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.handleDeletePlace(1) })
+    await act(async () => { await result.current.confirmDeletePlace() })
+
+    expect(result.current.enabledAddons.tours).toBe(false)
+    expect(actions.addPlace).not.toHaveBeenCalled()
+    expect(result.current.canUndo).toBe(false)
+  })
+
+  it('does not offer a partial bulk Undo when the deleted selection includes a Tour', async () => {
+    const ordinary = buildPlace({ id: 1, name: 'Ordinary place' })
+    const tourPlace = buildPlace({ id: 2, name: 'Tour', tour_place_id: 2 })
+    seedTrip({ places: [ordinary, tourPlace] })
+    actions.deletePlacesMany.mockResolvedValue({ deleted: [1, 2], count: 2, tourPlaceIds: [2] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.setDeletePlaceIds([1, 2]) })
+    expect(result.current.deletePlacesIncludeTours).toBe(true)
+    await act(async () => { await result.current.confirmDeletePlaces() })
+
+    expect(actions.deletePlacesMany).toHaveBeenCalledWith(42, [1, 2])
+    expect(actions.addPlace).not.toHaveBeenCalled()
+    expect(result.current.canUndo).toBe(false)
+  })
+
   it('FE-TP-HOOK-056: confirmDeletePlace is a no-op until a place is queued', async () => {
     seedTrip()
 
@@ -1205,14 +1370,38 @@ describe('useTripPlanner — place CRUD', () => {
   })
 
   it('FE-TP-HOOK-057: a failing delete surfaces the server message', async () => {
-    seedTrip({ places: [buildPlace({ id: 1, lat: 1, lng: 2 })] })
-    actions.deletePlace.mockRejectedValue(new Error('place is locked'))
+    const place = buildPlace({ id: 1, lat: 1, lng: 2, tour_place_id: 1 })
+    const listedTour: TourListItem = {
+      place_id: 1,
+      name: 'Ridge walk',
+      tour_type: 'hike',
+      distance: 4,
+      elevation_gain: 100,
+      elevation_loss: 80,
+      duration: null,
+      difficulty: null,
+      wanderer_ref: null,
+      match_confidence: 1,
+      max_hiking_difficulty: 2,
+      planned: false,
+      caution: false,
+    }
+    seedTrip({ places: [place] })
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [listedTour] })
+    actions.deletePlace.mockRejectedValue(new Error('Tour is locked'))
 
     const { result } = await renderPlanner()
-    act(() => { result.current.handleDeletePlace(1) })
-    await act(async () => { await result.current.confirmDeletePlace() })
+    await waitFor(() => expect(result.current.tours).toEqual([listedTour]))
+    act(() => { result.current.handleDeleteTour(1) })
+    let failedTourId: number | null = 1
+    await act(async () => { failedTourId = await result.current.confirmDeletePlace() })
 
-    expect(toasts.some(t => t.message === 'place is locked' && t.type === 'error')).toBe(true)
+    expect(failedTourId).toBeNull()
+    expect(result.current.tours).toEqual([listedTour])
+    expect(useTripStore.getState().places).toContain(place)
+    expect(toasts.some(t => t.message === 'Tour is locked' && t.type === 'error')).toBe(true)
+    expect(toasts.some(t => t.type === 'success')).toBe(false)
   })
 
   it('FE-TP-HOOK-058: a bulk delete restores every place with its assignments on undo', async () => {
@@ -1220,6 +1409,7 @@ describe('useTripPlanner — place CRUD', () => {
     const b = buildPlace({ id: 2, lat: 3, lng: 4 })
     seedTrip({
       places: [a, b],
+      days: [buildDay({ id: 7, day_number: 1 })],
       assignments: { '7': [buildAssignment({ id: 10, day_id: 7, place: a, order_index: 0 })] },
     })
 
@@ -1235,6 +1425,30 @@ describe('useTripPlanner — place CRUD', () => {
     await act(async () => { await result.current.undo() })
     expect(actions.addPlace).toHaveBeenCalledTimes(2)
     expect(actions.assignPlaceToDay).toHaveBeenCalledWith(42, 7, 900, 0)
+  })
+
+  it('FE-TP-HOOK-134: bringing a deleted place back skips a day deleted since, and still restores the rest', async () => {
+    const place = buildPlace({ id: 1, lat: 1, lng: 2 })
+    seedTrip({
+      places: [place],
+      days: [buildDay({ id: 7, day_number: 1 }), buildDay({ id: 8, day_number: 2 })],
+      assignments: {
+        '7': [buildAssignment({ id: 10, day_id: 7, place, order_index: 0 })],
+        '8': [buildAssignment({ id: 11, day_id: 8, place, order_index: 3 })],
+      },
+    })
+    const { result } = await renderPlanner()
+    act(() => { result.current.handleDeletePlace(1) })
+    await act(async () => { await result.current.confirmDeletePlace() })
+
+    // Day 7 went in the meantime.
+    act(() => { useTripStore.setState({ days: [buildDay({ id: 8, day_number: 1 })] }) })
+    await act(async () => { await result.current.handleUndo() })
+
+    expect(actions.addPlace).toHaveBeenCalledTimes(1)
+    expect(actions.assignPlaceToDay).toHaveBeenCalledTimes(1)
+    expect(actions.assignPlaceToDay).toHaveBeenCalledWith(42, 8, 900, 3)
+    expect(toasts).toContainEqual(expect.objectContaining({ type: 'info', message: 'Undone: Place deleted' }))
   })
 
   it('FE-TP-HOOK-059: an explicit id list leaves the queued bulk selection untouched', async () => {
@@ -1258,6 +1472,75 @@ describe('useTripPlanner — place CRUD', () => {
 
     await act(async () => { await result.current.confirmDeletePlaces([1]) })
     expect(toasts.some(t => t.message === 'nope')).toBe(true)
+  })
+
+  it('FE-TP-HOOK-118: the delete question names the booked night, its booking and the expense before the yes', async () => {
+    // The server takes the night down with the place, and the booking and its
+    // expense with the night. The question only named the place, so a traveller
+    // deleting a hotel learnt about the rest from the costs total afterwards.
+    const hotel = buildPlace({ id: 1, name: 'Hotel Fjord', lat: 60.39, lng: 5.32 })
+    const cafe = buildPlace({ id: 2, name: 'Cafe', lat: 1, lng: 2 })
+    seedTrip({
+      places: [hotel, cafe],
+      reservations: [buildReservation({ id: 9, type: 'hotel', title: 'Booking 4711', accommodation_id: 7 })],
+    })
+    vi.mocked(accommodationRepo.list).mockResolvedValue({
+      accommodations: [{ id: 7, trip_id: 42, place_id: 1, start_day_id: 5, end_day_id: 6 }] as never,
+    })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tripAccommodations).toHaveLength(1))
+    const { result: i18n } = renderHook(() => useTranslation(), { wrapper })
+
+    act(() => { result.current.handleDeletePlace(1) })
+    expect(result.current.deletePlaceNote).toBe(
+      i18n.current.t('trip.confirm.deletePlaceBooked', { name: 'Hotel Fjord', booking: 'Booking 4711' }),
+    )
+    // Still a question: nothing has been written.
+    expect(actions.deletePlace).not.toHaveBeenCalled()
+
+    // A place without a night adds nothing to the question.
+    act(() => { result.current.handleDeletePlace(2) })
+    expect(result.current.deletePlaceNote).toBeNull()
+  })
+
+  it('FE-TP-HOOK-140: a booking named after its hotel is not quoted a second time', async () => {
+    const hotel = buildPlace({ id: 1, name: 'Rostock', lat: 54.09, lng: 12.1 })
+    seedTrip({
+      places: [hotel],
+      reservations: [buildReservation({ id: 9, type: 'hotel', title: 'Rostock', accommodation_id: 7 })],
+    })
+    vi.mocked(accommodationRepo.list).mockResolvedValue({
+      accommodations: [{ id: 7, trip_id: 42, place_id: 1, start_day_id: 5, end_day_id: 6 }] as never,
+    })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tripAccommodations).toHaveLength(1))
+    const { result: i18n } = renderHook(() => useTranslation(), { wrapper })
+
+    act(() => { result.current.handleDeletePlace(1) })
+    expect(result.current.deletePlaceNote).toBe(i18n.current.t('trip.confirm.deletePlaceBookedSame', { name: 'Rostock' }))
+    expect(result.current.deletePlaceNote).toBe('This also deletes the stay booked at “Rostock”, its booking and any expense linked to it.')
+  })
+
+  it('FE-TP-HOOK-119: a bulk delete warns once any of the places carries a night, booking or not', async () => {
+    const hotel = buildPlace({ id: 1, name: 'Hotel Fjord', lat: 60.39, lng: 5.32 })
+    const cafe = buildPlace({ id: 2, name: 'Cafe', lat: 1, lng: 2 })
+    seedTrip({ places: [hotel, cafe] })
+    vi.mocked(accommodationRepo.list).mockResolvedValue({
+      accommodations: [{ id: 7, trip_id: 42, place_id: 1, start_day_id: 5, end_day_id: 6 }] as never,
+    })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tripAccommodations).toHaveLength(1))
+    const { result: i18n } = renderHook(() => useTranslation(), { wrapper })
+
+    // A night without a partner booking still goes with the place, so it is still named.
+    act(() => { result.current.setDeletePlaceIds([2, 1]) })
+    expect(result.current.deletePlacesNote).toBe(i18n.current.t('trip.confirm.deletePlaceNight', { name: 'Hotel Fjord' }))
+
+    act(() => { result.current.setDeletePlaceIds([2]) })
+    expect(result.current.deletePlacesNote).toBeNull()
   })
 
   it('FE-TP-HOOK-061: a bulk category change restores each previous category group on undo', async () => {
@@ -1293,6 +1576,132 @@ describe('useTripPlanner — place CRUD', () => {
 })
 
 describe('useTripPlanner — day plan CRUD', () => {
+  it('does not write a Tour assignment twice to one day, but allows another day and preserves Place writes', async () => {
+    const tour: TourListItem = {
+      place_id: 1, name: 'Ridge walk', tour_type: 'hike', distance: 4, elevation_gain: 100,
+      elevation_loss: 80, duration: null, difficulty: null, wanderer_ref: null, match_confidence: 1,
+      max_hiking_difficulty: 2, planned: false, caution: false,
+    }
+    const tourPlace = buildPlace({ id: 1, name: 'Ridge walk', tour_place_id: 1 })
+    const ordinaryPlace = buildPlace({ id: 2, name: 'Ordinary place' })
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    seedInstanceAddons(['tours'])
+    vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [tour] })
+    seedTrip({
+      places: [tourPlace, ordinaryPlace],
+      assignments: { '7': [buildAssignment({ id: 70, day_id: 7, place: tourPlace })] },
+    })
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tours).toEqual([tour]))
+    actions.assignPlaceToDay.mockClear()
+
+    let repeated!: boolean
+    await act(async () => { repeated = await result.current.handleAssignToDay(tourPlace.id, 7) })
+    expect(repeated).toBe(false)
+    expect(actions.assignPlaceToDay).not.toHaveBeenCalled()
+
+    await act(async () => { await result.current.handleAssignToDay(tourPlace.id, 8) })
+    await act(async () => { await result.current.handleAssignToDay(ordinaryPlace.id, 7) })
+    expect(actions.assignPlaceToDay).toHaveBeenNthCalledWith(1, 42, 8, tourPlace.id, undefined)
+    expect(actions.assignPlaceToDay).toHaveBeenNthCalledWith(2, 42, 7, ordinaryPlace.id, undefined)
+  })
+
+  it('refreshes Tours only after a successful Tour assignment write', async () => {
+    const unplanned: TourListItem = {
+      place_id: 1, name: 'Ridge walk', tour_type: 'hike', distance: 4, elevation_gain: 100,
+      elevation_loss: 80, duration: null, difficulty: null, wanderer_ref: null, match_confidence: 1,
+      max_hiking_difficulty: 2, planned: false, caution: false,
+    }
+    const planned = { ...unplanned, planned: true }
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    const listTours = vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [unplanned] })
+    const place = buildPlace({ id: 1, tour_place_id: 1 })
+    seedTrip({ places: [place] })
+    let resolveAssignment!: (value: { id: number }) => void
+    const assignment = new Promise<{ id: number }>(resolve => { resolveAssignment = resolve })
+    actions.assignPlaceToDay.mockReturnValue(assignment)
+
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tours).toEqual([unplanned]))
+    listTours.mockClear().mockResolvedValue({ tours: [planned] })
+    let assignPromise!: Promise<boolean>
+    act(() => { assignPromise = result.current.handleAssignToDay(1, 7) })
+    expect(listTours).not.toHaveBeenCalled()
+
+    await act(async () => { resolveAssignment({ id: 555 }); await assignPromise })
+    await waitFor(() => expect(result.current.tours).toEqual([planned]))
+    expect(actions.assignPlaceToDay.mock.invocationCallOrder[0]).toBeLessThan(listTours.mock.invocationCallOrder[0])
+
+    listTours.mockClear().mockResolvedValue({ tours: [unplanned] })
+    let resolveUndoRemoval!: () => void
+    const undoRemoval = new Promise<void>(resolve => { resolveUndoRemoval = resolve })
+    actions.removeAssignment.mockReturnValueOnce(undoRemoval)
+    let undoPromise!: Promise<unknown>
+    act(() => { undoPromise = result.current.undo() })
+    expect(listTours).not.toHaveBeenCalled()
+    await act(async () => { resolveUndoRemoval(); await undoPromise })
+    await waitFor(() => expect(result.current.tours).toEqual([unplanned]))
+    expect(actions.removeAssignment.mock.invocationCallOrder[0]).toBeLessThan(listTours.mock.invocationCallOrder[0])
+  })
+
+  it('does not refresh or report a successful planned state when Tour assignment fails', async () => {
+    const unplanned: TourListItem = {
+      place_id: 1, name: 'Ridge walk', tour_type: 'hike', distance: 4, elevation_gain: 100,
+      elevation_loss: 80, duration: null, difficulty: null, wanderer_ref: null, match_confidence: 1,
+      max_hiking_difficulty: 2, planned: false, caution: false,
+    }
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    const listTours = vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [unplanned] })
+    const place = buildPlace({ id: 1, tour_place_id: 1 })
+    seedTrip({ places: [place] })
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tours).toEqual([unplanned]))
+    listTours.mockClear()
+    actions.assignPlaceToDay.mockRejectedValueOnce(new Error('assignment failed'))
+
+    await act(async () => { await result.current.handleAssignToDay(1, 7) })
+
+    expect(listTours).not.toHaveBeenCalled()
+    expect(result.current.tours).toEqual([unplanned])
+    expect(toasts.some(toast => toast.message === 'assignment failed' && toast.type === 'error')).toBe(true)
+  })
+
+  it('refreshes after Tour removal and each successful assignment Undo direction', async () => {
+    const unplanned: TourListItem = {
+      place_id: 1, name: 'Ridge walk', tour_type: 'hike', distance: 4, elevation_gain: 100,
+      elevation_loss: 80, duration: null, difficulty: null, wanderer_ref: null, match_confidence: 1,
+      max_hiking_difficulty: 2, planned: false, caution: false,
+    }
+    const planned: TourListItem = { ...unplanned, planned: true }
+    useAddonStore.setState({ addons: [{ id: 'tours', enabled: true } as never], loaded: true })
+    const listTours = vi.spyOn(toursApi, 'list').mockResolvedValue({ tours: [planned] })
+    const place = buildPlace({ id: 1, tour_place_id: 1 })
+    seedTrip({
+      places: [place],
+      assignments: { '7': [buildAssignment({ id: 10, day_id: 7, place, order_index: 1 })] },
+    })
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tours).toEqual([planned]))
+    listTours.mockClear().mockResolvedValue({ tours: [unplanned] })
+    let resolveRemoval!: () => void
+    const removal = new Promise<void>(resolve => { resolveRemoval = resolve })
+    actions.removeAssignment.mockReturnValueOnce(removal)
+    let removePromise!: Promise<void>
+    act(() => { removePromise = result.current.handleRemoveAssignment(7, 10) })
+    expect(listTours).not.toHaveBeenCalled()
+    await act(async () => { resolveRemoval(); await removePromise })
+    await waitFor(() => expect(result.current.tours).toEqual([unplanned]))
+    expect(actions.removeAssignment.mock.invocationCallOrder[0]).toBeLessThan(listTours.mock.invocationCallOrder[0])
+
+    listTours.mockClear().mockResolvedValue({ tours: [planned] })
+    actions.assignPlaceToDay.mockResolvedValueOnce({ id: 777 })
+    await act(async () => { await result.current.undo() })
+    await waitFor(() => expect(result.current.tours).toEqual([planned]))
+    expect(actions.assignPlaceToDay).toHaveBeenCalledWith(42, 7, 1, 1)
+    expect(actions.assignPlaceToDay.mock.invocationCallOrder[0]).toBeLessThan(listTours.mock.invocationCallOrder[0])
+  })
+
   it('FE-TP-HOOK-063: assigning to the selected day registers an undo that removes it again', async () => {
     seedTrip({ selectedDayId: 7 })
 
@@ -1326,17 +1735,49 @@ describe('useTripPlanner — day plan CRUD', () => {
     expect(toasts.some(t => t.message === 'day is full')).toBe(true)
   })
 
-  it('FE-TP-HOOK-066: removing an assignment can be undone back to its old position', async () => {
-    const place = buildPlace({ id: 1, lat: 1, lng: 2 })
+  it('FE-TP-HOOK-121: a place with a start of its own is stored where the day list draws it', async () => {
+    // The list sorts the day by start and the road trip drives the stored order, so
+    // 10:00 goes between 09:00 and 11:00 whether it was dropped at the end or on top.
+    const place = buildPlace({ id: 1, place_time: '10:00' })
+    const early = buildPlace({ id: 2, place_time: '09:00' })
+    const late = buildPlace({ id: 3, place_time: '11:00' })
+    seedTrip({
+      places: [place, early, late],
+      assignments: {
+        '7': [
+          buildAssignment({ id: 20, day_id: 7, place: early, order_index: 0 }),
+          buildAssignment({ id: 21, day_id: 7, place: late, order_index: 1 }),
+        ],
+      },
+    })
+
+    const { result } = await renderPlanner()
+    await act(async () => { await result.current.handleAssignToDay(1, 7) })
+    await act(async () => { await result.current.handleAssignToDay(1, 7, 0) })
+
+    expect(actions.assignPlaceToDay).toHaveBeenNthCalledWith(1, 42, 7, 1, 1)
+    expect(actions.assignPlaceToDay).toHaveBeenNthCalledWith(2, 42, 7, 1, 1)
+  })
+
+  it('FE-TP-HOOK-066: removing a Tour assignment can be undone without deleting the Tour', async () => {
+    const place = buildPlace({ id: 1, lat: 1, lng: 2, tour_place_id: 1, route_geometry: '[[1,2],[3,4]]' })
     seedTrip({
       places: [place],
-      assignments: { '7': [buildAssignment({ id: 10, day_id: 7, place, order_index: 4 })] },
+      assignments: {
+        '7': [buildAssignment({ id: 10, day_id: 7, place, order_index: 4 })],
+        '8': [buildAssignment({ id: 11, day_id: 8, place, order_index: 2 })],
+      },
     })
 
     const { result } = await renderPlanner()
     await act(async () => { await result.current.handleRemoveAssignment(7, 10) })
 
     expect(actions.removeAssignment).toHaveBeenCalledWith(42, 7, 10)
+    expect(actions.deletePlace).not.toHaveBeenCalled()
+    expect(actions.addPlace).not.toHaveBeenCalled()
+    expect(useTripStore.getState().places).toContainEqual(expect.objectContaining({ id: place.id, route_geometry: place.route_geometry }))
+    expect(useTripStore.getState().assignments['8']).toHaveLength(1)
+    expect(useTripStore.getState().assignments['8'][0].id).toBe(11)
 
     await act(async () => { await result.current.undo() })
     expect(actions.assignPlaceToDay).toHaveBeenCalledWith(42, 7, 1, 4)
@@ -1469,22 +1910,6 @@ describe('useTripPlanner — bookings and transports', () => {
     expect(result.current.showReservationModal).toBe(false)
   })
 
-  it('FE-TP-HOOK-075b: an accepted day-stop offer derives its day and refreshes assignments', async () => {
-    seedTrip({ selectedDayId: 7 })
-
-    const { result } = await renderPlanner()
-    await act(async () => {
-      await result.current.handleSaveReservation({
-        title: 'Tennis', type: 'event', reservation_time: '2026-08-28T16:30', create_assignment: true,
-      } as never)
-    })
-
-    expect(actions.addReservation).toHaveBeenCalledWith(42, expect.objectContaining({
-      reservation_time: '2026-08-28T16:30', create_assignment: true, day_id: null,
-    }))
-    expect(actions.refreshDays).toHaveBeenCalledWith(42)
-  })
-
   it('FE-TP-HOOK-076: a booking with a linked cost reloads the budget items', async () => {
     seedTrip()
 
@@ -1498,9 +1923,9 @@ describe('useTripPlanner — bookings and transports', () => {
 
   it('FE-TP-HOOK-077: a new hotel refreshes the accommodation list', async () => {
     seedTrip()
-    vi.mocked(accommodationsApi.list).mockResolvedValue({ accommodations: [{ id: 3 }] })
-
     const { result } = await renderPlanner()
+    // Stubbed after the mount's own read, so only the refresh can bring the stay in.
+    vi.mocked(accommodationRepo.list).mockResolvedValue({ accommodations: [{ id: 3 }] as never })
     await act(async () => {
       await result.current.handleSaveReservation({ title: 'Ryokan', type: 'hotel' })
     })
@@ -1521,23 +1946,6 @@ describe('useTripPlanner — bookings and transports', () => {
 
     expect(actions.updateReservation).toHaveBeenCalledWith(42, 5, { title: 'Ryokan', type: 'hotel' })
     expect(result.current.editingReservation).toBeNull()
-  })
-
-  it('FE-TP-HOOK-078b: an edit that repairs a booking stop refreshes assignments', async () => {
-    const reservation = buildReservation({ id: 6, type: 'event', place_id: 24, day_id: 7 })
-    seedTrip({ selectedDayId: 7, reservations: [reservation] })
-
-    const { result } = await renderPlanner()
-    act(() => { result.current.setEditingReservation(reservation) })
-
-    await act(async () => {
-      await result.current.handleSaveReservation({
-        title: 'Alice Marble', type: 'event', place_id: 24,
-        reservation_time: '2026-08-28T16:30', create_assignment: true,
-      } as never)
-    })
-
-    expect(actions.refreshDays).toHaveBeenCalledWith(42)
   })
 
   it('FE-TP-HOOK-079: an edited hotel address is written through to the linked place', async () => {
@@ -1642,8 +2050,9 @@ describe('useTripPlanner — bookings and transports', () => {
     expect(second.create_accommodation.place_id).toBe(901)
   })
 
-  it('FE-TP-HOOK-081d: offline, no place is minted for a booking that cannot be written', async () => {
+  it('FE-TP-HOOK-081d: offline, a new hotel\'s place skips the geocode and is linked by its temp id', async () => {
     env.forcedOffline = true
+    actions.addPlace.mockResolvedValue(buildPlace({ id: -1758000000001, name: 'Ryokan Sakura' }))
     seedTrip()
 
     const { result } = await renderPlanner()
@@ -1654,12 +2063,11 @@ describe('useTripPlanner — bookings and transports', () => {
       } as never)
     })
 
-    // A place created offline gets a negative temp id, and the reservation write
-    // is online-only — linking one is a foreign-key failure on the server.
-    expect(actions.addPlace).not.toHaveBeenCalled()
+    // Offline the booking queues behind the place and is sent with the place's real id (#2601).
     expect(mapsApi.search).not.toHaveBeenCalled()
+    expect(actions.addPlace.mock.calls).toEqual([[42, { name: 'Ryokan Sakura', lat: null, lng: null, address: null }]])
     const payload = actions.addReservation.mock.calls[0][1] as { create_accommodation: { place_id?: number } }
-    expect(payload.create_accommodation.place_id).toBeUndefined()
+    expect(payload.create_accommodation.place_id).toBe(-1758000000001)
   })
 
   it('FE-TP-HOOK-081e: a place still holding an offline temp id is not linked as the accommodation', async () => {
@@ -1771,9 +2179,9 @@ describe('useTripPlanner — bookings and transports', () => {
 
   it('FE-TP-HOOK-087: deleting a booking refreshes the accommodations', async () => {
     seedTrip()
-    vi.mocked(accommodationsApi.list).mockResolvedValue({ accommodations: [{ id: 1 }] })
-
     const { result } = await renderPlanner()
+    // Stubbed after the mount's own read, so only the refresh can bring the stay in.
+    vi.mocked(accommodationRepo.list).mockResolvedValue({ accommodations: [{ id: 1 }] as never })
     await act(async () => { await result.current.handleDeleteReservation(5) })
 
     expect(actions.deleteReservation).toHaveBeenCalledWith(42, 5)
@@ -1788,6 +2196,202 @@ describe('useTripPlanner — bookings and transports', () => {
     await act(async () => { await result.current.handleDeleteReservation(5) })
 
     expect(toasts.some(t => t.message === 'referenced')).toBe(true)
+  })
+
+  it('FE-TP-HOOK-164: a transit journey opens in the full transport editor and leaves the journey view', async () => {
+    seedTrip()
+    const journey = buildReservation({ id: 9, type: 'transit', day_id: 7 })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.setTransitJourney(journey) })
+    act(() => { result.current.openTransportEditor(journey) })
+
+    expect(result.current.editingTransport).toBe(journey)
+    expect(result.current.transportModalDayId).toBe(7)
+    expect(result.current.transportModalAutomated).toBe(false)
+    expect(result.current.transitPrefill).toBeNull()
+    expect(result.current.transitJourney).toBeNull()
+    expect(result.current.showTransportModal).toBe(true)
+  })
+
+  it('FE-TP-HOOK-165: changing a journey\'s route seeds the transit search with its stops', async () => {
+    seedTrip()
+    const journey = buildReservation({
+      id: 9, type: 'transit', day_id: 7,
+      endpoints: [
+        { role: 'from', name: 'Kyoto', lat: 34.9, lng: 135.7 },
+        { role: 'to', name: 'Osaka', lat: 34.7, lng: 135.5 },
+      ] as never,
+    })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.changeTransitRoute(journey) })
+
+    expect(result.current.transitPrefill).toEqual({
+      from: { name: 'Kyoto', lat: 34.9, lng: 135.7 },
+      to: { name: 'Osaka', lat: 34.7, lng: 135.5 },
+    })
+    expect(result.current.editingTransport).toBe(journey)
+    expect(result.current.transportModalDayId).toBe(7)
+    expect(result.current.transportModalAutomated).toBe(true)
+    expect(result.current.showTransportModal).toBe(true)
+  })
+
+  it('FE-TP-HOOK-166: a journey without stops or day seeds an empty search', async () => {
+    seedTrip()
+    const journey = buildReservation({ id: 9, type: 'transit', day_id: null })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.changeTransitRoute(journey) })
+
+    expect(result.current.transitPrefill).toEqual({ from: null, to: null })
+    expect(result.current.transportModalDayId).toBeNull()
+  })
+})
+
+describe("useTripPlanner — the plan's booking detail", () => {
+  const routedTrain = (over: Partial<Reservation> = {}) => buildReservation({
+    id: 20, type: 'train', title: 'Shinkansen', day_id: 7,
+    endpoints: [
+      { role: 'from', name: 'Tokyo', lat: 35.68, lng: 139.76, sequence: 0 },
+      { role: 'to', name: 'Kyoto', lat: 34.98, lng: 135.75, sequence: 1 },
+    ] as never,
+    ...over,
+  })
+
+  it("FE-TP-HOOK-167: a booking opens by id, shows the store's copy and closes by itself once it is gone", async () => {
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [dinner] })
+
+    const { result } = await renderPlanner()
+    expect(result.current.bookingDetail).toBeNull()
+
+    act(() => { result.current.openBookingDetail(dinner) })
+    expect(result.current.bookingDetail).toBe(dinner)
+
+    const renamed = { ...dinner, title: 'Dinner at Kikunoi' }
+    act(() => { useTripStore.setState({ reservations: [renamed] }) })
+    expect(result.current.bookingDetail).toBe(renamed)
+
+    act(() => { useTripStore.setState({ reservations: [] }) })
+    expect(result.current.bookingDetail).toBeNull()
+
+    act(() => { useTripStore.setState({ reservations: [renamed] }) })
+    act(() => { result.current.closeBookingDetail() })
+    expect(result.current.bookingDetail).toBeNull()
+  })
+
+  it('FE-TP-HOOK-168: Edit opens the transport editor for a transport and the booking editor for anything else', async () => {
+    const train = routedTrain()
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [train, dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openBookingDetail(train) })
+    expect(result.current.bookingDetailEditor).toBe(result.current.openTransportEditor)
+    act(() => { result.current.bookingDetailEditor!(train) })
+    expect(result.current.editingTransport).toBe(train)
+    expect(result.current.showTransportModal).toBe(true)
+    expect(result.current.showReservationModal).toBe(false)
+
+    act(() => { result.current.openBookingDetail(dinner) })
+    act(() => { result.current.bookingDetailEditor!(dinner) })
+    expect(result.current.editingReservation).toBe(dinner)
+    expect(result.current.showReservationModal).toBe(true)
+  })
+
+  it('FE-TP-HOOK-169: without day_edit a transport has no editor and a journey no route change', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { day_edit: 'admin' } })
+    const train = routedTrain()
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [train, dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openBookingDetail(train) })
+    expect(result.current.bookingDetailEditor).toBeUndefined()
+    expect(result.current.bookingDetailChangeRoute).toBeUndefined()
+
+    // The booking editor asks for reservation_edit only, as on the Bookings tab.
+    act(() => { result.current.openBookingDetail(dinner) })
+    expect(typeof result.current.bookingDetailEditor).toBe('function')
+  })
+
+  it('FE-TP-HOOK-170: without reservation_edit a booking has no editor, while a journey keeps its route change', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { reservation_edit: 'admin' } })
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openBookingDetail(dinner) })
+
+    expect(result.current.bookingDetailEditor).toBeUndefined()
+    expect(result.current.bookingDetailChangeRoute).toBe(result.current.changeTransitRoute)
+  })
+
+  it('FE-TP-HOOK-171: On map switches a route on and opens its day, and a second press switches it off', async () => {
+    const train = routedTrain()
+    seedTrip({ reservations: [train] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.showBookingOnMap(train) })
+
+    expect(result.current.visibleConnections).toEqual([20])
+    expect(actions.setSelectedDay).toHaveBeenCalledWith(7)
+    expect(result.current.activeTab).toBe('plan')
+
+    act(() => { result.current.showBookingOnMap(train) })
+    expect(result.current.visibleConnections).toEqual([])
+  })
+
+  it('FE-TP-HOOK-172: On map for a booking at a place selects that place on its day', async () => {
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner', place_id: 33, day_id: 7 })
+    seedTrip({ reservations: [dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.showBookingOnMap(dinner) })
+
+    expect(actions.setSelectedDay).toHaveBeenCalledWith(7)
+    expect(result.current.selectedPlaceId).toBe(33)
+  })
+  it('FE-TP-HOOK-173: a booking opened from the day list asks for day_edit before its editor, as that row did', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { day_edit: 'admin' } })
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openBookingFromDayList(dinner) })
+    expect(result.current.bookingDetail).toBe(dinner)
+    expect(result.current.bookingDetailEditor).toBeUndefined()
+
+    // The same booking from anywhere else keeps the booking editor's own right.
+    act(() => { result.current.openBookingDetail(dinner) })
+    expect(typeof result.current.bookingDetailEditor).toBe('function')
+  })
+
+  it('FE-TP-HOOK-174: with day_edit the day list hands a booking to its editor like any other place', async () => {
+    const dinner = buildReservation({ id: 5, type: 'restaurant', title: 'Dinner' })
+    seedTrip({ reservations: [dinner] })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openBookingFromDayList(dinner) })
+    act(() => { result.current.bookingDetailEditor!(dinner) })
+
+    expect(result.current.editingReservation).toBe(dinner)
+    expect(result.current.showReservationModal).toBe(true)
+  })
+
+  it('FE-TP-HOOK-175: a booking is on the map while its route is switched on', async () => {
+    const train = routedTrain()
+    seedTrip({ reservations: [train] })
+
+    const { result } = await renderPlanner()
+    expect(result.current.isBookingOnMap(train)).toBe(false)
+
+    act(() => { result.current.showBookingOnMap(train) })
+    expect(result.current.isBookingOnMap(train)).toBe(true)
   })
 })
 
@@ -1877,9 +2481,9 @@ describe('useTripPlanner — booking import review', () => {
 
   it('FE-TP-HOOK-090: advancing moves on to the transport item and then finishes the session', async () => {
     seedTrip()
-    vi.mocked(accommodationsApi.list).mockResolvedValue({ accommodations: [{ id: 2 }] })
-
     const { result } = await renderPlanner()
+    // Stubbed after the mount's own read, so only the refresh can bring the stay in.
+    vi.mocked(accommodationRepo.list).mockResolvedValue({ accommodations: [{ id: 2 }] as never })
     act(() => { result.current.startImportReview([hotelItem, flightItem] as never) })
 
     act(() => { result.current.advanceImportReview() })
@@ -1952,6 +2556,86 @@ describe('useTripPlanner — booking import review', () => {
   })
 })
 
+describe('useTripPlanner — a receipt scanned from Costs', () => {
+  const RECEIPT = { merchant: 'Café', date: '2026-09-20', total: 12.5, currency: 'EUR', items: [{ name: 'Tart', price: 12.5 }] }
+
+  it('FE-TP-HOOK-160: a read receipt opens the expense editor pre-filled, with the photo to attach, and clears the widget', async () => {
+    seedTrip()
+    const photo = new File(['x'], 'bill.jpg', { type: 'image/jpeg' })
+    useBackgroundTasksStore.setState({
+      tasks: [{
+        id: 'job-r', tripId: '42', label: 'bill.jpg', status: 'done', done: 1, total: 1, kind: 'costs',
+        reviewRequested: true, items: [], receipt: RECEIPT, sourceFiles: [photo],
+      }] as never,
+    })
+
+    const { result } = await renderPlanner()
+
+    await waitFor(() => expect(result.current.receiptExpense).not.toBeNull())
+    expect(result.current.receiptExpense).toEqual({
+      name: 'Café', amount: 12.5, currency: 'EUR', date: '2026-09-20', lines: [{ name: 'Tart', price: 12.5 }], receiptFiles: [photo],
+    })
+    expect(result.current.showReservationModal).toBe(false)
+    expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0)
+
+    act(() => { result.current.clearReceiptExpense() })
+    expect(result.current.receiptExpense).toBeNull()
+  })
+
+  it('FE-TP-HOOK-162: after a reload the photo comes back from IndexedDB for the review', async () => {
+    seedTrip()
+    const photo = new File(['x'], 'bill.jpg', { type: 'image/jpeg' })
+    await saveImportFiles('job-db', [photo])
+    useBackgroundTasksStore.setState({
+      tasks: [{
+        id: 'job-db', tripId: '42', label: 'bill.jpg', status: 'done', done: 1, total: 1, kind: 'costs',
+        reviewRequested: true, items: [], receipt: RECEIPT,
+      }] as never,
+    })
+
+    const { result } = await renderPlanner()
+
+    await waitFor(() => expect(result.current.receiptExpense).not.toBeNull())
+    expect(result.current.receiptExpense?.receiptFiles?.map(f => f.name)).toEqual(['bill.jpg'])
+    await waitFor(async () => expect(await getImportFiles('job-db')).toEqual([]))
+  })
+
+  it('FE-TP-HOOK-161: a scan that read nothing just clears the widget', async () => {
+    seedTrip()
+    useBackgroundTasksStore.setState({
+      tasks: [{
+        id: 'job-n', tripId: '42', label: 'bill.jpg', status: 'done', done: 1, total: 1, kind: 'costs',
+        reviewRequested: true, items: [], receipt: null,
+      }] as never,
+    })
+
+    const { result } = await renderPlanner()
+
+    await waitFor(() => expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0))
+    expect(result.current.receiptExpense).toBeNull()
+  })
+
+  it('FE-TP-HOOK-163: a member who may add expenses but not upload files gets the reading without the photo', async () => {
+    // The photo goes up through the file upload on save, and a refused upload
+    // used to take the whole expense down with it.
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { file_upload: 'trip_owner' } })
+    seedTrip()
+    const photo = new File(['x'], 'bill.jpg', { type: 'image/jpeg' })
+    useBackgroundTasksStore.setState({
+      tasks: [{
+        id: 'job-u', tripId: '42', label: 'bill.jpg', status: 'done', done: 1, total: 1, kind: 'costs',
+        reviewRequested: true, items: [], receipt: RECEIPT, sourceFiles: [photo],
+      }] as never,
+    })
+
+    const { result } = await renderPlanner()
+
+    await waitFor(() => expect(result.current.receiptExpense).not.toBeNull())
+    expect(result.current.receiptExpense).toMatchObject({ name: 'Café', amount: 12.5, receiptFiles: [] })
+  })
+})
+
 describe('useTripPlanner — misc state', () => {
   it('FE-TP-HOOK-095: the map tile url falls back to the default basemap', async () => {
     seedTrip()
@@ -1975,7 +2659,11 @@ describe('useTripPlanner — misc state', () => {
   it('FE-TP-HOOK-097: the media query listener drives the mobile flag', async () => {
     const listeners: Record<string, Array<(e: MediaQueryListEvent) => void>> = {}
     const removeEventListener = vi.fn()
-    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+    // Swapped by hand and put back below: window.matchMedia is the setup's own
+    // mock, and a spy on it outlives restoreAllMocks, which left every later
+    // test of this file answering "not a phone" whatever the viewport.
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
       matches: false,
       media: query,
       onchange: null,
@@ -1986,17 +2674,21 @@ describe('useTripPlanner — misc state', () => {
       },
       removeEventListener,
       dispatchEvent: vi.fn(),
-    }) as unknown as MediaQueryList)
-    seedTrip()
+    }) as unknown as MediaQueryList) as unknown as typeof window.matchMedia
+    try {
+      seedTrip()
 
-    const { result, unmount } = await renderPlanner()
-    expect(result.current.isMobile).toBe(false)
+      const { result, unmount } = await renderPlanner()
+      expect(result.current.isMobile).toBe(false)
 
-    act(() => { listeners['(max-width: 767px)'][0]({ matches: true } as MediaQueryListEvent) })
-    expect(result.current.isMobile).toBe(true)
+      act(() => { listeners[PHONE_QUERY][0]({ matches: true } as MediaQueryListEvent) })
+      expect(result.current.isMobile).toBe(true)
 
-    unmount()
-    expect(removeEventListener).toHaveBeenCalled()
+      unmount()
+      expect(removeEventListener).toHaveBeenCalled()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 
   it('FE-TP-HOOK-098: selectedPlace resolves the current selection out of the store', async () => {
@@ -2051,6 +2743,39 @@ describe('useTripPlanner — misc state', () => {
     expect(result.current.prefillCoords).toBeNull()
   })
 
+  it('FE-TP-HOOK-120: without place_edit rights the place editor and the delete dialog stay shut (#2446)', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { place_edit: 'admin' } })
+    const place = buildPlace({ id: 1, lat: 1, lng: 2 })
+    seedTrip({ places: [place], assignments: { '7': [buildAssignment({ id: 10, day_id: 7, place })] } })
+
+    const { result } = await renderPlanner()
+    act(() => { result.current.openPlaceEditor(place, 10) })
+    act(() => { result.current.handleDeletePlace(1) })
+
+    expect(result.current.showPlaceForm).toBe(false)
+    expect(result.current.editingPlace).toBeNull()
+    expect(result.current.deletePlaceId).toBeNull()
+  })
+
+  it('routes mobile Place-editor entry for a dormant Tour to read-only Tour detail', async () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    try {
+      const tourPlace = buildPlace({ id: 1, name: 'Ridge walk', tour_place_id: 1 })
+      seedTrip({ places: [tourPlace] })
+      const { result } = await renderPlanner()
+
+      act(() => result.current.openPlaceEditor(tourPlace))
+
+      expect(result.current.isMobile).toBe(true)
+      expect(result.current.selectedPlaceId).toBe(1)
+      expect(result.current.showPlaceForm).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth })
+    }
+  })
+
   it('FE-TP-HOOK-102: a member roster refresh replaces the cached list', async () => {
     seedTrip()
     const { result } = await renderPlanner()
@@ -2060,7 +2785,7 @@ describe('useTripPlanner — misc state', () => {
       owner: { user_id: 1, username: 'owner' },
       members: [{ user_id: 2 }, { user_id: 3 }],
     })
-    act(() => { result.current.refreshMembers() })
+    await act(async () => { await result.current.refreshMembers() })
 
     await waitFor(() => expect(result.current.tripMembers).toHaveLength(3))
   })
@@ -2073,5 +2798,426 @@ describe('useTripPlanner — misc state', () => {
 
     await waitFor(() => expect(tripsApi.getMembers).toHaveBeenCalled())
     expect(result.current.tripMembers).toEqual([])
+  })
+})
+
+describe('useTripPlanner — road trip stops', () => {
+  /** A day whose stops the rail would show, plus one the rail hides for want of coordinates. */
+  const seedDrive = () => {
+    const places = [
+      buildPlace({ id: 10, name: 'Hamburg', lat: 53.55, lng: 9.99 }),
+      buildPlace({ id: 20, name: 'Lueneburg', lat: 53.25, lng: 10.41 }),
+      buildPlace({ id: 30, name: 'Berlin', lat: 52.52, lng: 13.40 }),
+      // No coordinates, so it never appears in the rail — and must survive a reorder.
+      buildPlace({ id: 40, name: 'Idee ohne Ort', lat: null, lng: null }),
+    ]
+    return seedTrip({
+      days: [buildDay({ id: 7, day_number: 1 })],
+      places,
+      assignments: {
+        '7': [
+          buildAssignment({ id: 1, day_id: 7, place_id: 10, order_index: 0, place: places[0] }),
+          buildAssignment({ id: 2, day_id: 7, place_id: 20, order_index: 1, place: places[1] }),
+          buildAssignment({ id: 3, day_id: 7, place_id: 30, order_index: 2, place: places[2] }),
+          buildAssignment({ id: 4, day_id: 7, place_id: 40, order_index: 3, place: places[3] }),
+        ],
+      },
+    } as unknown as Partial<TripStoreState>)
+  }
+
+  it('FE-TP-HOOK-111: reordering the rail sends the day’s WHOLE order, hidden stops included', async () => {
+    seedDrive()
+    const { result } = await renderPlanner()
+
+    // The rail lists three stops; the fourth has no coordinates and is not on show.
+    await act(async () => { await result.current.reorderRoadtripStop(7, 3, 0) })
+
+    // Both the slice and the WebSocket handler rebuild the day purely from these ids, so
+    // leaving the invisible one out would delete it from every session's store.
+    expect(actions.reorderAssignments).toHaveBeenCalledWith(42, 7, [3, 1, 2, 4])
+  })
+
+  it('FE-TP-HOOK-112: moving a stop onto itself asks the server for nothing', async () => {
+    seedDrive()
+    const { result } = await renderPlanner()
+
+    await act(async () => { await result.current.reorderRoadtripStop(7, 2, 1) })
+
+    expect(actions.reorderAssignments).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-113: an index past the end of the chain lands on the last stop', async () => {
+    seedDrive()
+    const { result } = await renderPlanner()
+
+    await act(async () => { await result.current.reorderRoadtripStop(7, 1, 99) })
+
+    // Clamped to the last VISIBLE stop, which is Berlin — not past the hidden fourth row.
+    expect(actions.reorderAssignments).toHaveBeenCalledWith(42, 7, [2, 3, 1, 4])
+  })
+
+  it('FE-TP-HOOK-114: a failed reorder says so rather than leaving a phantom order', async () => {
+    seedDrive()
+    actions.reorderAssignments.mockRejectedValueOnce(new Error('nope'))
+    const { result } = await renderPlanner()
+
+    await act(async () => { await result.current.reorderRoadtripStop(7, 3, 0) })
+
+    expect(toasts.some(t => t.type === 'error')).toBe(true)
+  })
+
+  it('FE-TP-HOOK-115: an unknown assignment is not reordered into existence', async () => {
+    seedDrive()
+    const { result } = await renderPlanner()
+
+    await act(async () => { await result.current.reorderRoadtripStop(7, 999, 0) })
+
+    expect(actions.reorderAssignments).not.toHaveBeenCalled()
+  })
+})
+
+describe('useTripPlanner — dropping a hit on the drive', () => {
+  it('FE-TP-HOOK-116: a drop far from the route is ignored rather than guessed at', async () => {
+    seedTrip()
+    const { result } = await renderPlanner()
+
+    // No corridor results and no day: nothing to match, so nothing may open.
+    act(() => { result.current.dropPoiOnRoute('node:9', 0, 0) })
+
+    expect(result.current.stopDraft).toBeNull()
+  })
+
+  it('FE-TP-HOOK-117: a drop for an unknown hit opens nothing', async () => {
+    seedTrip()
+    const { result } = await renderPlanner()
+
+    act(() => { result.current.dropPoiOnRoute('node:does-not-exist', 53.5, 9.9) })
+
+    expect(result.current.stopDraft).toBeNull()
+  })
+})
+
+describe('useTripPlanner: deleting a day', () => {
+  // Dated 1 to 3 June on a trip running 1 to 3 June, with a place on the middle day.
+  function seedDays(extra: Partial<TripStoreState> = {}) {
+    const place = buildPlace({ id: 70 })
+    return seedTrip({
+      trip: buildTrip({ id: 42, title: 'Kyoto', start_date: '2026-06-01', end_date: '2026-06-03' }),
+      days: [
+        buildDay({ id: 1, day_number: 1, date: '2026-06-01', title: null }),
+        buildDay({ id: 2, day_number: 2, date: '2026-06-02', title: 'Harbour day' }),
+        buildDay({ id: 3, day_number: 3, date: '2026-06-03', title: null }),
+      ],
+      assignments: { '1': [], '2': [buildAssignment({ id: 20, day_id: 2, place })], '3': [] },
+      dayNotes: { '1': [], '2': [], '3': [] },
+      ...extra,
+    } as Partial<TripStoreState>)
+  }
+
+  it('FE-TP-HOOK-122: asking needs day_edit; with it the question names the day and lists what goes with it', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { day_edit: 'admin' } })
+    seedDays()
+    const denied = await renderPlanner()
+    act(() => { denied.result.current.handleDeleteDay(2) })
+    expect(denied.result.current.deleteDayId).toBeNull()
+    denied.unmount()
+
+    seedStore(useAuthStore, { user: buildUser({ id: 1 }) })
+    usePermissionsStore.setState({ permissions: {} })
+    const { result } = await renderPlanner()
+    act(() => { result.current.handleDeleteDay(2) })
+
+    expect(result.current.deleteDayId).toBe(2)
+    expect(result.current.deleteDayTitle).toBe('Delete Harbour day?')
+    expect(result.current.deleteDayLines.map(l => l.key)).toEqual(['places', 'texts', 'shift', 'shrink'])
+    expect(result.current.deleteDayLines.find(l => l.key === 'places')?.text).toBe('Planned places: 1')
+  })
+
+  it('FE-TP-HOOK-135: the open question comes as one object for the reorder dialog, whose answers close it', async () => {
+    seedDays()
+    const { result } = await renderPlanner()
+    expect(result.current.deleteDayQuestion).toBeNull()
+
+    act(() => { result.current.handleDeleteDay(2) })
+    const asked = result.current.deleteDayQuestion
+    expect(asked?.dayId).toBe(2)
+    expect(asked?.title).toBe('Delete Harbour day?')
+    expect(asked?.lines).toBe(result.current.deleteDayLines)
+
+    act(() => { asked?.onCancel() })
+    expect(result.current.deleteDayQuestion).toBeNull()
+    expect(actions.deleteDay).not.toHaveBeenCalled()
+
+    act(() => { result.current.handleDeleteDay(2) })
+    await act(async () => { result.current.deleteDayQuestion?.onConfirm() })
+    await waitFor(() => expect(actions.deleteDay).toHaveBeenCalledWith(42, 2))
+    expect(result.current.deleteDayQuestion).toBeNull()
+  })
+
+  it('FE-TP-HOOK-123: confirming deletes through the store, closes the question and reloads the stays', async () => {
+    seedDays()
+    const { result } = await renderPlanner()
+    act(() => { result.current.handleDeleteDay(2) })
+    vi.mocked(accommodationRepo.list).mockClear()
+
+    await act(async () => { await result.current.confirmDeleteDay() })
+
+    expect(actions.deleteDay).toHaveBeenCalledWith(42, 2)
+    expect(result.current.deleteDayId).toBeNull()
+    expect(accommodationRepo.list).toHaveBeenCalledWith(42)
+    expect(updateRouteForDay).toHaveBeenCalled()
+    expect(toasts).toContainEqual(expect.objectContaining({ type: 'success', message: 'Day deleted' }))
+
+    // A refusal is said in the traveller's language, and nothing is reloaded.
+    actions.deleteDay.mockRejectedValueOnce(new Error('A trip needs at least one day.'))
+    vi.mocked(accommodationRepo.list).mockClear()
+    act(() => { result.current.handleDeleteDay(3) })
+    await act(async () => { await result.current.confirmDeleteDay() })
+    expect(toasts).toContainEqual(expect.objectContaining({ type: 'error', message: 'Failed to delete day' }))
+    expect(accommodationRepo.list).not.toHaveBeenCalled()
+
+    // Without an open question there is nothing to confirm.
+    actions.deleteDay.mockClear()
+    await act(async () => { await result.current.confirmDeleteDay() })
+    expect(actions.deleteDay).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-124: the last day and a missing connection block the question, and say why', async () => {
+    seedDays({ days: [buildDay({ id: 1, day_number: 1, date: '2026-06-01' })] } as Partial<TripStoreState>)
+    const single = await renderPlanner()
+    expect(single.result.current.deleteDayBlocked).toBe('A trip needs at least one day')
+    act(() => { single.result.current.handleDeleteDay(1) })
+    expect(single.result.current.deleteDayId).toBeNull()
+    single.unmount()
+
+    env.forcedOffline = true
+    seedDays()
+    const { result } = await renderPlanner()
+    expect(result.current.deleteDayBlocked).toBe('Changing days needs a connection')
+    act(() => { result.current.handleDeleteDay(2) })
+    expect(result.current.deleteDayId).toBeNull()
+  })
+
+  it('FE-TP-HOOK-125: undoing a day reorder skips the days deleted since, and steps aside once a day was added', async () => {
+    seedDays()
+    const { result } = await renderPlanner()
+    await act(async () => { result.current.handleReorderDays([3, 1, 2]) })
+    await waitFor(() => expect(result.current.canUndo).toBe(true))
+
+    // Day 2 went in the meantime: the old order without it is still one the server takes.
+    useTripStore.setState({ days: [buildDay({ id: 3, day_number: 1 }), buildDay({ id: 1, day_number: 2 })] })
+    await act(async () => { await result.current.undo() })
+    expect(actions.reorderDays).toHaveBeenLastCalledWith(42, [1, 3])
+
+    // A day added since leaves the old order short of one, so the undo does nothing.
+    await act(async () => { result.current.handleReorderDays([1, 3]) })
+    await waitFor(() => expect(result.current.canUndo).toBe(true))
+    useTripStore.setState({
+      days: [buildDay({ id: 1, day_number: 1 }), buildDay({ id: 3, day_number: 2 }), buildDay({ id: 9, day_number: 3 })],
+    })
+    actions.reorderDays.mockClear()
+    await act(async () => { await result.current.undo() })
+    expect(actions.reorderDays).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-130: the open panel of the deleted day closes, here and when a fellow traveller deletes it', async () => {
+    seedDays()
+    const { result } = await renderPlanner()
+    const [first, second, third] = useTripStore.getState().days
+
+    act(() => { result.current.setShowDayDetail(second) })
+    expect(result.current.showDayDetail?.id).toBe(2)
+    act(() => { result.current.handleDeleteDay(2) })
+    await act(async () => { await result.current.confirmDeleteDay() })
+    expect(result.current.showDayDetail).toBeNull()
+
+    // A panel on another day stays open through the delete.
+    act(() => { result.current.setShowDayDetail(first) })
+    act(() => { result.current.handleDeleteDay(3) })
+    await act(async () => { await result.current.confirmDeleteDay() })
+    expect(result.current.showDayDetail?.id).toBe(1)
+
+    // Removed by someone else: the day leaves the store, and its panel goes with it.
+    act(() => { result.current.setShowDayDetail(third) })
+    act(() => { useTripStore.setState({ days: [first, second] }) })
+    expect(result.current.showDayDetail).toBeNull()
+  })
+
+  it('FE-TP-HOOK-130a: the day details come back when the place card closes, not after another panel opened', async () => {
+    seedDays({ places: [buildPlace({ id: 70 })] } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+    const [first, second] = useTripStore.getState().days
+
+    act(() => { result.current.setShowDayDetail(first) })
+    act(() => { result.current.handlePlaceClick(70) })
+    expect(result.current.showDayDetail).toBeNull()
+    act(() => { result.current.handlePlaceClick(null) })
+    expect(result.current.showDayDetail?.id).toBe(first.id)
+
+    act(() => { result.current.handlePlaceClick(70) })
+    act(() => { result.current.setShowDayDetail(second) })
+    act(() => { result.current.handlePlaceClick(null) })
+    expect(result.current.showDayDetail?.id).toBe(second.id)
+  })
+
+  it('FE-TP-HOOK-131: undo steps on the deleted day are dropped, the others stay', async () => {
+    seedDays({ selectedDayId: 1, places: [buildPlace({ id: 70 })] } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+
+    await act(async () => { await result.current.handleAssignToDay(70, 1) })
+    await act(async () => { await result.current.handleAssignToDay(70, 2) })
+    expect(result.current.canUndo).toBe(true)
+
+    act(() => { result.current.handleDeleteDay(2) })
+    await act(async () => { await result.current.confirmDeleteDay() })
+
+    // The step on day 2 is gone; the one on day 1 is still the next to undo.
+    actions.removeAssignment.mockClear()
+    await act(async () => { await result.current.handleUndo() })
+    expect(actions.removeAssignment).toHaveBeenCalledTimes(1)
+    expect(actions.removeAssignment).toHaveBeenCalledWith(42, 1, 555)
+    expect(result.current.canUndo).toBe(false)
+  })
+
+  it('FE-TP-HOOK-132: an undo that fails says so instead of claiming it was undone', async () => {
+    seedDays({ selectedDayId: 1, places: [buildPlace({ id: 70 })] } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+    await act(async () => { await result.current.handleAssignToDay(70, 1) })
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    actions.removeAssignment.mockRejectedValueOnce(new Error('Not found'))
+
+    await act(async () => { await result.current.handleUndo() })
+
+    expect(toasts).toContainEqual(expect.objectContaining({ type: 'error', message: 'Could not undo: Place assigned to day' }))
+    expect(toasts.some(t => t.type === 'info' && t.message.startsWith('Undone'))).toBe(false)
+    spy.mockRestore()
+  })
+
+  it('FE-TP-HOOK-133: the question names the paid stay by its sum, the stay a night shorter and the day that takes the last date', async () => {
+    vi.mocked(accommodationRepo.list).mockResolvedValue({
+      accommodations: [
+        { id: 9, trip_id: 42, start_day_id: 1, end_day_id: 3, place_name: 'Harbour Hotel' },
+        { id: 10, trip_id: 42, start_day_id: 2, end_day_id: 3, place_name: 'Pension Alma' },
+      ] as Accommodation[],
+    })
+    seedDays({
+      days: [
+        buildDay({ id: 1, day_number: 1, date: '2026-06-01', title: null }),
+        buildDay({ id: 2, day_number: 2, date: '2026-06-02', title: null }),
+        buildDay({ id: 3, day_number: 3, date: '2026-06-03', title: null }),
+        buildDay({ id: 4, day_number: 4, date: null, title: null }),
+      ],
+      trip: buildTrip({ id: 42, start_date: '2026-06-01', end_date: '2026-06-03', currency: 'EUR' }),
+      reservations: [buildReservation({ id: 80, day_id: 2, type: 'hotel', title: 'Alma, 1 night', accommodation_id: 10 })],
+      budgetItems: [buildBudgetItem({ reservation_id: 80, total_price: 95, currency: null })],
+    } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+    await waitFor(() => expect(result.current.tripAccommodations).toHaveLength(2))
+
+    act(() => { result.current.handleDeleteDay(2) })
+
+    const lines = result.current.deleteDayLines
+    expect(lines.map(l => l.key)).toEqual(['stay-10', 'stay-short-9', 'places', 'shift', 'spare'])
+    expect(lines[0].hint).toContain('together with the booking “Alma, 1 night” and its expense of')
+    expect(lines[0].hint).toContain('95')
+    expect(lines[1].text).toBe('Stay at Harbour Hotel: one night less')
+    expect(lines[1].hint).toMatch(/^Check-out is now on .*Jun 2, as it runs across this day\.$/)
+    expect(lines[4].text).toMatch(/^Day 4 takes the date .*Jun 3/)
+  })
+})
+
+describe('useTripPlanner: adding a day', () => {
+  // A trip running 1 to 3 June with one day per date and a spare day without one.
+  function seedDated(extra: Partial<TripStoreState> = {}) {
+    return seedTrip({
+      trip: buildTrip({ id: 42, title: 'Kyoto', start_date: '2026-06-01', end_date: '2026-06-03' }),
+      days: [
+        buildDay({ id: 1, day_number: 1, date: '2026-06-01' }),
+        buildDay({ id: 2, day_number: 2, date: '2026-06-02' }),
+        buildDay({ id: 3, day_number: 3, date: '2026-06-03' }),
+        buildDay({ id: 4, day_number: 4, date: null }),
+      ],
+      ...extra,
+    } as Partial<TripStoreState>)
+  }
+
+  it('FE-TP-HOOK-126: a trip with dates offers the day after its end date; one without dates offers none', async () => {
+    seedDated()
+    const dated = await renderPlanner()
+    expect(dated.result.current.dayAdd).toMatchObject({ nextDate: '2026-06-04', blocked: null, datedBlocked: null, busy: false })
+    dated.unmount()
+
+    seedTrip({ trip: buildTrip({ id: 42, start_date: null, end_date: null }), days: [buildDay({ id: 1, day_number: 1, date: null })] } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+    expect(result.current.dayAdd.nextDate).toBeNull()
+    act(() => { result.current.dayAdd.onAddDated() })
+    expect(actions.appendDatedDay).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-127: without day_edit neither kind of day is added', async () => {
+    seedStore(useAuthStore, { user: buildUser({ id: 2, role: 'user' }) })
+    usePermissionsStore.setState({ permissions: { day_edit: 'admin' } })
+    seedDated()
+    const { result } = await renderPlanner()
+
+    act(() => { result.current.dayAdd.onAddDated() })
+    act(() => { result.current.handleAddDay() })
+
+    expect(actions.appendDatedDay).not.toHaveBeenCalled()
+    expect(actions.insertDay).not.toHaveBeenCalled()
+  })
+
+  it('FE-TP-HOOK-128: one day at a time, and the toast names the new end date', async () => {
+    seedDated()
+    let finish: (day: { id: number; date: string }) => void = () => {}
+    actions.appendDatedDay.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const { result } = await renderPlanner()
+
+    act(() => { result.current.dayAdd.onAddDated() })
+    expect(result.current.dayAdd.busy).toBe(true)
+    // A double click, and a click on the other button while the first is on its way.
+    act(() => { result.current.dayAdd.onAddDated() })
+    act(() => { result.current.handleAddDay() })
+    expect(actions.appendDatedDay).toHaveBeenCalledTimes(1)
+    expect(actions.appendDatedDay).toHaveBeenCalledWith(42)
+    expect(actions.insertDay).not.toHaveBeenCalled()
+
+    await act(async () => { finish({ id: 99, date: '2026-06-04' }) })
+    await waitFor(() => expect(result.current.dayAdd.busy).toBe(false))
+    expect(toasts).toContainEqual(expect.objectContaining({ type: 'success', message: expect.stringMatching(/^Day added\. The trip now ends on .*Jun 4/) }))
+
+    // Free again: the next click goes through.
+    await act(async () => { result.current.handleAddDay() })
+    expect(actions.insertDay).toHaveBeenCalledWith(42, undefined)
+    await waitFor(() => expect(result.current.dayAdd.busy).toBe(false))
+  })
+
+  it('FE-TP-HOOK-129: a failure is said in the traveller language; offline and at the day limit nothing is asked', async () => {
+    seedDated()
+    actions.appendDatedDay.mockRejectedValueOnce(new Error('A trip can span at most 999 days'))
+    const failing = await renderPlanner()
+    await act(async () => { failing.result.current.dayAdd.onAddDated() })
+    await waitFor(() => expect(toasts).toContainEqual(expect.objectContaining({ type: 'error', message: 'Failed to add day' })))
+    await waitFor(() => expect(failing.result.current.dayAdd.busy).toBe(false))
+    failing.unmount()
+
+    actions.appendDatedDay.mockClear()
+    env.forcedOffline = true
+    seedDated()
+    const offline = await renderPlanner()
+    expect(offline.result.current.dayAdd.blocked).toBe('Changing days needs a connection')
+    act(() => { offline.result.current.dayAdd.onAddDated() })
+    act(() => { offline.result.current.handleAddDay() })
+    expect(actions.appendDatedDay).not.toHaveBeenCalled()
+    expect(actions.insertDay).not.toHaveBeenCalled()
+    offline.unmount()
+
+    env.forcedOffline = false
+    seedDated({ trip: buildTrip({ id: 42, start_date: '2026-01-01', end_date: '2028-09-25' }) } as Partial<TripStoreState>)
+    const { result } = await renderPlanner()
+    expect(result.current.dayAdd.datedBlocked).toBe('A trip can span at most 999 days')
+    act(() => { result.current.dayAdd.onAddDated() })
+    expect(actions.appendDatedDay).not.toHaveBeenCalled()
   })
 })

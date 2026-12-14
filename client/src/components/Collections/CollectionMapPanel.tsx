@@ -1,5 +1,6 @@
 import React from 'react'
 import { PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react'
+import { Tooltip } from '../shared/Tooltip'
 import type { CollectionPlace } from '@trek/shared'
 import type { TranslationFn } from '../../types'
 import CollectionMap from './CollectionMap'
@@ -28,6 +29,9 @@ interface CollectionMapPanelProps {
   onLabelFilter?: (ids: number[]) => void
   canManageLabels?: boolean
   onManageLabels?: () => void
+  /** The padlock on the desktop map (#2010); the phone has no hover to look around with. */
+  mapLocked?: boolean
+  onToggleMapLocked?: () => void
   t: TranslationFn
 }
 
@@ -39,7 +43,7 @@ interface CollectionMapPanelProps {
 export default function CollectionMapPanel({
   places, selectedPlaceId, onSelect, onDeselect, dark, overlay, view, onToggleView,
   search, onSearch, labelOptions = [], labelFilter = [], onLabelFilter, canManageLabels = false,
-  onManageLabels, t,
+  onManageLabels, mapLocked = false, onToggleMapLocked, t,
 }: CollectionMapPanelProps): React.ReactElement {
   const showLabels = onLabelFilter != null && (labelOptions.length > 0 || canManageLabels)
   return (
@@ -50,19 +54,23 @@ export default function CollectionMapPanel({
         onOpenPlace={onSelect}
         onDeselect={onDeselect}
         dark={dark}
+        underBar={overlay}
+        locked={overlay && mapLocked}
+        onToggleLock={overlay ? onToggleMapLocked : undefined}
       />
       {overlay && (
         <div className="col-map-topbar">
           <div className="col-map-group">
-            <button
-              type="button"
-              onClick={onToggleView}
-              className="col-map-btn"
-              aria-label={view === 'map' ? t('collections.showList') : t('collections.expandMap')}
-              title={view === 'map' ? t('collections.showList') : t('collections.expandMap')}
-            >
-              {view === 'map' ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-            </button>
+            <Tooltip label={view === 'map' ? t('collections.showList') : t('collections.expandMap')}>
+              <button
+                type="button"
+                onClick={onToggleView}
+                className="col-map-btn"
+                aria-label={view === 'map' ? t('collections.showList') : t('collections.expandMap')}
+              >
+                {view === 'map' ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+              </button>
+            </Tooltip>
             {showLabels && (
               <CollectionLabelFilter
                 variant="map"

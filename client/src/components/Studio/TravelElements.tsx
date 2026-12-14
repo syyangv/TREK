@@ -1,19 +1,22 @@
 import type { CSSProperties } from 'react'
 import type {
   BookBadgeElement, BookCountriesElement, BookElement, BookListElement, BookMapElement,
-  BookMetric, BookStatsElement, BookUnits,
+  BookStatsElement,
 } from '@trek/shared'
-import {
-  Camera, CalendarDays, Footprints, Globe, MapPin, Navigation, Route,
-  type LucideIcon,
-} from 'lucide-react'
 import { fontStack } from './bookFonts'
-import { brightness } from './folioColour'
-import { COUNTRY_SHAPES, countryParts, countryWorldPath, projectMercator, unprojectMercator } from './countryShapes'
+import { heavy, inkAt as rgba, light, METRIC_ICONS, metricValue, round2 } from './travel/travelInk'
+import { BadgeLookView } from './travel/BadgeLooks'
+import { CountryLookView } from './travel/CountryLooks'
+import { StatsLookView } from './travel/StatsLooks'
+import { badgeIconShare, badgeInk, inkOn, isBadgeLook } from './travel/badgeLook'
+import { BadgeIcon } from './travel/BadgeIcon'
+import { EndMarker } from './travel/EndMarker'
+import { FlagMark } from './travel/FlagMark'
+import { COUNTRY_SHAPES, countryWorldPath, unprojectMercator } from './countryShapes'
+import { useCountryDetail } from './countryDetail'
 import { projectOntoTiles, tileView, usableStaticUrl } from './mapTiles'
+import { fitMapWindow, landOffsets, mapBows, mapWantsDetail, projectMapRoute } from './travel/mapFit'
 import { useCartoApiKey } from '../../hooks/useTileUrl'
-import { FLAG_H, FLAG_W, flagBands, flagDisc, flagSpec } from './flags'
-import { MOOD_CONFIG, WEATHER_CONFIG } from '../../pages/journeyDetail/JourneyDetailPage.constants'
 import { useTranslation } from '../../i18n'
 
 /**
@@ -70,8 +73,6 @@ function typeSize(el: TravelElement, base: number): number {
   return Math.max(1.2, el.frame.h * base * el.textScale)
 }
 
-/** Two decimals of a millimetre, matching what the document stores. */
-const round2 = (n: number) => Math.round(n * 100) / 100
 /** Tile geometry, kept finer than the rest: see the note where it is used. */
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -99,12 +100,6 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
  */
 const tileOverlapMm = (size: number) => Math.max(0.8, size * 0.04)
 
-/** #rrggbb plus an alpha. */
-function rgba(hex: string, alpha: number): string {
-  const n = Number.parseInt(hex.slice(1), 16)
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
-}
-
 export function TravelElementView({ el, frameStyle, big = false }: {
   el: BookElement
   frameStyle: CSSProperties
@@ -112,9 +107,22 @@ export function TravelElementView({ el, frameStyle, big = false }: {
   big?: boolean
 }) {
   if (el.kind === 'map') return <MapView el={el} frameStyle={frameStyle} big={big} />
-  if (el.kind === 'stats') return <StatsView el={el} frameStyle={frameStyle} />
-  if (el.kind === 'countries') return <CountriesView el={el} frameStyle={frameStyle} />
-  if (el.kind === 'badge') return <BadgeView el={el} frameStyle={frameStyle} />
+  // The newer looks draw in files of their own; `classic` is what every book had before them.
+  if (el.kind === 'stats') {
+    return (el.look ?? 'classic') === 'classic'
+      ? <StatsView el={el} frameStyle={frameStyle} />
+      : <StatsLookView el={el} frameStyle={frameStyle} />
+  }
+  if (el.kind === 'countries') {
+    return (el.look ?? 'classic') === 'classic'
+      ? <CountriesView el={el} frameStyle={frameStyle} />
+      : <CountryLookView el={el} frameStyle={frameStyle} />
+  }
+  if (el.kind === 'badge') {
+    return isBadgeLook(el.style)
+      ? <BadgeLookView el={el} frameStyle={frameStyle} />
+      : <BadgeView el={el} frameStyle={frameStyle} />
+  }
   if (el.kind === 'list') return <ListView el={el} frameStyle={frameStyle} />
   return null
 }
@@ -131,17 +139,6 @@ export function TravelElementView({ el, frameStyle, big = false }: {
  * a slab of ink for no reason. What distinguishes the four styles is how the
  * land is drawn, which is enough.
  */
-/**
- * How heavy the type is set, and one step down for the labels under it.
- *
- * These elements draw at two levels at once — a figure over its caption, a
- * country's name over its outline — and the pair has to move together, the way
- * `textScale` moves their size. Hard-coded 700s meant the only way to lighten a
- * stats block was to not use one.
- */
-const heavy = (el: { weight: number }) => el.weight
-const light = (el: { weight: number }) => Math.max(400, el.weight - 100)
-
 const MAP_PALETTES = {
   minimal: { land: '#e9e5dc', border: '#d6d0c4', onDark: false },
   outline: { land: 'transparent', border: '#b9b3a6', onDark: false },
@@ -159,28 +156,6 @@ const MAP_PALETTES = {
  */
 const DEFAULT_ACCENT = '#111111' // theme-lint-disable — the contract's default, matched here
 
-/** Ink for a mark that picks its own, and its opposite. */
-const BADGE_DARK_INK = '#1c1b19' // theme-lint-disable — ink on a printed page, not a UI token
-const BADGE_LIGHT_INK = '#ffffff' // theme-lint-disable — paper white on a filled chip
-
-/**
- * What colour a mark's words are.
- *
- * Automatic unless the element says otherwise, and what automatic means depends
- * on what the mark is: a chip carries its words on its own fill, so they answer
- * to the fill's brightness; a day or a date drawn plain takes the accent,
- * because that is the figure the page is built around. Anything else is
- * ordinary text in the text colour.
- *
- * The moment somebody picks a colour this steps aside completely. That is the
- * point of the flag: automatic is a good default and a bad cage.
- */
-function badgeInk(el: BookBadgeElement): string {
-  if (!el.autoColor) return el.color
-  if (el.style === 'chip') return brightness(el.accent) > 0.55 ? BADGE_DARK_INK : BADGE_LIGHT_INK
-  if (el.variant === 'day' || el.variant === 'date') return el.accent
-  return el.color
-}
 function routeInk(accent: string, onDark: boolean): string {
   if (!onDark) return accent
   return accent.toLowerCase() === DEFAULT_ACCENT ? '#f2efe9' : accent // theme-lint-disable — paper on a dark map
@@ -223,276 +198,39 @@ function MapView({ el, frameStyle, big = false }: {
    * whenever either job wants it, and drawn only for the first.
    */
   const wantsStencil = el.clip === 'country'
+  /*
+   * The route first, projected the way everything on this map is: across the
+   * antimeridian when the map was framed across it. Segments of the travelled
+   * way stay separate: two tracks that do not join must not be drawn as though
+   * they did, or a trip with a flight in it shows a road across the sea.
+   */
+  const routed = projectMapRoute(el)
+  const { points, trail, project, shift } = routed
+  const path = el.path ?? []
+  const roads = el.roads ?? []
+  /*
+   * The finer outlines where the route is regional or lies off the coarse ones
+   * (Hawaii, the small islands; mapFit.ts says why the route decides), the
+   * coarse ones until they are in and wherever they are not.
+   */
+  const detail = useCountryDetail(mapWantsDetail(el, routed) ? el.countries : [])
   const shapes = (el.showLand && !imagery) || wantsStencil
-    ? el.countries.map(c => COUNTRY_SHAPES[c.toUpperCase()]).filter(Boolean)
+    ? el.countries.map(c => detail.get(c.toUpperCase()) ?? COUNTRY_SHAPES[c.toUpperCase()]).filter(Boolean)
     : []
   const drawLand = el.showLand && !imagery
-  const points = el.points.map(p => ({ ...p, ...projectMercator(p.lng, p.lat) }))
-  /*
-   * The travelled way, projected the same as everything else.
-   *
-   * Segments stay separate: two tracks that do not join must not be drawn as
-   * though they did, or a book about a trip with a flight in the middle of it
-   * shows a road across the sea.
-   */
-  /*
-   * Defended rather than assumed, unlike the rest of the element's fields.
-   *
-   * A document that came through the contract always has this. One built by
-   * hand somewhere in the editor might not, and the cost of being wrong is not
-   * a missing line: reading `.map` off undefined here takes the whole spread
-   * down with it, in a renderer that also has to run for print.
-   */
-  const path = el.path ?? []
-  /*
-   * The roads, one per leg, `null` where a leg has none. Read the same
-   * defensive way `path` is: an element built by hand and cast rather than
-   * parsed genuinely has the field missing, and `.length` on undefined takes
-   * the whole spread down in a renderer that also has to run for print.
-   */
-  const roads = el.roads ?? []
-  const trail = path.map(seg => seg.map(([lat, lng]) => projectMercator(lng, lat)))
-
-  /*
-   * ── What the view is fitted to ────────────────────────────────────────
-   *
-   * The journey, not the geography. Fitting to the country outlines meant a
-   * trip that stayed inside Berlin was drawn as the whole of Germany with two
-   * dots in the middle of it: technically a map of where you were, useless as
-   * a page about the trip. The outlines are still drawn, they simply run off
-   * the edge of the frame the way a coastline does on any real map.
-   *
-   * `fitToCountries` asks for the other behaviour deliberately, for the page
-   * every travel book has: the country entire, with the route inside it.
-   */
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
   /*
    * Cutting to the coastline only means anything if the coastline is in view,
    * so `clip` implies the country fit however the element was configured.
    */
   const cutToLand = el.clip === 'country' && shapes.length > 0
-  const fitToLand = el.fitToCountries || cutToLand || (points.length === 0 && trail.length === 0)
-  for (const p of points) {
-    minX = Math.min(minX, p.x); minY = Math.min(minY, p.y)
-    maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y)
-  }
-  for (const seg of trail) {
-    for (const p of seg) {
-      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y)
-      maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y)
-    }
-  }
-  /*
-   * A road wanders well outside the box around the two stops it joins — that is
-   * the whole point of drawing it. Fitted to the stops alone, the interesting
-   * part of it would be outside the frame.
-   */
-  for (const road of roads) {
-    if (!road) continue
-    for (const [lat, lng] of road) {
-      const q = projectMercator(lng, lat)
-      minX = Math.min(minX, q.x); minY = Math.min(minY, q.y)
-      maxX = Math.max(maxX, q.x); maxY = Math.max(maxY, q.y)
-    }
-  }
-
-  /*
-   * The country fit comes last, because it needs to know where the journey is.
-   *
-   * A country is one path but not one landmass. France's is five rings, three
-   * of them Kerguelen, French Guiana and New Caledonia, so unioning its whole
-   * bounding box fitted a Paris-Lyon-Nice route to 221 degrees of longitude and
-   * printed the three stops as a single dot. Britain does the same through
-   * South Georgia, Norway through Svalbard, Ecuador through the Galapagos.
-   *
-   * So only the rings the journey is near are fitted to. The margin is the
-   * route's own size, floored at two degrees, and that floor is the whole of
-   * the judgement: at two degrees a Paris-Nice route still pulls in Corsica,
-   * which is the picture that trip wants, while Kerguelen at 68 degrees east
-   * stays out. Raise it far and the territories come back; drop it to zero and
-   * a coastal route sitting just off a simplified coastline stops matching the
-   * country it is in.
-   *
-   * The whole shape is still the fallback — with no route there is nothing to
-   * measure against, and a country none of whose rings match is better drawn
-   * whole than not at all. The outlines themselves are unchanged either way:
-   * the overseas rings are still painted, they just run off the frame the way
-   * a coastline does.
-   */
-  if (fitToLand) {
-    const routed = Number.isFinite(minX)
-    const margin = Math.max(maxX - minX, maxY - minY, 2)
-    const nearX0 = minX - margin, nearY0 = minY - margin
-    const nearX1 = maxX + margin, nearY1 = maxY + margin
-    for (const s of shapes) {
-      const near = routed
-        ? countryParts(s).filter(p => p[0] <= nearX1 && p[2] >= nearX0 && p[1] <= nearY1 && p[3] >= nearY0)
-        : []
-      for (const b of near.length > 0 ? near : [s.b]) {
-        minX = Math.min(minX, b[0]); minY = Math.min(minY, b[1])
-        maxX = Math.max(maxX, b[2]); maxY = Math.max(maxY, b[3])
-      }
-    }
-  }
-
-  /*
-   * ── The bow ───────────────────────────────────────────────────────────
-   *
-   * A straight line between two stops a continent apart is a claim about the
-   * journey that is plainly false, and a shallow curve is how printed maps have
-   * always said "this part was a flight". Two gates decide how much:
-   *
-   * **How far it was, in kilometres.** A fact about the journey rather than
-   * about the zoom, so two cafes four kilometres apart stay straight at every
-   * size and Tokyo to Los Angeles bows at every size. Ramped smoothly from
-   * 150km to 15000km rather than switched at a threshold, or a route would have
-   * one leg visibly curved and its neighbour dead straight.
-   *
-   * **Which way it runs.** A meridian is a great circle *and* a straight line
-   * in Mercator, so bowing a due north-south leg draws a detour that never
-   * happened. The east-west share of the leg damps it.
-   *
-   * The direction is poleward from the route's MEAN latitude, decided once for
-   * the element: per leg, a chain crossing the equator would flip sides halfway
-   * along and read as random rather than as drawn.
-   */
-  const bowed = el.routeArc === 'bow' && trail.length === 0 && points.length > 1
-
-  /** Kilometres between two coordinates, for the ramp. */
-  const km = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
-    const r = (d: number) => (d * Math.PI) / 180
-    const dLat = r(b.lat - a.lat)
-    const dLng = r(b.lng - a.lng)
-    const h = Math.sin(dLat / 2) ** 2
-      + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2
-    return 12742 * Math.asin(Math.min(1, Math.sqrt(h)))
-  }
-
-  const meanLat = el.points.length
-    ? el.points.reduce((sum, p) => sum + p.lat, 0) / el.points.length
-    : 0
-
-  /**
-   * How far each leg bows, as a share of its own chord, and which way.
-   *
-   * A fraction rather than a distance, so the same numbers are right on a 40mm
-   * inset and a 400mm spread — what the eye reads is the angle the line leaves
-   * its marker at, and that is scale free.
-   */
-  const bows: { k: number; nx: number; ny: number }[] = bowed
-    ? el.points.slice(0, -1).map((a, i) => {
-      const b = el.points[i + 1]
-      const pa = projectMercator(a.lng, a.lat)
-      const pb = projectMercator(b.lng, b.lat)
-      const dx = pb.x - pa.x
-      const dy = pb.y - pa.y
-      const d = Math.hypot(dx, dy)
-      if (d < 1e-6) return { k: 0, nx: 0, ny: 0 }
-
-      const u = Math.min(1, Math.max(0, Math.log(km(a, b) / 150) / Math.log(10)))
-      const ramp = u * u * (3 - 2 * u)
-      // How much of the leg runs east-west, which is where a bow is truthful.
-      const eastWest = 0.35 + 0.65 * Math.abs(dx / d)
-
-      // The normal, turned to point away from the equator side the route is on.
-      let nx = -dy / d
-      let ny = dx / d
-      const poleward = meanLat >= 0 ? -1 : 1
-      if (Math.abs(ny) < 1e-9) {
-        // A due north-south leg has no poleward side; break the tie east.
-        nx = Math.abs(nx)
-      } else if (Math.sign(ny) !== poleward) {
-        nx = -nx
-        ny = -ny
-      }
-      return { k: 0.07 * ramp * eastWest, nx, ny }
-    })
-    : []
-
-  /*
-   * The apexes join the extent before it is fitted. Without this the tile
-   * window and the vector fit are both cut to the straight chords, and a bowed
-   * leg is clipped by the very frame it was fitted to.
-   */
-  bows.forEach((bow, i) => {
-    if (!bow.k) return
-    const a = points[i]
-    const b = points[i + 1]
-    const d = Math.hypot(b.x - a.x, b.y - a.y)
-    const ax = (a.x + b.x) / 2 + bow.k * d * bow.nx
-    const ay = (a.y + b.y) / 2 + bow.k * d * bow.ny
-    minX = Math.min(minX, ax); maxX = Math.max(maxX, ax)
-    minY = Math.min(minY, ay); maxY = Math.max(maxY, ay)
-  })
-
-  const empty = !Number.isFinite(minX)
-  if (empty) { minX = -1; minY = -1; maxX = 1; maxY = 1 }
-  /*
-   * One stop is a place, not an extent.
-   *
-   * The window around it used to be two whole degrees, which put a single
-   * hotel on a map of half a country. A hundredth of the projected world is
-   * roughly a large city and its surroundings: near enough to see where it is,
-   * close enough that the pin means something.
-   */
-  const SINGLE = 0.01
-  if (maxX - minX < SINGLE) { const c = (minX + maxX) / 2; minX = c - SINGLE / 2; maxX = c + SINGLE / 2 }
-  if (maxY - minY < SINGLE) { const c = (minY + maxY) / 2; minY = c - SINGLE / 2; maxY = c + SINGLE / 2 }
-
+  const bows = mapBows(el, routed)
   const W = el.frame.w
   const H = el.frame.h
-  /*
-   * Room around the route, as a share of the route rather than of the frame.
-   *
-   * A fixed margin in millimetres is the wrong shape twice over: on a wide
-   * route it is a hairline, and on a short one it is most of the picture. A
-   * share of the extent keeps the same amount of air around a walk across a
-   * city and a drive across a continent.
-   */
-  // Same defence as `path`: undefined would make this NaN, and a NaN here
-  // propagates into every coordinate on the map rather than failing loudly.
-  const grow = Math.max(0, el.fitPadding ?? 0.18)
-  const spanX = (maxX - minX) * (1 + grow)
-  const spanY = (maxY - minY) * (1 + grow)
-  const cx = (minX + maxX) / 2
-  const cy = (minY + maxY) / 2
-  minX = cx - spanX / 2; maxX = cx + spanX / 2
-  minY = cy - spanY / 2; maxY = cy + spanY / 2
-
-  /*
-   * ── The window takes the frame's proportions ─────────────────────────
-   *
-   * Two fits used to disagree about what the map was of. The outlines and the
-   * route were *contained* in the frame — fitted whole, with air on the long
-   * side — while the imagery *covered* it, because a map with a strip of paper
-   * down one edge is not a map. On a frame whose shape did not match the
-   * route's, those are different windows, and the tiles won: the picture filled
-   * the box and the route ran off the top of it. Drag a map narrow enough and
-   * the line simply left the page.
-   *
-   * Widening the window to the frame's own proportions makes the two the same
-   * window. Cover and contain agree by construction, the route is inside
-   * whatever shape the element is dragged to, and the imagery still reaches
-   * every edge — it just shows a little more ground on the short side, which is
-   * what the extra room was always going to be filled with.
-   */
-  const aspect = W / H
-  const haveW = maxX - minX
-  const haveH = maxY - minY
-  if (haveW / haveH < aspect) {
-    const want = haveH * aspect
-    minX = cx - want / 2
-    maxX = cx + want / 2
-  } else {
-    const want = haveW / aspect
-    minY = cy - want / 2
-    maxY = cy + want / 2
-  }
-
-  const scale = Math.min(W / (maxX - minX), H / (maxY - minY))
-  const offX = (W - (maxX - minX) * scale) / 2 - minX * scale
-  const offY = (H - (maxY - minY) * scale) / 2 - minY * scale
+  // The window, fitted to the route (and its countries) or framed by hand (travel/mapFit.ts).
+  const { minX, minY, maxX, maxY, scale, offX, offY } = fitMapWindow({ el, route: routed, bows, shapes, cutToLand, w: W, h: H })
   const at = (x: number, y: number) => ({ x: x * scale + offX, y: y * scale + offY })
+  // The outlines once more a turn east (and west) where the view runs across the antimeridian.
+  const land = landOffsets(el.view).flatMap(dx => shapes.map(shape => ({ shape, dx })))
 
   const stroke = Math.max(0.12, Math.min(W, H) * 0.006)
   /*
@@ -521,6 +259,8 @@ function MapView({ el, frameStyle, big = false }: {
   const S = Math.min(W, H)
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
   const drawn = el.routeStyle === 'drawn'
+  // Numbered stops and marked ends are markers of the drawn kind, whatever the line is drawn as.
+  const drawnPins = drawn || el.pinStyle === 'numbered' || el.pinStyle === 'ends'
   const coreW = clamp(S * 0.0055, 0.32, 1.3)
   const casingW = coreW * 1.9
   const beadR = clamp(coreW * 3.1, 1.7, 4.8)
@@ -537,7 +277,7 @@ function MapView({ el, frameStyle, big = false }: {
    * so it inverts with it: dark on a light line, light on a dark one. Measured
    * the same way the marks decide their ink.
    */
-  const numInk = brightness(el.accent) > 0.55 ? '#1c1b19' : '#ffffff' // theme-lint-disable — print ink
+  const numInk = inkOn(el.accent)
   const dashOn = coreW * 2.4
   const dashOff = coreW * 1.8
 
@@ -604,9 +344,12 @@ function MapView({ el, frameStyle, big = false }: {
    * zoom level. Using the wrong one puts the line next to the road rather than
    * on it, which is the sort of error that only shows up once it is printed.
    */
-  const route = tiled
-    ? el.points.map(p => projectOntoTiles(tiled, p.lng, p.lat))
-    : points.map(p => at(p.x, p.y))
+  const onScreen = (lng: number, lat: number) => {
+    if (tiled) return projectOntoTiles(tiled, shift(lng), lat)
+    const q = project(lng, lat)
+    return at(q.x, q.y)
+  }
+  const route = el.points.map(p => onScreen(p.lng, p.lat))
 
   /*
    * The drawn line, which is the travelled way when there is one.
@@ -617,7 +360,7 @@ function MapView({ el, frameStyle, big = false }: {
    * something that did not happen.
    */
   const trailOnScreen = tiled
-    ? path.map(seg => seg.map(([lat, lng]) => projectOntoTiles(tiled, lng, lat)))
+    ? path.map(seg => seg.map(([lat, lng]) => onScreen(lng, lat)))
     : trail.map(seg => seg.map(p => at(p.x, p.y)))
   /*
    * ── What the plain line is made of ────────────────────────────────────
@@ -631,10 +374,7 @@ function MapView({ el, frameStyle, big = false }: {
   const roadOnScreen = (leg: number) => {
     const road = roads[leg]
     if (!road || road.length < 2) return null
-    return road.map(([lat, lng]) => {
-      const q = projectMercator(lng, lat)
-      return tiled ? projectOntoTiles(tiled, lng, lat) : at(q.x, q.y)
-    })
+    return road.map(([lat, lng]) => onScreen(lng, lat))
   }
 
   const chain: { x: number; y: number }[][] = []
@@ -695,11 +435,8 @@ function MapView({ el, frameStyle, big = false }: {
         const road = roads[i]
         if (road && road.length > 1) {
           flush()
-          const onScreen = road.map(([lat, lng]) => {
-            const q = projectMercator(lng, lat)
-            return tiled ? projectOntoTiles(tiled, lng, lat) : at(q.x, q.y)
-          })
-          strands.push({ d: `M${onScreen.map(pt => `${round2(pt.x)} ${round2(pt.y)}`).join(' L')}` })
+          const drawnRoad = road.map(([lat, lng]) => onScreen(lng, lat))
+          strands.push({ d: `M${drawnRoad.map(pt => `${round2(pt.x)} ${round2(pt.y)}`).join(' L')}` })
           continue
         }
 
@@ -757,16 +494,16 @@ function MapView({ el, frameStyle, big = false }: {
    */
   const beads: { i: number; x: number; y: number; photo: number | null }[] = []
   let numbered = false
-  if (drawn) {
+  if (drawnPins) {
     // Too small to carry photographs at all: a bead wider than a twelfth of the
     // frame is a picture with a map around it.
     const roomForPhotos = el.pinStyle === 'photo' && big && beadR * 2 <= S * 0.16
     /*
-     * Numbers stand in for the photographs that are not there, so they belong
-     * to the photo treatment alone. A map asked for dots gets dots, and a
-     * thumbnail gets dots too: two digits at 130px is a smudge.
+     * Numbers stand in for the photographs that are not there, and a map asked
+     * for numbers numbers every stop. A map asked for dots gets dots, and a
+     * photo map's thumbnail gets dots too: two digits at 130px is a smudge.
      */
-    numbered = el.pinStyle === 'photo' && big && numR * 2 <= S * 0.12
+    numbered = (el.pinStyle === 'numbered' || (el.pinStyle === 'photo' && big)) && numR * 2 <= S * 0.12
     let last: { x: number; y: number } | null = null
     route.forEach((pt, i) => {
       const photoId = (el.points[i] as { photoId?: number | null } | undefined)?.photoId ?? null
@@ -880,8 +617,8 @@ function MapView({ el, frameStyle, big = false }: {
         {cutToLand && (
           <defs>
             <clipPath id={clipId} clipPathUnits="userSpaceOnUse">
-              {shapes.map((sh, i) => (
-                <path key={i} d={countryWorldPath(sh)} transform={`translate(${offX} ${offY}) scale(${scale})`} />
+              {land.map(({ shape: sh, dx }, i) => (
+                <path key={i} d={countryWorldPath(sh)} transform={`translate(${offX + dx * scale} ${offY}) scale(${scale})`} />
               ))}
             </clipPath>
           </defs>
@@ -916,14 +653,14 @@ function MapView({ el, frameStyle, big = false }: {
           </g>
         )}
 
-        {(drawLand || cutToLand) && shapes.map((s, i) => (
+        {(drawLand || cutToLand) && land.map(({ shape: s, dx }, i) => (
           <path
             key={i}
             d={countryWorldPath(s)}
             // The path is in projected world units, so the transform does the
             // fitting and the stroke is divided back out — the border stays the
             // width it was asked for instead of scaling with the map.
-            transform={`translate(${offX} ${offY}) scale(${scale})`}
+            transform={`translate(${offX + dx * scale} ${offY}) scale(${scale})`}
             // On a cut map the picture is the fill, and this path is only the
             // edge around it — filling it as well would paint the land flat
             // over the very imagery it was cut to show.
@@ -988,7 +725,7 @@ function MapView({ el, frameStyle, big = false }: {
           </>
         )}
 
-        {el.showPins && !drawn && route.map((p, i) => (
+        {el.showPins && !drawnPins && route.map((p, i) => (
           <circle
             key={i}
             cx={p.x}
@@ -1012,8 +749,10 @@ function MapView({ el, frameStyle, big = false }: {
           is also what a photograph that fails to load degrades to, so the paper
           shows a deliberate marker rather than a hole.
         */}
-        {el.showPins && drawn && beads.map(m => (
-          m.photo != null ? (
+        {el.showPins && drawnPins && beads.map(m => (
+          el.pinStyle === 'ends' && (m.i === 0 || m.i === route.length - 1) ? (
+            <EndMarker key={m.i} x={m.x} y={m.y} r={numR} finish={m.i > 0} ink={coreInk} paper={numInk} />
+          ) : m.photo != null ? (
             <g key={m.i}>
               {/* The shadow, as two translucent discs rather than a filter. */}
               <circle cx={m.x} cy={m.y + coreW * 0.3} r={beadR + coreW * 0.55} fill="#000000" fillOpacity={0.1} />
@@ -1135,49 +874,6 @@ function MapView({ el, frameStyle, big = false }: {
 }
 
 /* ── Stats ────────────────────────────────────────────────────────────── */
-
-/**
- * The icon beside each figure.
- *
- * lucide, like every other icon in TREK — a hand-drawn set was the first pass
- * and it was the wrong call twice over: it put a second drawing vocabulary next
- * to the one the whole app already uses, and it meant seven paths nobody would
- * ever revisit when lucide gained a better glyph.
- *
- * They size in millimetres despite lucide taking a pixel `size`, because an
- * inline width and height override the attributes it writes while the viewBox
- * stays 24×24 — so the stroke scales with the drawing instead of thinning out
- * on a large panel.
- */
-const METRIC_ICONS: Record<BookMetric, LucideIcon> = {
-  distance: Route,
-  days: CalendarDays,
-  steps: Footprints,
-  photos: Camera,
-  countries: Globe,
-  places: MapPin,
-  furthest: Navigation,
-}
-
-function metricValue(
-  metric: BookMetric,
-  values: Record<string, number>,
-  units: BookUnits,
-  locale: string,
-): { value: string; unit: string } {
-  const raw = values[metric] ?? 0
-  const n = (v: number, digits = 0) =>
-    new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(v)
-
-  if (metric === 'distance' || metric === 'furthest') {
-    // Stored in metres and converted here, so switching units never rounds a
-    // second time on top of a rounded number.
-    const km = raw / 1000
-    const shown = units === 'imperial' ? km * 0.621371 : km
-    return { value: n(shown, shown < 100 ? 1 : 0), unit: units === 'imperial' ? 'mi' : 'km' }
-  }
-  return { value: n(raw), unit: '' }
-}
 
 /**
  * The trip summary — the page Polarsteps' books open on, and the one that makes
@@ -1413,75 +1109,6 @@ function CountriesView({ el, frameStyle }: { el: BookCountriesElement; frameStyl
   )
 }
 
-/**
- * A flag, drawn.
- *
- * The first version set a regional-indicator pair and let the platform draw it.
- * That is the standard trick and it is wrong for most of the people who will
- * use this: Chrome on Windows ships no flag glyphs, so it renders the two
- * letters, and "DE" printed in a photo book is not a flag.
- *
- * So flags are constructed from `flags.ts` — exact for the stripe, cross and
- * disc constructions listed there, and absent for anything with an emblem
- * rather than approximated. A country with no construction falls back to its
- * silhouette, which is correct for all 198 of them.
- */
-function FlagMark({ code, size }: { code: string; size: number }) {
-  const spec = flagSpec(code)
-  const height = size
-  const width = (height * FLAG_W) / FLAG_H
-
-  if (spec) {
-    const disc = flagDisc(spec)
-    return (
-      <svg
-        width={`${round2(width)}mm`}
-        height={`${round2(height)}mm`}
-        viewBox={`0 0 ${FLAG_W} ${FLAG_H}`}
-        style={{ display: 'block', flex: '0 0 auto', borderRadius: `${round2(height * 0.08)}mm` }}
-        aria-label={code.toUpperCase()}
-      >
-        {flagBands(spec).map((b, i) => (
-          <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} fill={b.fill} />
-        ))}
-        {disc && <circle cx={disc.cx} cy={disc.cy} r={disc.r} fill={disc.fill} />}
-        {/* A hairline keeps a white-edged flag off a white page. */}
-        <rect x="0" y="0" width={FLAG_W} height={FLAG_H} fill="none" stroke="rgba(0,0,0,.18)" strokeWidth="0.5" />
-      </svg>
-    )
-  }
-
-  const shape = COUNTRY_SHAPES[code.toUpperCase()]
-  if (!shape) {
-    // Neither a construction nor an outline: the code, set as a mark rather
-    // than as two stray capitals.
-    return (
-      <span
-        style={{
-          fontSize: `${round2(size * 0.62)}mm`,
-          fontWeight: 700,
-          letterSpacing: '0.08em',
-          lineHeight: 1,
-          display: 'inline-block',
-        }}
-      >
-        {code.toUpperCase()}
-      </span>
-    )
-  }
-  return (
-    <svg
-      width={`${round2((height * shape.w) / shape.h)}mm`}
-      height={`${round2(height)}mm`}
-      viewBox={`0 0 ${shape.w} ${shape.h}`}
-      style={{ display: 'block', flex: '0 0 auto' }}
-      aria-label={code.toUpperCase()}
-    >
-      <path d={shape.d} fill="currentColor" />
-    </svg>
-  )
-}
-
 /* ── Badges ───────────────────────────────────────────────────────────── */
 
 /**
@@ -1504,7 +1131,6 @@ function BadgeView({ el, frameStyle }: { el: BookBadgeElement; frameStyle: CSSPr
    */
   const big = typeSize(el, el.variant === 'date' ? 0.52 : 0.42)
   const small = typeSize(el, 0.2)
-  const shape = el.code ? COUNTRY_SHAPES[el.code.toUpperCase()] : null
   const stacked = el.style === 'stacked' || el.variant === 'date'
 
   const chip = el.style === 'chip'
@@ -1520,7 +1146,6 @@ function BadgeView({ el, frameStyle }: { el: BookBadgeElement; frameStyle: CSSPr
    */
   const showIcon = el.showIcon !== false
   const showLabel = el.showLabel !== false
-  const iconTint = (automatic: string) => (el.autoIconColor === false ? el.iconColor : automatic)
   /*
    * A mark with no words is a pictogram, and a pictogram should fill its box.
    * Beside a label the icon is a share of the height; on its own it takes four
@@ -1553,54 +1178,12 @@ function BadgeView({ el, frameStyle }: { el: BookBadgeElement; frameStyle: CSSPr
         overflow: 'hidden',
       }}
     >
-      {el.variant === 'flag' && el.code && showIcon && (
-        <FlagMark code={el.code} size={el.frame.h * (showLabel ? 0.5 : iconScale)} />
-      )}
-
       {/*
-        Mood and weather come from the journal entry, and they are drawn with
-        the *same* icon and the same palette the journey page uses — imported
-        rather than re-listed, so a mood added to TREK appears here without
-        anyone remembering to add it twice.
+        The picture: a flag, an outline, or the journal's own mood and weather
+        icons, imported rather than re-listed so a mood added to TREK appears
+        here without anyone adding it twice.
       */}
-      {(el.variant === 'mood' || el.variant === 'weather') && el.code && showIcon && (() => {
-        // Kept apart rather than narrowed out of one union: only a mood has a
-        // colour of its own, and `'text' in config` types it as unknown.
-        const mood = el.variant === 'mood' ? MOOD_CONFIG[el.code] : null
-        const config = mood ?? WEATHER_CONFIG[el.code]
-        if (!config) return null
-        const Icon = config.icon
-        const size = el.frame.h * iconScale
-        /*
-         * Automatic is the journal's own palette for a mood and the element's
-         * accent for the weather. Note the colour has to be passed rather than
-         * inherited: lucide writes it onto the SVG's stroke, so `currentColor`
-         * from the wrapper never reaches it — which is why the Colour swatch
-         * appeared to do nothing to a mood icon.
-         */
-        const tint = iconTint(mood ? mood.text : el.accent)
-        return (
-          <Icon
-            color={tint}
-            strokeWidth={1.7}
-            style={{ width: `${round2(size)}mm`, height: `${round2(size)}mm`, display: 'block', flex: '0 0 auto' }}
-          />
-        )
-      })()}
-
-      {el.variant === 'country' && shape && showIcon && (() => {
-        const h = el.frame.h * (showLabel ? 0.72 : iconScale)
-        return (
-          <svg
-            width={`${round2((h * shape.w) / shape.h)}mm`}
-            height={`${round2(h)}mm`}
-            viewBox={`0 0 ${shape.w} ${shape.h}`}
-            style={{ display: 'block', flex: '0 0 auto' }}
-          >
-            <path d={shape.d} fill={iconTint(el.accent)} />
-          </svg>
-        )
-      })()}
+      {showIcon && <BadgeIcon el={el} height={el.frame.h * (showLabel ? badgeIconShare(el.variant) : iconScale)} />}
 
       {el.text && showLabel && (
         <span

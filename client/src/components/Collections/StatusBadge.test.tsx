@@ -1,4 +1,4 @@
-// FE-COMP-STATUSBADGE-001 to FE-COMP-STATUSBADGE-013
+// FE-COMP-STATUSBADGE-001 to FE-COMP-STATUSBADGE-014
 import { render, screen } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import type { CollectionStatus } from '@trek/shared';
@@ -49,7 +49,7 @@ describe('StatusBadge', () => {
     expect(screen.queryByText('Idea')).not.toBeInTheDocument();
   });
 
-  // ── One-tap cycle: idea → want → visited → idea ──────────────────────────────
+  // ── One-tap cycle: idea → want → visited → revisit → idea ────────────────────
 
   it('FE-COMP-STATUSBADGE-005: exposes a button role when onChange is supplied', () => {
     render(<Badge status="idea" onChange={vi.fn()} />);
@@ -73,11 +73,19 @@ describe('StatusBadge', () => {
     expect(onChange).toHaveBeenCalledWith('visited');
   });
 
-  it('FE-COMP-STATUSBADGE-008: clicking a visited badge wraps around to "idea"', async () => {
+  it('FE-COMP-STATUSBADGE-008: clicking a visited badge moves on to "revisit"', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<Badge status="visited" onChange={onChange} />);
     await user.click(screen.getByRole('button', { name: 'Visited' }));
+    expect(onChange).toHaveBeenCalledWith('revisit');
+  });
+
+  it('FE-COMP-STATUSBADGE-014: clicking a revisit badge wraps around to "idea" (#2567)', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Badge status="revisit" onChange={onChange} />);
+    await user.click(screen.getByRole('button', { name: 'Want to revisit' }));
     expect(onChange).toHaveBeenCalledWith('idea');
   });
 
@@ -91,13 +99,10 @@ describe('StatusBadge', () => {
     expect(onChange).toHaveBeenCalledWith('want');
   });
 
-  it('FE-COMP-STATUSBADGE-010: interactive badge advertises the cycle hint in its title', () => {
+  it('FE-COMP-STATUSBADGE-010: interactive badge is named by its status, the cycle hint lives in the tooltip', () => {
     render(<Badge status="idea" onChange={vi.fn()} />);
-    // English: 'collections.status.cycleHint' = 'tap to change'
-    expect(screen.getByRole('button', { name: 'Idea' })).toHaveAttribute(
-      'title',
-      'Idea — tap to change',
-    );
+    const badge = screen.getByRole('button', { name: 'Idea' });
+    expect(badge).not.toHaveAttribute('title');
   });
 
   // ── Read-only (onChange omitted) ─────────────────────────────────────────────
@@ -108,12 +113,11 @@ describe('StatusBadge', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
-  it('FE-COMP-STATUSBADGE-012: read-only badge uses the plain label as its title (no cycle hint)', () => {
+  it('FE-COMP-STATUSBADGE-012: read-only badge shows its word and needs no tooltip', () => {
     render(<Badge status="visited" />);
     const label = screen.getByText('Visited');
     const pill = label.parentElement as HTMLElement;
-    expect(pill).toHaveAttribute('title', 'Visited');
-    expect(pill.getAttribute('title')).not.toMatch(/tap to change/i);
+    expect(pill).not.toHaveAttribute('title');
   });
 
   it('FE-COMP-STATUSBADGE-013: clicking a read-only badge does not throw', async () => {

@@ -20,10 +20,9 @@ const day: TranslationStrings = {
   'day.checkIn': 'Registro de entrada',
   'day.checkInUntil': 'Hasta',
   'day.checkOut': 'Registro de salida',
+  'day.openStayBooking': 'Abrir reserva',
   'day.confirmation': 'Confirmación',
   'day.editAccommodation': 'Editar alojamiento',
   'day.reservations': 'Reservas',
-  'day.plan': 'Plan',
-  'day.noPlannedItems': 'Aún no hay nada planificado para este día',
 };
 export default day;

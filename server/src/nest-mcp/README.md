@@ -24,7 +24,7 @@ export class ThingsMcp {
   @Tool({
     name: 'list_things',
     description: 'List all things.',
-    inputSchema: {},                             // ZodRawShape, passed straight to the SDK
+    inputSchema: {},                             // ZodRawShape, registered as a strict object
     annotations: { readOnlyHint: true },
     access: { group: 'things', mode: 'read' },   // resolved by the accessPolicy
   })
@@ -34,7 +34,7 @@ export class ThingsMcp {
 }
 ```
 
-- `@Tool(options)` — mirrors `server.registerTool` (`name`, `title`, `description`, `inputSchema`, `outputSchema`, `annotations`, `_meta`). Handler: `(args, ctx)`; `args` is `{}` when no `inputSchema` was declared.
+- `@Tool(options)` — mirrors `server.registerTool` (`name`, `title`, `description`, `inputSchema`, `outputSchema`, `annotations`, `_meta`). Handler: `(args, ctx)`; `args` is `{}` when no `inputSchema` was declared. A shape is registered as `z.strictObject`, so an argument the tool never declared is refused (`Unrecognized key`) and `tools/list` advertises `additionalProperties: false`; the SDK's own wrapping would strip it and run the handler regardless. A whole Zod schema is passed through as written.
 - `@Resource(options)` — fixed URI (`uri`, `mimeType`, …). Handler: `(uri: URL, ctx)`.
 - `@ResourceTemplate(options)` — `uriTemplate` (RFC 6570). Handler: `(uri: URL, variables, ctx)`. (No `list`/`complete` template callbacks yet — extend when a domain needs them.)
 - `@Prompt(options)` — mirrors `registerPrompt` (`argsSchema` entries must be string-valued Zod schemas). Handler: `(args, ctx)`.
@@ -49,7 +49,8 @@ Every decorator accepts `access` and `when`:
 - **Declarative** — `access: { group: 'things', mode: 'read' | 'write' }`, resolved by the `accessPolicy` given once at `McpModule.forRoot(...)`. `group` and `mode` are typed against the scope-derived unions in `types.ts`, so a typo'd group is a compile error in `.mcp.ts` files.
 - **Predicate** — `access: (ctx) => boolean`, bypasses the policy.
 - **Availability gate** — `when: (ctx, self) => boolean`, evaluated *before* `access` (both must pass). Use it for feature/addon toggles so scope markers stay declarative: `when: (_ctx, self: PackingMcp) => self.addons.isAddonEnabled(...)`, `access: { group: 'packing', mode: 'read' }`. `self` is the `@McpController()` instance, handed in at attach time — the options object is built when the class is defined, so without it a gate can only reach a module-level singleton, and hosts end up constructing a second copy of a service outside their own container to answer a toggle.
-- **Omitted `access`** — the entry is always registered (subject to `when`).
+- **Omitted `access`**: the host's `undeclaredAccess` predicate (`McpModule.forRoot({ undeclaredAccess })`) decides, subject to `when`; without one the entry is registered for every session. TREK's (`trekMcpUndeclaredAccess`) keeps such an entry only for the sessions without scopes, so a forgotten marker hides an entry from OAuth tokens instead of handing it over.
+- **Every session**: `access: ANY_SESSION` states that an entry is meant for every session whatever its scopes (documentation, instance settings, navigation).
 
 ### Result helpers & annotation presets
 
@@ -60,10 +61,33 @@ import { ok, errorResult, demoDenied, TOOL_ANNOTATIONS_READONLY } from '../../ne
 
 ok({ tags })                 // { content: [{ type: 'text', text: <pretty JSON> }] }
 errorResult('Tag not found.') // { content: [...], isError: true } — message verbatim
-demoDenied()                  // canned demo-mode write refusal
+demoDenied()                  // canned demo-mode write refusal (the host's tool gate returns it)
 ```
 
 Six `TOOL_ANNOTATIONS_*` presets cover the read/write/delete/idempotency matrix (plus `OPEN_WORLD` variants). TREK-specific canned errors (permission wording, RBAC lookups) belong in the host layer, built on `errorResult` — see `server/src/mcp/tools/_shared.ts`, which re-exports the generic helpers from here.
+
+### Tool gate
+
+`toolGate` runs before every registered tool handler, after the SDK validated
+the arguments and inside `around` (so the trace and the `onInvoke` audit still
+see a refused call). Returning a result answers the call with it; `undefined`
+runs the handler. Dynamic tools are not gated: their source owns its checks.
+
+```ts
+McpModule.forRoot({
+  accessPolicy,
+  toolGate: { inject: [DemoService], useFactory: (demo) => (tool, ctx) => /* result or undefined */ },
+})
+createTestRegistry(instances, { accessPolicy, toolGate: (tool, ctx) => undefined });
+```
+
+The gate is built from the container (`imports`/`inject`/`useFactory`), because
+a check that reads the database cannot live in static `forRoot` options. TREK's
+is `trekDemoToolGate` in `src/mcp/nest-mcp-policy.ts`: a demo account calling a
+tool not annotated `readOnlyHint: true` gets `demoDenied()`, except the few
+write tools in `DEMO_UNGATED_WRITE_TOOLS` that never had a demo check. Tools therefore
+never check demo mode themselves; ESLint refuses `isDemoUser`/`isDemoUserId`/
+`demoDenied()` in `*.mcp.ts`.
 
 ### Fail-fast validation
 

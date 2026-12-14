@@ -1,10 +1,7 @@
+import { readEnv } from '../../app-config';
+
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  OBSIDIAN_DAILY_NOTES_FOLDER,
-  OBSIDIAN_DAILY_NOTES_FORMAT,
-  OBSIDIAN_VAULT_PATH,
-} from '../../config';
 
 const YEARLY_GLANCE_DATA_PATH = '.obsidian/plugins/yearly-glance-custom/data.json';
 const DAILY_NOTES_DATA_PATH = '.obsidian/daily-notes.json';
@@ -45,8 +42,9 @@ function getString(record: Record<string, unknown> | null, key: string): string 
 }
 
 function normalizeVaultPath(): string | null {
-  if (!OBSIDIAN_VAULT_PATH) return null;
-  const resolved = path.resolve(OBSIDIAN_VAULT_PATH);
+  const { vaultPath } = readEnv().obsidian;
+  if (!vaultPath) return null;
+  const resolved = path.resolve(vaultPath);
   try {
     const stat = fs.statSync(resolved);
     return stat.isDirectory() ? resolved : null;
@@ -64,16 +62,19 @@ function yearlyGlanceDailyNoteSettings(config: Record<string, unknown> | null): 
   // older custom configurations.
   const folder = getString(config, 'dailyNoteFolder') ?? getString(config, 'folder');
   const format = getString(config, 'dailyNoteFormat') ?? getString(config, 'format');
-  return folder !== null || format !== null
-    ? { folder: folder ?? '', format: format ?? 'YYYY-MM-DD' }
-    : null;
+  return folder !== null || format !== null ? { folder: folder ?? '', format: format ?? 'YYYY-MM-DD' } : null;
 }
 
-function dailyNotesSettings(vaultPath: string, source: string, config: Record<string, unknown> | null): DailyNoteSettings {
-  if (OBSIDIAN_DAILY_NOTES_FORMAT || OBSIDIAN_DAILY_NOTES_FOLDER) {
+function dailyNotesSettings(
+  vaultPath: string,
+  source: string,
+  config: Record<string, unknown> | null,
+): DailyNoteSettings {
+  const { dailyNotesFolder, dailyNotesFormat } = readEnv().obsidian;
+  if (dailyNotesFormat || dailyNotesFolder) {
     return {
-      format: OBSIDIAN_DAILY_NOTES_FORMAT || 'YYYY-MM-DD',
-      folder: OBSIDIAN_DAILY_NOTES_FOLDER || '',
+      format: dailyNotesFormat || 'YYYY-MM-DD',
+      folder: dailyNotesFolder || '',
     };
   }
 
@@ -210,16 +211,25 @@ function leavePlanHolidays(vaultPath: string, year: number): ObsidianHoliday[] {
   }
   if (!filePath) return [];
 
-  const rows = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).filter(line => line.trim().startsWith('|'));
+  const rows = fs
+    .readFileSync(filePath, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.trim().startsWith('|'));
   if (rows.length < 3) return [];
-  const headers = rows[0].split('|').slice(1, -1).map(cell => cell.trim().toLowerCase());
+  const headers = rows[0]
+    .split('|')
+    .slice(1, -1)
+    .map((cell) => cell.trim().toLowerCase());
   const dateIndex = headers.indexOf('date');
   const typeIndex = headers.indexOf('type');
   if (dateIndex < 0 || typeIndex < 0) return [];
 
   const holidays: ObsidianHoliday[] = [];
   for (const row of rows.slice(2)) {
-    const cells = row.split('|').slice(1, -1).map(cell => cell.trim());
+    const cells = row
+      .split('|')
+      .slice(1, -1)
+      .map((cell) => cell.trim());
     const date = isoDate(cells[dateIndex]);
     const note = holidayNoteForJiaqiValue(cells[typeIndex] ?? '');
     if (date?.startsWith(`${year}-`) && note) holidays.push({ date, note });
@@ -251,7 +261,7 @@ export function loadObsidianPublicHolidaysForYear(year: number): ObsidianHoliday
   // Yearly Glance treats the daily note as the actual record for that date;
   // the leave-plan table is the fallback for planned dates.  Do not import
   // arbitrary Yearly Glance custom events: they are not leave declarations.
-  const holidayByDate = new Map(leavePlanHolidays(vaultPath, year).map(holiday => [holiday.date, holiday]));
+  const holidayByDate = new Map(leavePlanHolidays(vaultPath, year).map((holiday) => [holiday.date, holiday]));
   const now = new Date();
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const start = Date.UTC(year, 0, 1);

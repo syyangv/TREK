@@ -1,5 +1,4 @@
 // FE-COMP-SAVETOCOL-001 to FE-COMP-SAVETOCOL-020
-import React from 'react';
 import { afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '../../../tests/helpers/render';
 import type { Collection, CollectionListResponse, CollectionMembership, CollectionSaveResult } from '@trek/shared';
@@ -113,7 +112,7 @@ describe('SaveToCollectionModal', () => {
 
     expect(await screen.findByText('Create a list first to save places.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /New list/ }));
-    expect(mockNavigate).toHaveBeenCalledWith('/collections');
+    expect(mockNavigate).toHaveBeenCalledWith('/places/saved');
     expect(useSaveToCollectionStore.getState().target).toBeNull();
   });
 
@@ -126,9 +125,9 @@ describe('SaveToCollectionModal', () => {
     render(<SaveToCollectionModal />);
 
     const favorites = await screen.findByRole('button', { name: /Favorites/ });
-    expect(favorites).toHaveClass('border-accent');
+    expect(favorites).toHaveAttribute('aria-pressed', 'true');
     expect(favorites.querySelector('.lucide-bookmark-check')).not.toBeNull();
-    expect(screen.getByRole('button', { name: /Wishlist/ })).not.toHaveClass('border-accent');
+    expect(screen.getByRole('button', { name: /Wishlist/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('FE-COMP-SAVETOCOL-007: a failing membership lookup degrades to "saved nowhere"', async () => {
@@ -248,7 +247,7 @@ describe('SaveToCollectionModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Wishlist/ }));
 
     await waitFor(() => expect(useSaveToCollectionStore.getState().version).toBe(1));
-    expect(screen.getByRole('button', { name: /Wishlist/ })).not.toHaveClass('border-accent');
+    expect(screen.getByRole('button', { name: /Wishlist/ })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('FE-COMP-SAVETOCOL-016: a response landing after the picker closed is dropped', async () => {
@@ -317,7 +316,7 @@ describe('SaveToCollectionModal', () => {
 
     await screen.findByText('Favorites');
     expect(screen.queryByRole('button', { name: 'Want to go' })).not.toBeInTheDocument();
-    expect(screen.getByTitle('Want to go')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Want to go' })).toBeInTheDocument();
     // Nothing to offer: the only list holding it is one the viewer cannot edit.
     expect(screen.queryByRole('button', { name: /Visited everywhere|Mark visited/ })).not.toBeInTheDocument();
   });
@@ -328,7 +327,7 @@ describe('SaveToCollectionModal', () => {
     await screen.findByText('Favorites');
 
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/collections');
+    expect(mockNavigate).toHaveBeenCalledWith('/places/saved');
     expect(useSaveToCollectionStore.getState().target).toBeNull();
     unmount();
 

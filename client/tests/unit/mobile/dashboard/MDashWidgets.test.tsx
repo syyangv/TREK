@@ -1,4 +1,3 @@
-import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useLocation } from 'react-router';
@@ -43,6 +42,8 @@ function enableCollectionsAddon(enabled: boolean) {
 
 beforeEach(() => {
   resetAllStores();
+  // The converter waits for the saved pair (#3009); these widgets render with settings in place.
+  useSettingsStore.setState({ isLoaded: true });
   fxHandler();
   collectionsHandler([]);
 });
@@ -163,11 +164,13 @@ describe('MCurrencyWidget', () => {
     });
   });
 
-  it('FE-MOB-DWID-012: the native picker writes the chosen currency', async () => {
+  it('FE-MOB-DWID-012: the searchable picker writes the chosen currency', async () => {
     render(<MobileDashWidget id="currency" upcoming={[]} />);
     await waitFor(() => expect(screen.getByText('1 EUR = 1.1000 USD')).toBeInTheDocument());
 
-    fireEvent.change(screen.getByLabelText('USD'), { target: { value: 'CHF' } });
+    fireEvent.click(screen.getByRole('button', { name: 'To: USD' }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Swiss Franc' } });
+    fireEvent.click(screen.getByRole('button', { name: /CHF/ }));
 
     await waitFor(() => expect(useSettingsStore.getState().settings.dashboard_fx_to).toBe('CHF'));
   });
@@ -241,10 +244,10 @@ describe('MCollectionsWidget', () => {
     render(<><MobileDashWidget id="collections" upcoming={[]} /><LocationEcho /></>);
 
     fireEvent.click(await screen.findByText('Tokyo eats'));
-    expect(screen.getByTestId('loc')).toHaveTextContent('/collections/7');
+    expect(screen.getByTestId('loc')).toHaveTextContent('/places/7');
 
     fireEvent.click(screen.getByRole('button', { name: 'Collections' }));
-    expect(screen.getByTestId('loc')).toHaveTextContent('/collections');
+    expect(screen.getByTestId('loc')).toHaveTextContent('/places');
   });
 
   it('FE-MOB-DWID-018: a failed fetch falls back to the empty hint', async () => {
@@ -396,7 +399,10 @@ describe('MUpcomingWidget', () => {
       />,
     );
 
-    expect(screen.getByText('Sep 3 · 19:30 · Narita')).toBeInTheDocument();
+    // Date, time and place as badges of their own, no dots strung between them.
+    expect(screen.getByText('Sep 3')).toBeInTheDocument();
+    expect(screen.getByText('19:30')).toBeInTheDocument();
+    expect(screen.getByText('Narita')).toBeInTheDocument();
   });
 
   it('FE-MOB-DWID-030: an unparseable date degrades to the remaining parts', () => {
@@ -447,6 +453,8 @@ describe('MUpcomingWidget', () => {
       />,
     );
 
-    expect(screen.getAllByText('Pending')).toHaveLength(1);
+    // A letter on the icon's corner, with the word as its accessible name.
+    expect(screen.getAllByLabelText('Pending')).toHaveLength(1);
+    expect(screen.getByLabelText('Pending')).toBeInTheDocument();
   });
 });

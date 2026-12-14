@@ -1,13 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import tzlookup from 'tz-lookup'
-import { ArrowLeftRight, ArrowRight, Bus, CableCar, ChevronDown, ChevronUp, Clock, Footprints, MapPin, Sailboat, Search, TramFront, TrainFront, TrainFrontTunnel } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, Bus, CableCar, ChevronDown, ChevronUp, Clock, Footprints, MapPin, Sailboat, Search, SlidersHorizontal, TramFront, TrainFront, TrainFrontTunnel } from 'lucide-react'
 import CustomTimePicker from '../shared/CustomTimePicker'
-import { TransitMetaBadges } from './transitDisplay'
+import { TransitLineBadge, TransitMetaBadges } from './transitDisplay'
 import { transitApi } from '../../api/client'
 import { useSettingsStore } from '../../store/settingsStore'
 import { useToast } from '../shared/Toast'
 import { useTranslation } from '../../i18n'
-import type { Day, Place, Accommodation } from '../../types'
+import { getDayBookendHotels, isDayInAccommodationRange } from '../../utils/dayOrder'
+import { orderTransitStaysByDate } from './transitStayOrder'
+import type { Day, Place, Accommodation, Reservation } from '../../types'
+import { useTripStore } from '../../store/tripStore'
+import { isCarrierTransport } from '../../utils/dayMerge'
+import type { TransitProvider } from '@trek/shared'
+import { useIsPhone } from '../../mobile/useIsPhone'
+import { WalkLateLine, WalkTransitNote } from '../Tours/walk/WalkTransitNote'
+import { lateForWalk, type WalkLate, type WalkTransitContext } from '../Tours/walk/walkTransit'
 
 /**
  * Public transit route search (#1065), backed by Transitous (MOTIS) through the
@@ -35,6 +44,14 @@ export interface TransitItinerary {
 interface TransitPlaceResult { name: string; lat: number; lng: number; type: string; area: string | null }
 
 export interface PickedPlace { name: string; lat: number; lng: number }
+
+// Backend names as they are written, not translated — the empty state says
+// which one answered so "nothing here" can be told apart from "not the one you
+// picked" (#1699).
+const PROVIDER_NAMES: Record<TransitProvider, string> = {
+  transitous: 'Transitous',
+  google: 'Google',
+}
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -92,86 +109,220 @@ function fmtDuration(seconds: number, t: (k: string, p?: Record<string, string |
   return m > 0 ? `${h} h ${m} min` : `${h} h`
 }
 
+// ── quick picks ──────────────────────────────────────────────────────────────
+
+const MAX_OTHER_DAY_STAYS = 8
+
+function pickedPlaceKey(p: PickedPlace): string {
+  return JSON.stringify([p.name.trim().toLowerCase(), p.lat, p.lng])
+}
+
+function stayPick(a: Accommodation): PickedPlace | null {
+  return a.place_lat != null && a.place_lng != null && a.place_name ? { name: a.place_name, lat: a.place_lat, lng: a.place_lng } : null
+}
+
+/**
+ * The airports, stations and ports the day's flights, trains, buses and ferries leave
+ * from or arrive at (#1506): the way to the hotel after landing starts at one of them.
+ * An endpoint belongs to the day by its own local date, or, without one, by the leg's
+ * day: departures on the booking's first day, arrivals on its last.
+ */
+export function dayBookingStops(day: Pick<Day, 'id' | 'date'>, reservations: Reservation[]): PickedPlace[] {
+  const stops: PickedPlace[] = []
+  for (const r of reservations) {
+    if (!isCarrierTransport(r)) continue
+    const endDay = r.end_day_id ?? r.day_id
+    for (const ep of r.endpoints ?? []) {
+      if (ep.lat == null || ep.lng == null || !ep.name) continue
+      const onDay = ep.local_date
+        ? !!day.date && ep.local_date.slice(0, 10) === day.date.slice(0, 10)
+        : (ep.role === 'from' && r.day_id === day.id) || (ep.role === 'to' && endDay === day.id)
+      if (onDay) stops.push({ name: ep.name, lat: ep.lat, lng: ep.lng })
+    }
+  }
+  return stops
+}
+
+/**
+ * What the from/to fields offer before anything is typed. The stay the day
+ * starts in and the one it ends in come first and are never cut, since most
+ * connections of a day begin or end there (#2538); the day's airports and
+ * stations follow and are not cut either (#1506); then the day's own located
+ * places and remaining stays covering the day, without a limit. Only stays
+ * outside the selected day's range are capped, nearest in nights first.
+ */
+export function buildQuickPicks(day: Day, days: Day[], places: Place[], accommodations: Accommodation[], bookingStops: PickedPlace[] = []): PickedPlace[] {
+  const { morning, evening } = getDayBookendHotels(day, days, accommodations)
+  const bookendStays = [morning, evening].filter((a): a is Accommodation => a != null)
+  const dayStays = accommodations.filter(a => isDayInAccommodationRange(day, a.start_day_id, a.end_day_id, days))
+
+  const seen = new Set<string>()
+  const unique = (p: PickedPlace | null): p is PickedPlace => {
+    if (!p) return false
+    const k = pickedPlaceKey(p)
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  }
+
+  const stays = bookendStays.map(stayPick).filter(unique)
+  const stations = bookingStops.filter(unique)
+  const dayPlaces = places.map(p => (p.lat != null && p.lng != null ? { name: p.name, lat: p.lat, lng: p.lng } : null)).filter(unique)
+  const remainingDayStays = dayStays.map(stayPick).filter(unique)
+  const otherStays = orderTransitStaysByDate(day, days, accommodations.filter(a => !dayStays.includes(a)))
+    .map(stayPick).filter(unique).slice(0, MAX_OTHER_DAY_STAYS)
+  return [...stays, ...stations, ...dayPlaces, ...remainingDayStays, ...otherStays]
+}
+
 // ── from/to stop picker ──────────────────────────────────────────────────────
 
-function StopPicker({ label, value, onPick, quickPicks, near, placeholder }: {
+const LIST_GAP = 4
+const LIST_MAX = 240
+const VIEW_EDGE = 12
+
+/**
+ * Where the suggestion list sits on screen: under the field, or above it when the
+ * window has no room below. Measured again on scroll and resize while it is open.
+ */
+function useFloatingList(anchorRef: React.RefObject<HTMLElement | null>, open: boolean) {
+  const [pos, setPos] = useState<{ left: number; width: number; top: number; bottom: number; above: boolean; maxHeight: number } | null>(null)
+  useEffect(() => {
+    if (!open) { setPos(null); return }
+    const place = () => {
+      const el = anchorRef.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      const below = window.innerHeight - r.bottom - VIEW_EDGE
+      const aboveRoom = r.top - VIEW_EDGE
+      const above = below < 160 && aboveRoom > below
+      setPos({
+        left: r.left,
+        width: r.width,
+        top: r.bottom + LIST_GAP,
+        bottom: window.innerHeight - r.top + LIST_GAP,
+        above,
+        maxHeight: Math.max(120, Math.min(LIST_MAX, (above ? aboveRoom : below) - LIST_GAP)),
+      })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open, anchorRef])
+  return pos
+}
+
+function StopPicker({ label, value, onPick, quickPicks, near, placeholder, mobile }: {
   label: string
   value: PickedPlace | null
   onPick: (p: PickedPlace | null) => void
   quickPicks: PickedPlace[]
   near: string | null
   placeholder: string
+  mobile?: boolean
 }) {
   const { language } = useTranslation()
+  const fieldId = useId()
   const [text, setText] = useState('')
   const [results, setResults] = useState<TransitPlaceResult[]>([])
   const [open, setOpen] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Ignore lookups superseded by another query, a saved pick, or leaving this day.
+  const requestId = useRef(0)
   const rootRef = useRef<HTMLDivElement>(null)
+  const fieldRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const listPos = useFloatingList(fieldRef, open)
 
   useEffect(() => {
-    const close = (e: MouseEvent) => { if (!rootRef.current?.contains(e.target as Node)) setOpen(false) }
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (!rootRef.current?.contains(target) && !listRef.current?.contains(target)) setOpen(false)
+    }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [])
 
-  useEffect(() => () => { if (debounceRef.current) clearTimeout(debounceRef.current) }, [])
+  useEffect(() => () => {
+    requestId.current += 1
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+  }, [])
 
   const search = (q: string) => {
+    const id = ++requestId.current
     setText(q)
+    setResults([])
     onPick(null)
     if (debounceRef.current) clearTimeout(debounceRef.current)
-    if (q.trim().length < 2) { setResults([]); return }
+    if (q.trim().length < 2) return
     debounceRef.current = setTimeout(() => {
       transitApi.geocode(q, { lang: language, near: near || undefined })
-        .then((d: { results: TransitPlaceResult[] }) => setResults(d.results || []))
-        .catch(() => setResults([]))
+        .then((d: { results: TransitPlaceResult[] }) => { if (id === requestId.current) setResults(d.results || []) })
+        .catch(() => { if (id === requestId.current) setResults([]) })
     }, 300)
   }
 
   const display = value ? value.name : text
+  const query = text.trim().toLowerCase()
+  const saved = quickPicks.filter(p => p.name.toLowerCase().includes(query))
+  const seen = new Set(saved.map(pickedPlaceKey))
+  const external = results.filter(p => {
+    const key = pickedPlaceKey(p)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  const suggestions: (PickedPlace & { area?: string | null })[] = value ? [] : [...saved, ...external]
+
+  const pick = (p: PickedPlace) => {
+    requestId.current += 1
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    onPick({ name: p.name, lat: p.lat, lng: p.lng })
+    setText('')
+    setResults([])
+    setOpen(false)
+  }
 
   return (
     <div ref={rootRef} style={{ position: 'relative', flex: 1, minWidth: 0 }}>
-      <label className="block text-[11px] font-semibold text-content-faint mb-[5px] uppercase tracking-[0.03em]">{label}</label>
-      <div className="bg-surface-input border border-edge" style={{ display: 'flex', alignItems: 'center', gap: 7, borderRadius: 10, padding: '0 10px', height: 38 }}>
-        <MapPin size={14} className="text-content-faint" style={{ flexShrink: 0 }} />
+      <label htmlFor={fieldId} className={mobile ? 'mb-1.5 block text-control font-medium text-m-ink' : 'mb-[5px] block text-[11px] font-semibold uppercase tracking-[0.03em] text-content-faint'}>{label}</label>
+      <div ref={fieldRef} className={mobile
+        ? 'flex min-h-11 items-center gap-2 rounded-xl border border-m-rowbr bg-m-sheetop px-3 focus-within:ring-1 focus-within:ring-m-act'
+        : 'flex h-[38px] items-center gap-[7px] rounded-[10px] border border-edge bg-surface-input px-2.5 trek-field-focus'}>
+        <MapPin size={16} className={mobile ? 'shrink-0 text-m-muted' : 'shrink-0 text-content-faint'} aria-hidden />
         <input
+          id={fieldId}
           value={display}
           onChange={e => search(e.target.value)}
+          // Opens its list on focus, so a dialog must not focus it by itself (#1302).
+          data-no-autofocus
           onFocus={() => setOpen(true)}
           placeholder={placeholder}
-          className="text-content"
-          style={{ border: 0, background: 'none', outline: 'none', fontSize: 'calc(13px * var(--fs-scale-body, 1))', width: '100%', fontFamily: 'inherit' }}
+          className={mobile ? 'min-w-0 flex-1 border-0 bg-transparent py-2 text-control text-m-ink outline-none placeholder:text-m-muted'
+            : 'w-full border-0 bg-transparent text-control text-content outline-none'}
         />
       </div>
-      {open && (results.length > 0 || (!value && text.trim().length < 2 && quickPicks.length > 0)) && (
-        <div className="bg-surface-card border border-edge" style={{ position: 'absolute', top: '100%', left: 0, right: 0, marginTop: 4, borderRadius: 10, boxShadow: '0 8px 32px rgba(0,0,0,0.14)', zIndex: 30, overflow: 'hidden', maxHeight: 240, overflowY: 'auto' }}>
-          {results.length > 0
-            ? results.map((r, i) => (
-              <button type="button" key={i} onClick={() => { onPick({ name: r.name, lat: r.lat, lng: r.lng }); setText(''); setResults([]); setOpen(false) }}
-                className="text-content"
-                style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', padding: '8px 10px', border: 'none', background: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'calc(13px * var(--fs-scale-body, 1))' }}
-                onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-hover)'}
-                onMouseLeave={e => e.currentTarget.style.background = 'none'}>
-                <MapPin size={13} className="text-content-faint" style={{ flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {r.name}
-                  {r.area && <span className="text-content-faint"> · {r.area}</span>}
-                </span>
-              </button>
-            ))
-            : quickPicks.map((p, i) => (
-              <button type="button" key={i} onClick={() => { onPick(p); setText(''); setOpen(false) }}
-                className="text-content"
-                style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', padding: '8px 10px', border: 'none', background: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'calc(13px * var(--fs-scale-body, 1))' }}
-                onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-hover)'}
-                onMouseLeave={e => e.currentTarget.style.background = 'none'}>
-                <MapPin size={13} className="text-content-faint" style={{ flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
-              </button>
-            ))}
-        </div>
+      {open && listPos && suggestions.length > 0 && createPortal(
+        // On the page rather than inside the dialog, so a dialog that scrolls or clips
+        // its content cannot cut the list off before anything is typed.
+        <div ref={listRef} className={`border z-[var(--z-toast)] ${mobile ? 'm-root divide-y divide-m-rowbr border-m-rowbr bg-m-sheetop' : 'border-edge bg-surface-card'}`} style={{ position: 'fixed', left: listPos.left, width: listPos.width, ...(listPos.above ? { bottom: listPos.bottom } : { top: listPos.top }), borderRadius: 12, boxShadow: 'var(--shadow-dropdown)', overflow: 'hidden', maxHeight: listPos.maxHeight, overflowY: 'auto' }}>
+          {suggestions.map(r => (
+            <button type="button" key={pickedPlaceKey(r)} onClick={() => pick(r)}
+              className={`flex w-full items-center gap-2 border-0 bg-transparent px-3 py-2 text-start text-control ${mobile ? 'min-h-11 text-m-ink active:bg-m-ic' : 'text-content'}`}
+              onMouseEnter={e => e.currentTarget.style.background = 'var(--bg-hover)'}
+              onMouseLeave={e => e.currentTarget.style.background = 'none'}>
+              <MapPin size={13} className="text-content-faint" style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {r.name}
+                {r.area && <span className="ms-1.5 text-content-faint">{r.area}</span>}
+              </span>
+            </button>
+          ))}
+        </div>,
+        document.body,
       )}
     </div>
   )
@@ -179,19 +330,21 @@ function StopPicker({ label, value, onPick, quickPicks, near, placeholder }: {
 
 // ── itinerary card ───────────────────────────────────────────────────────────
 
-function LineBadge({ leg }: { leg: TransitLeg }) {
+function LineBadge({ leg, wrap = false }: { leg: TransitLeg; wrap?: boolean }) {
   const bg = leg.lineColor || 'var(--bg-tertiary)'
   const fg = leg.lineColor ? (leg.lineTextColor || '#fff') : 'var(--text-primary)'
   const Icon = legIcon(leg.mode)
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: bg, color: fg, borderRadius: 6, padding: '2px 7px', fontSize: 'calc(11px * var(--fs-scale-caption, 1))', fontWeight: 700, whiteSpace: 'nowrap' }}>
-      <Icon size={11} strokeWidth={2.2} />
-      {leg.line || leg.mode}
-    </span>
+    <TransitLineBadge
+      label={leg.line || leg.mode}
+      wrap={wrap}
+      icon={<Icon size={11} strokeWidth={2.2} className="shrink-0" />}
+      style={{ gap: 4, background: bg, color: fg, borderRadius: 6, padding: '2px 7px', fontSize: 'calc(11px * var(--fs-scale-caption, 1))', fontWeight: 700 }}
+    />
   )
 }
 
-function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, adding, t }: {
+function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, adding, late, t, mobile }: {
   it: TransitItinerary
   tzFrom: string
   tzTo: string
@@ -200,19 +353,22 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
   onToggle: () => void
   onAdd: () => void
   adding: boolean
+  mobile: boolean
+  /** CW-08: the next city walk this connection arrives too late for. */
+  late: WalkLate | null
   t: (k: string, p?: Record<string, string | number>) => string
 }) {
   const transitLegs = it.legs.filter(l => l.mode !== 'WALK')
   const walkMins = Math.round(it.walkSeconds / 60)
   return (
-    <div className="bg-surface-card border border-edge" style={{ borderRadius: 14, overflow: 'hidden' }}>
-      <button type="button" onClick={onToggle} style={{ display: 'block', width: '100%', textAlign: 'left', padding: '12px 14px', border: 'none', background: 'none', cursor: 'pointer', fontFamily: 'inherit' }}>
+    <div className={`overflow-hidden rounded-[14px] border ${mobile ? 'border-m-rowbr bg-m-sheetop' : 'border-edge bg-surface-card'}`}>
+      <button type="button" aria-expanded={expanded} onClick={onToggle} className="block w-full border-0 bg-transparent px-3.5 py-3 text-start">
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
           <span className="text-content" style={{ fontSize: 'calc(15px * var(--fs-scale-subtitle, 1))', fontWeight: 700, letterSpacing: '-0.01em' }}>
             {fmtTimeInTz(it.startTime, tzFrom, is12h)} – {fmtTimeInTz(it.endTime, tzTo, is12h)}
           </span>
           <span className="text-content-muted" style={{ fontSize: 'calc(13px * var(--fs-scale-body, 1))', fontWeight: 600 }}>{fmtDuration(it.duration, t)}</span>
-          <span className="text-content-faint" style={{ marginLeft: 'auto', fontSize: 'calc(12px * var(--fs-scale-body, 1))', display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+          <span className="text-content-faint" style={{ marginInlineStart: 'auto', fontSize: 'calc(12px * var(--fs-scale-body, 1))', display: 'inline-flex', alignItems: 'center', gap: 10 }}>
             <span>{it.transfers === 0 ? t('transit.direct') : t('transit.transfers', { count: it.transfers })}</span>
             {walkMins > 0 && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}><Footprints size={12} />{t('transit.min', { count: walkMins })}</span>}
             {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -229,6 +385,7 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
             </React.Fragment>
           ))}
         </div>
+        <WalkLateLine late={late} />
       </button>
 
       {expanded && (
@@ -254,7 +411,7 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
               const color = leg.mode === 'WALK' ? 'var(--border-primary)' : (leg.lineColor || 'var(--text-muted)')
               return (
                 <div key={i} style={{ display: 'grid', gridTemplateColumns: '44px 18px 1fr', gap: 8, alignItems: 'stretch' }}>
-                  <div className="text-content-muted" style={{ fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', fontWeight: 600, paddingTop: 2, textAlign: 'right' }}>
+                  <div className="text-content-muted" style={{ fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', fontWeight: 600, paddingTop: 2, textAlign: 'end' }}>
                     {fmtTimeInTz(leg.from.time ?? leg.from.scheduledTime, tzAt(leg.from.lat, leg.from.lng), is12h)}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -275,7 +432,7 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
                         ]} />
                       ) : (
                         <>
-                          <LineBadge leg={leg} />
+                          <LineBadge leg={leg} wrap />
                           <TransitMetaBadges size="sm" items={[
                             { icon: ArrowRight, text: leg.headsign || '' },
                             { text: fmtDuration(leg.duration, t) },
@@ -290,7 +447,7 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
             })}
             {/* arrival row */}
             <div style={{ display: 'grid', gridTemplateColumns: '44px 18px 1fr', gap: 8, alignItems: 'center' }}>
-              <div className="text-content-muted" style={{ fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', fontWeight: 600, textAlign: 'right' }}>
+              <div className="text-content-muted" style={{ fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', fontWeight: 600, textAlign: 'end' }}>
                 {fmtTimeInTz(it.endTime, tzTo, is12h)}
               </div>
               <div style={{ display: 'flex', justifyContent: 'center' }}>
@@ -309,8 +466,9 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
           <button type="button"
             onClick={onAdd}
             disabled={adding}
-            className="bg-accent text-accent-text"
-            style={{ marginTop: 12, width: '100%', border: 'none', borderRadius: 10, padding: '9px 0', fontWeight: 600, fontSize: 'calc(13px * var(--fs-scale-body, 1))', cursor: adding ? 'default' : 'pointer', fontFamily: 'inherit', opacity: adding ? 0.6 : 1 }}
+            className={`mt-3 w-full border-0 text-control font-semibold disabled:opacity-60 ${mobile
+              ? 'min-h-11 rounded-full bg-m-act px-3 py-2 text-m-actfg'
+              : 'rounded-[10px] bg-accent py-[9px] text-accent-text'}`}
           >
             {adding ? t('transit.adding') : t('transit.addToDay')}
           </button>
@@ -325,6 +483,36 @@ function ItineraryCard({ it, tzFrom, tzTo, is12h, expanded, onToggle, onAdd, add
 // the TransportModal (and could embed anywhere else). The host owns the modal
 // chrome and closes itself once onAdd resolves.
 
+function TransitStopFields({ mobile, isMobile, from, to, setFrom, setTo, quickPicks, near }: {
+  mobile: boolean
+  isMobile: boolean
+  from: PickedPlace | null
+  to: PickedPlace | null
+  setFrom: (place: PickedPlace | null) => void
+  setTo: (place: PickedPlace | null) => void
+  quickPicks: PickedPlace[]
+  near: string | null
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className={mobile ? 'flex flex-col gap-2.5 rounded-[14px] bg-m-ic p-3' : `flex gap-2 ${isMobile ? 'flex-col' : 'items-end'}`}>
+      <StopPicker mobile={mobile} label={t('transit.from')} value={from} onPick={setFrom} quickPicks={quickPicks} near={near} placeholder={t('transit.searchStop')} />
+      {!mobile && !isMobile && (
+        <button type="button"
+          onClick={() => { const f = from; setFrom(to); setTo(f) }}
+          aria-label={t('transit.swap')}
+          title={t('transit.swap')}
+          className="bg-surface-secondary text-content-muted"
+          style={{ border: 'none', borderRadius: 10, width: 38, height: 38, display: 'grid', placeItems: 'center', cursor: 'pointer', flexShrink: 0 }}
+        >
+          <ArrowLeftRight size={15} />
+        </button>
+      )}
+      <StopPicker mobile={mobile} label={t('transit.to')} value={to} onPick={setTo} quickPicks={quickPicks} near={near} placeholder={t('transit.searchStop')} />
+    </div>
+  )
+}
+
 interface TransitSearchPanelProps {
   day: Day
   days: Day[]
@@ -337,17 +525,22 @@ interface TransitSearchPanelProps {
   initialTo?: PickedPlace | null
   /** Pre-seed the departure time ('HH:mm') — used when planning a specific leg. */
   initialTime?: string | null
+  /** CW-08: the two city walks the leg runs between; said only while the search is for their day. */
+  walk?: WalkTransitContext | null
+  mobile?: boolean
 }
 
-export default function TransitSearchPanel({ day, days, places, accommodations = [], onAdd, initialFrom = null, initialTo = null, initialTime = null }: TransitSearchPanelProps) {
-  const { t } = useTranslation()
+export default function TransitSearchPanel({ day, days, places, accommodations = [], onAdd, initialFrom = null, initialTo = null, initialTime = null, walk = null, mobile = false }: TransitSearchPanelProps) {
+  const { t, language } = useTranslation()
   const toast = useToast()
   const is12h = useSettingsStore(s => s.settings.time_format) === '12h'
-  const isMobile = typeof window !== 'undefined' && window.innerWidth < 768
+  const isMobile = useIsPhone()
 
   const [from, setFrom] = useState<PickedPlace | null>(initialFrom)
   const [to, setTo] = useState<PickedPlace | null>(initialTo)
-  const [time, setTime] = useState(initialTime || '09:00')
+  const walkHere = walk?.dayId === day.id ? walk : null
+  // Between two walks the time is when the first one ends, never one made up: unknown, it is chosen.
+  const [time, setTime] = useState(initialTime || (walkHere ? '' : '09:00'))
   const [arriveBy, setArriveBy] = useState(false)
   const [activeModes, setActiveModes] = useState<Set<string>>(() => new Set(MODE_GROUPS.map(m => m.key)))
   const [pref, setPref] = useState<'best' | 'transfers' | 'walking'>('best')
@@ -355,22 +548,13 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
   const [loading, setLoading] = useState(false)
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
   const [addingIdx, setAddingIdx] = useState<number | null>(null)
+  const [provider, setProvider] = useState<TransitProvider | null>(null)
 
-  // Quick picks: the day's located places, plus the trip's located accommodations.
-  const quickPicks = useMemo<PickedPlace[]>(() => {
-    const picks: PickedPlace[] = []
-    for (const p of places) {
-      if (p.lat != null && p.lng != null) picks.push({ name: p.name, lat: p.lat, lng: p.lng })
-    }
-    for (const a of accommodations) {
-      const lat = (a as { place_lat?: number | null }).place_lat
-      const lng = (a as { place_lng?: number | null }).place_lng
-      const name = (a as { place_name?: string | null }).place_name
-      if (lat != null && lng != null && name) picks.push({ name, lat, lng })
-    }
-    const seen = new Set<string>()
-    return picks.filter(p => { const k = `${p.name}:${p.lat}`; if (seen.has(k)) return false; seen.add(k); return true }).slice(0, 8)
-  }, [places, accommodations])
+  const reservations = useTripStore(s => s.reservations)
+  const quickPicks = useMemo(
+    () => buildQuickPicks(day, days, places, accommodations, dayBookingStops(day, reservations)),
+    [day, days, places, accommodations, reservations],
+  )
 
   const near = quickPicks.length > 0 ? `${quickPicks[0].lat},${quickPicks[0].lng}` : null
 
@@ -387,6 +571,7 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
     setLoading(true)
     setItineraries(null)
     setExpandedIdx(null)
+    setProvider(null)
     try {
       const tzFrom = tzAt(from.lat, from.lng)
       const tzTo = tzAt(to.lat, to.lng)
@@ -395,7 +580,11 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
       const timeIso = localToUtcIso(day.date, time, arriveBy ? tzTo : tzFrom)
       const allModes = activeModes.size === MODE_GROUPS.length
       const modes = allModes ? undefined : MODE_GROUPS.filter(m => activeModes.has(m.key)).map(m => m.modes).join(',')
-      const d = await transitApi.plan({ from: `${from.lat},${from.lng}`, to: `${to.lat},${to.lng}`, time: timeIso, arriveBy, modes })
+      const d = await transitApi.plan({ from: `${from.lat},${from.lng}`, to: `${to.lat},${to.lng}`, time: timeIso, arriveBy, modes, lang: language })
+      // Which backend actually answered (#1699). Named in the empty state so
+      // "nothing found" can be told apart from "the provider you picked never
+      // ran" — the fallback to Transitous is silent by design.
+      setProvider(d.provider ?? null)
       // MOTIS names the request coordinates START/END — swap in the places the
       // user actually picked so walks read "Walk to Zoologischer Garten".
       const cleanStop = (n: string) => (n === 'START' ? from.name : n === 'END' ? to.name : n)
@@ -476,7 +665,7 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
         notes: null,
         metadata: {
           transit: {
-            provider: 'transitous',
+            provider: provider ?? 'transitous',
             duration: it.duration,
             transfers: it.transfers,
             walk_seconds: it.walkSeconds,
@@ -510,6 +699,14 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
 
   const tzFrom = from ? tzAt(from.lat, from.lng) : 'UTC'
   const tzTo = to ? tzAt(to.lat, to.lng) : tzFrom
+  const canSearch = !!from && !!to && !!time && !loading
+  const prefOptions = [
+    { value: 'best', label: t('transit.pref.best') },
+    { value: 'transfers', label: t('transit.pref.transfers') },
+    { value: 'walking', label: t('transit.pref.walking') },
+  ] as const
+  const departOptions = [{ arrive: false, label: t('transit.depart') }, { arrive: true, label: t('transit.arrive') }]
+  const mobileChoice = (active: boolean) => `inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-caption font-medium ${active ? 'bg-m-act text-m-actfg' : 'bg-m-sheetop text-m-ink'}`
 
   const segBtn = (active: boolean): React.CSSProperties => ({
     padding: isMobile ? '6px 5px' : '6px 11px', fontSize: isMobile ? 'calc(11px * var(--fs-scale-body, 1))' : 'calc(12px * var(--fs-scale-body, 1))', borderRadius: 7, fontWeight: 500,
@@ -520,24 +717,53 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
 
   return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, fontFamily: 'var(--font-system)' }}>
-        {/* from / to — stacked tight on mobile, swap button on desktop only */}
-        <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: 8, alignItems: isMobile ? 'stretch' : 'flex-end' }}>
-          <StopPicker label={t('transit.from')} value={from} onPick={setFrom} quickPicks={quickPicks} near={near} placeholder={t('transit.searchStop')} />
-          {!isMobile && (
-            <button type="button"
-              onClick={() => { const f = from; setFrom(to); setTo(f) }}
-              aria-label={t('transit.swap')}
-              title={t('transit.swap')}
-              className="bg-surface-secondary text-content-muted"
-              style={{ border: 'none', borderRadius: 10, width: 38, height: 38, display: 'grid', placeItems: 'center', cursor: 'pointer', flexShrink: 0 }}
-            >
-              <ArrowLeftRight size={15} />
-            </button>
-          )}
-          <StopPicker label={t('transit.to')} value={to} onPick={setTo} quickPicks={quickPicks} near={near} placeholder={t('transit.searchStop')} />
-        </div>
+        <WalkTransitNote walk={walkHere} />
+        <TransitStopFields mobile={mobile} isMobile={isMobile} from={from} to={to}
+          setFrom={setFrom} setTo={setTo} quickPicks={quickPicks} near={near} />
 
-        {/* search options — one calm card: when + how on top, modes + go below */}
+        {mobile ? (
+          <>
+            <div className="space-y-2 rounded-[14px] bg-m-ic p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex min-h-11 flex-1 rounded-full bg-m-sheetop p-0.5">
+                  {departOptions.map(({ arrive, label }) => (
+                    <button key={label} type="button" aria-pressed={arriveBy === arrive} onClick={() => setArriveBy(arrive)}
+                      className={`${mobileChoice(arriveBy === arrive)} min-w-0 flex-1 !px-2`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="min-w-[88px] flex-none">
+                  <CustomTimePicker value={time} onChange={setTime} aria-label={t('reservations.time')} />
+                </div>
+              </div>
+              <details className="group border-t border-m-rowbr">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-control font-medium [&::-webkit-details-marker]:hidden">
+                  <SlidersHorizontal size={16} className="shrink-0 text-m-muted" aria-hidden />
+                  <span className="flex-1">{t('places.filters')}</span>
+                  {activeModes.size < MODE_GROUPS.length && <span className="rounded-full bg-m-sheetop px-2 py-1 text-caption tabular-nums">{activeModes.size}</span>}
+                  <ChevronDown size={16} className="shrink-0 text-m-muted group-open:rotate-180" aria-hidden />
+                </summary>
+                <div className="flex flex-wrap gap-1.5 pb-2">
+                  {prefOptions.map(({ value, label }) => (
+                    <button key={value} type="button" aria-pressed={pref === value} onClick={() => setPref(value)} className={mobileChoice(pref === value)}>{label}</button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5 border-t border-m-rowbr pt-2">
+                  {MODE_GROUPS.map(({ key, labelKey, Icon }) => (
+                    <button key={key} type="button" aria-pressed={activeModes.has(key)} onClick={() => toggleMode(key)} className={mobileChoice(activeModes.has(key))}>
+                      <Icon size={15} strokeWidth={2} />{t(labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </details>
+            </div>
+            <button type="button" onClick={search} disabled={!canSearch || !day.date}
+              className="flex min-h-11 items-center justify-center gap-2 rounded-full bg-m-act px-4 py-2 text-control font-semibold text-m-actfg disabled:opacity-40">
+              <Search size={16} aria-hidden />{t(loading ? 'transit.searching' : 'transit.search')}
+            </button>
+          </>
+        ) : (
         <div className="bg-surface-tertiary" style={{ borderRadius: 14, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -556,9 +782,9 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
               )}
             </div>
             <div className="bg-surface-secondary" style={{ display: 'flex', borderRadius: 9, padding: 3, width: isMobile ? '100%' : undefined }}>
-              <button type="button" onClick={() => setPref('best')} style={{ ...segBtn(pref === 'best'), flex: isMobile ? 1 : undefined }}>{t('transit.pref.best')}</button>
-              <button type="button" onClick={() => setPref('transfers')} style={{ ...segBtn(pref === 'transfers'), flex: isMobile ? 1 : undefined }}>{t('transit.pref.transfers')}</button>
-              <button type="button" onClick={() => setPref('walking')} style={{ ...segBtn(pref === 'walking'), flex: isMobile ? 1 : undefined }}>{t('transit.pref.walking')}</button>
+              {prefOptions.map(({ value, label }) => (
+                <button key={value} type="button" onClick={() => setPref(value)} style={{ ...segBtn(pref === value), flex: isMobile ? 1 : undefined }}>{label}</button>
+              ))}
             </div>
           </div>
 
@@ -588,15 +814,16 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
             </div>
             <button type="button"
               onClick={search}
-              disabled={!from || !to || loading}
+              disabled={!canSearch}
               className="bg-accent text-accent-text"
-              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: 'none', borderRadius: 10, padding: '9px 18px', fontWeight: 600, fontSize: 'calc(13px * var(--fs-scale-body, 1))', cursor: (!from || !to || loading) ? 'default' : 'pointer', fontFamily: 'inherit', opacity: (!from || !to || loading) ? 0.55 : 1, flexShrink: 0, width: isMobile ? '100%' : undefined }}
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, border: 'none', borderRadius: 10, padding: '9px 18px', fontWeight: 600, fontSize: 'calc(13px * var(--fs-scale-body, 1))', cursor: canSearch ? 'pointer' : 'default', fontFamily: 'inherit', opacity: canSearch ? 1 : 0.55, flexShrink: 0, width: isMobile ? '100%' : undefined }}
             >
               <Search size={14} strokeWidth={2.2} />
               {loading ? t('transit.searching') : t('transit.search')}
             </button>
           </div>
         </div>
+        )}
 
         {/* results */}
         {loading && (
@@ -606,7 +833,9 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
         )}
         {!loading && ranked && ranked.length === 0 && (
           <div className="text-content-faint" style={{ textAlign: 'center', padding: '24px 0', fontSize: 'calc(13px * var(--fs-scale-body, 1))' }}>
-            {t('transit.noResults')}
+            {provider
+              ? t('transit.noResultsVia', { provider: PROVIDER_NAMES[provider] })
+              : t('transit.noResults')}
           </div>
         )}
         {!loading && ranked && ranked.length > 0 && (
@@ -622,12 +851,17 @@ export default function TransitSearchPanel({ day, days, places, accommodations =
                 onToggle={() => setExpandedIdx(expandedIdx === idx ? null : idx)}
                 onAdd={() => addItinerary(it, idx)}
                 adding={addingIdx === idx}
+                mobile={mobile}
+                late={lateForWalk(walkHere, day.date ?? null, { date: dateYMDInTz(it.endTime, tzTo), time: timeHHmmInTz(it.endTime, tzTo) })}
                 t={t}
               />
             ))}
             <div className="text-content-faint" style={{ fontSize: 'calc(10.5px * var(--fs-scale-caption, 1))', textAlign: 'center', marginTop: 2 }}>
               {t('transit.attribution')}{' '}
-              <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>Transitous</a>
+              {/* Named after the backend that answered; Google's terms want "Google Maps" as written, never translated. */}
+              {provider === 'google'
+                ? <span translate="no">Google Maps</span>
+                : <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>Transitous</a>}
             </div>
           </div>
         )}

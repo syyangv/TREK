@@ -9,16 +9,13 @@
  * "how far along is the move" to "nothing fell out of it": a method deleted without a
  * replacement, or a new *.rpc.ts class that no one listed in allRpcControllers().
  */
-import { describe, it, expect } from 'vitest';
+import { PluginRpcRegistryService } from '../../../src/nest-rpc/rpc-kit/registry.service';
+import { createTestPluginRegistry } from '../../../src/nest-rpc/rpc-kit/testing';
 import { PluginRpcHost } from '../../../src/nest/plugins/host/rpc-host';
-import { createTestPluginRegistry } from '../../../src/nest/plugins/host/rpc-kit/testing';
-import { PluginRpcRegistryService } from '../../../src/nest/plugins/host/rpc-kit/registry.service';
-import {
-  KNOWN_METHODS,
-  KNOWN_PERMISSIONS,
-  UNCONDITIONAL_METHODS,
-} from '../../../src/nest/plugins/protocol/envelope';
+import { KNOWN_METHODS, KNOWN_PERMISSIONS, UNCONDITIONAL_METHODS } from '../../../src/nest/plugins/protocol/envelope';
 import { allRpcControllers, makeDeps } from '../../helpers/rpc-host-deps';
+
+import { describe, it, expect } from 'vitest';
 
 /** Reads the router's private dispatch map. That map IS the thing under test. */
 const boundMethods = (host: PluginRpcHost): Set<string> =>
@@ -49,22 +46,24 @@ describe('plugin RPC coverage ledger', () => {
     expect(fromRegistry.size).toBe(KNOWN_METHODS.length + UNCONDITIONAL_METHODS.length);
   });
 
-  it('RPCLEDGER-005 the surface is the 114 methods the protocol declares', () => {
+  it('RPCLEDGER-005 the surface is the 115 methods the protocol declares', () => {
     // Pinned rather than derived: a method DELETED from KNOWN_METHODS together with
     // its handler would keep every test above green, and this is the line that makes
     // that show up in the diff.
-    expect(KNOWN_METHODS.length).toBe(111);
+    expect(KNOWN_METHODS.length).toBe(112);
     expect(UNCONDITIONAL_METHODS.length).toBe(3);
-    expect(fromRegistry.size).toBe(114);
+    expect(fromRegistry.size).toBe(115);
   });
 
   it('RPCLEDGER-006 boot-time total coverage is armed in production', () => {
     // The rollout's closing move: the registry service now FAILS APP BOOT when a
     // KNOWN_METHOD has no decorated owner, instead of letting it surface as a runtime
     // PERMISSION_DENIED nobody can explain.
-    const options = (new PluginRpcRegistryService({} as never, {} as never) as unknown as {
-      options: { requireTotalCoverage?: boolean };
-    }).options;
+    const options = (
+      new PluginRpcRegistryService({} as never, {} as never) as unknown as {
+        options: { requireTotalCoverage?: boolean };
+      }
+    ).options;
     expect(options.requireTotalCoverage).toBe(true);
   });
 

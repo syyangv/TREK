@@ -1,11 +1,22 @@
-import type { SystemNotice } from './types.js';
 import { registerPredicate } from './conditions.js';
-import { db } from '../db/database.js';
+import type { SystemNotice } from './types.js';
 
-registerPredicate('whitespace-collision-detected', () => {
-  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'whitespace_migration_collision'").get() as { value: string } | undefined;
-  return row?.value === 'true';
-});
+/**
+ * Registered at module load, unchanged from before this plan (Plan 3f Task
+ * 6/R1's adopted wiring): the closure used to read `app_settings` directly
+ * through the raw `db` handle here; now it only reads a value the caller
+ * (`SystemNoticesService.getActiveFor`) already resolved into `ctx` before
+ * `evaluate()` runs, the same shape `addonEnabled`/`managed` already use.
+ * `evaluateOne`'s `case 'custom'` (`conditions.ts`) calls this synchronously
+ * inside a `.filter()`, which cannot `await` — moving the DB read into this
+ * closure directly would either need to make the closure (and the whole
+ * evaluate/evaluateOne chain) async, or read an un-awaited repository
+ * result. Reading a pre-resolved value off `ctx` avoids both, stays
+ * race-free (the value flows through the per-call `ctx` object, not shared
+ * mutable state on a singleton), and needs no Nest lifecycle hook — this
+ * registration stays exactly where it always was.
+ */
+registerPredicate('whitespace-collision-detected', (ctx) => ctx.settingFlag('whitespace_migration_collision'));
 
 /**
  * SYSTEM NOTICE REGISTRY
@@ -31,89 +42,97 @@ export const RETIRED_NOTICE_IDS = [
   'v3-mcp',
   'v3-features',
   'welcome-v1',
+  'release-4-0-0',
 ] as const;
 
 export const SYSTEM_NOTICES: SystemNotice[] = [
-  // ── 4.0.0 release — what shipped, and a note from the maintainer ────────────
-  // Carries `release`, so it renders as the two-column release modal rather than
-  // the generic notice body. Shown once, not per-version: the copy is about this
-  // release. The next one gets its own entry with its own id.
+  // ── Release notes: what the current release brought, and a note from the maintainer ──
+  // One entry for every release. Each big release swaps the copy (the release_notes
+  // keys) and the version below, and keeps this id. `recurring: 'per-version'` brings
+  // it back to every user on every upgrade, a patch release included, so nobody is
+  // ever left on a version with nothing to show. No upper bound for the same reason.
   {
-    id: 'release-4-0-0',
+    id: 'release-notes',
+    recurring: 'per-version',
     display: 'modal',
     severity: 'info',
-    titleKey: 'system_notice.release_400.headline',
-    bodyKey: 'system_notice.release_400.intro',
+    titleKey: 'system_notice.release_notes.headline',
+    bodyKey: 'system_notice.release_notes.intro',
     release: {
-      version: '4.0.0',
-      eyebrowKey: 'system_notice.release_400.eyebrow',
-      tagKey: 'system_notice.release_400.tag',
-      headlineKey: 'system_notice.release_400.headline',
-      introKey: 'system_notice.release_400.intro',
+      version: '5.3.0',
+      eyebrowKey: 'system_notice.release_notes.eyebrow',
+      headlineKey: 'system_notice.release_notes.headline',
+      introKey: 'system_notice.release_notes.intro',
+      featuresLabelKey: 'system_notice.release_notes.features_label',
+      featuresAsideKey: 'system_notice.release_notes.features_aside',
       features: [
         {
-          iconName: 'Smartphone',
-          titleKey: 'system_notice.release_400.feature_mobile_title',
-          bodyKey: 'system_notice.release_400.feature_mobile_body',
+          iconName: 'MapPin',
+          visual: 'places',
+          titleKey: 'system_notice.release_notes.feature_places_title',
+          bodyKey: 'system_notice.release_notes.feature_places_body',
+        },
+        {
+          iconName: 'Globe',
+          visual: 'globe',
+          titleKey: 'system_notice.release_notes.feature_atlas_title',
+          bodyKey: 'system_notice.release_notes.feature_atlas_body',
         },
         {
           iconName: 'BookOpen',
-          titleKey: 'system_notice.release_400.feature_studio_title',
-          bodyKey: 'system_notice.release_400.feature_studio_body',
-          badgeKey: 'system_notice.release_400.feature_studio_badge',
-        },
-        {
-          iconName: 'CalendarDays',
-          titleKey: 'system_notice.release_400.feature_vacay_title',
-          bodyKey: 'system_notice.release_400.feature_vacay_body',
-        },
-        {
-          iconName: 'Image',
-          titleKey: 'system_notice.release_400.feature_places_title',
-          bodyKey: 'system_notice.release_400.feature_places_body',
+          visual: 'journey',
+          titleKey: 'system_notice.release_notes.feature_journey_title',
+          bodyKey: 'system_notice.release_notes.feature_journey_body',
         },
       ],
-      // No stat row and no notes button here: the left column reads better short.
-      footnoteKey: 'system_notice.release_400.footnote',
-      note: {
-        eyebrowKey: 'system_notice.release_400.note_eyebrow',
-        titleKey: 'system_notice.release_400.note_title',
-        bodyKey: 'system_notice.release_400.note_body',
-        promiseLabelKey: 'system_notice.release_400.promise_label',
-        promiseTextKey: 'system_notice.release_400.promise_text',
-        bodyAfterKey: 'system_notice.release_400.note_body_after',
-        closingKey: 'system_notice.release_400.note_closing',
-        signatureKey: 'system_notice.release_400.note_signature',
+      footnoteKey: 'system_notice.release_notes.footnote',
+      apps: {
+        titleKey: 'system_notice.release_notes.apps_title',
       },
-      supportTextKey: 'system_notice.release_400.support_text',
+      notes: {
+        labelKey: 'system_notice.release_notes.notes_label',
+        href: 'https://github.com/liketrek/TREK/releases/tag/v5.3.0',
+      },
+      note: {
+        eyebrowKey: 'system_notice.release_notes.note_eyebrow',
+        titleKey: 'system_notice.release_notes.note_title',
+        bodyKey: 'system_notice.release_notes.note_body',
+        promiseLabelKey: 'system_notice.release_notes.promise_label',
+        promiseLeadKey: 'system_notice.release_notes.promise_lead',
+        promiseTextKey: 'system_notice.release_notes.promise_text',
+        bodyAfterKey: 'system_notice.release_notes.note_body_after',
+        closingKey: 'system_notice.release_notes.note_closing',
+      },
+      supportLabelKey: 'system_notice.release_notes.support_label',
+      supportLeadKey: 'system_notice.release_notes.support_lead',
+      supportTextKey: 'system_notice.release_notes.support_text',
     },
     cta: {
       kind: 'link',
-      labelKey: 'system_notice.release_400.cta_bmc',
+      labelKey: 'system_notice.release_notes.cta_bmc',
       href: 'https://buymeacoffee.com/mauriceboe',
     },
     secondaryCta: {
       kind: 'link',
-      labelKey: 'system_notice.release_400.cta_kofi',
+      labelKey: 'system_notice.release_notes.cta_kofi',
       href: 'https://ko-fi.com/mauriceboe',
     },
+    tertiaryCta: {
+      kind: 'link',
+      labelKey: 'system_notice.release_notes.cta_patreon',
+      href: 'https://www.patreon.com/cw/mauriceboe',
+    },
     dismissible: true,
-    // Desktop-only, like the thank-you modal it replaces: the two-column layout
-    // has no phone form, and the mobile release lands with its own onboarding.
+    // Desktop-only: the two-column layout has no phone form, and the phone has its
+    // own onboarding.
     desktopOnly: true,
-    // Same reasoning as the thank-you notice below: it asks the reader to fund
-    // the project, and on a managed install they already pay whoever runs it.
+    // It asks the reader to fund the project, and on a managed install they already
+    // pay whoever runs it.
     conditions: [{ kind: 'managed', is: false }],
-    publishedAt: '2026-08-22T00:00:00Z',
+    publishedAt: '2026-09-15T00:00:00Z',
     priority: 110,
-    // The whole 4.x line. The copy is about what 4.0.0 brought, and that is still
-    // what somebody arriving anywhere on 4.x is being introduced to — the minor
-    // releases after it add to that picture rather than replace it. Held open to
-    // the 5.0.0 boundary (exclusive) so a 4.1/4.2 install is not left with no
-    // notice at all, which is what a per-release window did the moment 4.1.0
-    // shipped without an entry of its own.
+    // Where the thank-you notice below hands over; nothing on 3.x ships this copy.
     minVersion: '4.0.0',
-    maxVersion: '5.0.0',
   },
 
   // ── Thank-you + support the project — shown once per install AND once per upgrade ──
@@ -139,6 +158,11 @@ export const SYSTEM_NOTICES: SystemNotice[] = [
       kind: 'link',
       labelKey: 'system_notice.thank_you_support.cta_kofi',
       href: 'https://ko-fi.com/mauriceboe',
+    },
+    tertiaryCta: {
+      kind: 'link',
+      labelKey: 'system_notice.thank_you_support.cta_patreon',
+      href: 'https://www.patreon.com/cw/mauriceboe',
     },
     dismissible: true,
     // Desktop-only: the support modal is suppressed on small/mobile viewports.
@@ -167,7 +191,7 @@ export const SYSTEM_NOTICES: SystemNotice[] = [
     severity: 'warn',
     icon: 'AlertTriangle',
     titleKey: 'system_notice.v3014_whitespace_collision.title',
-    bodyKey:  'system_notice.v3014_whitespace_collision.body',
+    bodyKey: 'system_notice.v3014_whitespace_collision.body',
     dismissible: true,
     conditions: [
       { kind: 'existingUserBeforeVersion', version: '3.0.14' },

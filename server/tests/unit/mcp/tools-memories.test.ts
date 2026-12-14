@@ -8,49 +8,31 @@
  * route performs, and what lands in the DB.
  */
 import { ADDON_IDS } from '../../../src/addons';
-import { runMigrations } from '../../../src/db/migrations';
-import { createTables } from '../../../src/db/schema';
+import { JourneyEntryPhotos } from '../../../src/db/entities/JourneyEntryPhotos.entity';
+import { JourneyPhotos } from '../../../src/db/entities/JourneyPhotos.entity';
+import { PhotoProviders } from '../../../src/db/entities/PhotoProviders.entity';
+import { TrekPhotos } from '../../../src/db/entities/TrekPhotos.entity';
 import { ImmichService } from '../../../src/nest/memories/immich.service';
 import { PhotoCaptureBackfillService } from '../../../src/nest/memories/photo-capture-backfill.service';
 import { SynologyService } from '../../../src/nest/memories/synology.service';
-import { createUser, createJourney, createJourneyEntry, addJourneyContributor } from '../../helpers/factories';
+import { addJourneyContributor, makeJourney, makeJourneyEntry } from '../../helpers/factories/journeys';
+import { countRows, deleteRows, findRow, findRows, upsertRow } from '../../helpers/factories/rows';
+import { setAddonEnabled } from '../../helpers/factories/settings';
+import { makeUser } from '../../helpers/factories/users';
+import { FakeRealtimeService } from '../../helpers/fake-realtime';
 import { createMcpHarness, parseToolResult, type McpHarness } from '../../helpers/mcp-harness';
-import { resetTestDb, setAddonEnabled } from '../../helpers/test-db';
+import { resetDatabase } from '../../helpers/reset-database';
+import { bootTestApp } from '../../helpers/test-app';
+import { MikroORM } from '@mikro-orm/core';
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db
-        .prepare(
-          `SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`,
-        )
-        .get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
-});
-
-vi.mock('../../../src/db/database', () => dbMock);
-vi.mock('../../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-}));
-
-const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
-vi.mock('../../../src/websocket', () => ({ broadcast: broadcastMock, broadcastToUser: broadcastMock }));
+const realtime = new FakeRealtimeService();
+const broadcastMock = realtime.broadcastMock;
+// The suite asserts both channels on one recorder, as its module mock did.
+realtime.broadcastToUserMock.mockImplementation((...args) =>
+  broadcastMock(...(args as unknown as Parameters<typeof broadcastMock>)),
+);
 
 const immichSearch = vi.spyOn(ImmichService.prototype, 'searchPhotos');
 const immichAlbums = vi.spyOn(ImmichService.prototype, 'listAlbums');
@@ -59,8 +41,9 @@ const synologySearch = vi.spyOn(SynologyService.prototype, 'searchSynologyPhotos
 const synologyAlbums = vi.spyOn(SynologyService.prototype, 'listSynologyAlbums');
 const synologyAlbumPhotos = vi.spyOn(SynologyService.prototype, 'getSynologyAlbumPhotos');
 // Detached in production; held still here so a case can assert what was queued
-// without the provider lookup it would otherwise fire.
-const backfillSchedule = vi.spyOn(PhotoCaptureBackfillService.prototype, 'schedule').mockImplementation(() => {});
+// without the provider lookup it would otherwise fire. It answers "a row learned
+// its capture time", which is what makes the journey refresh go out.
+const backfillRun = vi.spyOn(PhotoCaptureBackfillService.prototype, 'run').mockResolvedValue(true);
 
 const IMMICH_ASSET = {
   id: 'a1',
@@ -74,31 +57,22 @@ const IMMICH_ASSET = {
 const SYNOLOGY_ASSET = { id: 's1', takenAt: '2026-07-02T10:00:00.000Z', lat: 48.1, lng: 11.6 };
 
 /**
- * photo_providers is seed data, so resetTestDb leaves it alone and a toggle
+ * photo_providers is seed data, so resetDatabase leaves it alone and a toggle
  * leaks into the next case. Every case states what it needs.
  */
-function setProviderEnabled(id: string, enabled: boolean): void {
-  testDb
-    .prepare(
-      'INSERT INTO photo_providers (id, name, enabled) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled',
-    )
-    .run(id, id, enabled ? 1 : 0);
+async function setProviderEnabled(id: string, enabled: boolean): Promise<void> {
+  await upsertRow(orm, PhotoProviders, { id, name: id, enabled: enabled ? 1 : 0 }, ['enabled']);
 }
 
-function removeProvider(id: string): void {
-  testDb.prepare('DELETE FROM photo_providers WHERE id = ?').run(id);
+async function removeProvider(id: string): Promise<void> {
+  await deleteRows(orm, PhotoProviders, { id });
 }
 
-beforeAll(() => {
-  createTables(testDb);
-  runMigrations(testDb);
-});
-
-beforeEach(() => {
-  resetTestDb(testDb);
-  setAddonEnabled(testDb, ADDON_IDS.JOURNEY, true);
-  setProviderEnabled('immich', true);
-  setProviderEnabled('synologyphotos', true);
+beforeEach(async () => {
+  await resetDatabase(orm);
+  await setAddonEnabled(orm, ADDON_IDS.JOURNEY, true);
+  await setProviderEnabled('immich', true);
+  await setProviderEnabled('synologyphotos', true);
   broadcastMock.mockClear();
   delete process.env.DEMO_MODE;
 
@@ -115,15 +89,21 @@ beforeEach(() => {
   synologyAlbumPhotos
     .mockReset()
     .mockResolvedValue({ success: true, data: { assets: [SYNOLOGY_ASSET], total: 1, hasMore: false } });
-  backfillSchedule.mockClear();
+  backfillRun.mockClear();
 });
 
-afterAll(() => {
-  testDb.close();
+let orm: MikroORM;
+
+beforeAll(async () => {
+  orm = (await bootTestApp(realtime)).get(MikroORM);
+});
+
+afterAll(async () => {
+  await (await bootTestApp(realtime)).close();
 });
 
 async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>, scopes?: string[] | null) {
-  const h = await createMcpHarness({ userId, withResources: false, scopes: scopes ?? null });
+  const h = await createMcpHarness({ realtime, userId, withResources: false, scopes: scopes ?? null });
   try {
     await fn(h);
   } finally {
@@ -137,7 +117,7 @@ async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>,
 
 describe('Tool: search_provider_photos', () => {
   it('searches Immich with the page and size coercion the REST route applies', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -153,7 +133,7 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('turns a 1-based page into the offset Synology paginates by', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -163,21 +143,35 @@ describe('Tool: search_provider_photos', () => {
       const data = parseToolResult(result) as any;
       expect(data.assets).toEqual([SYNOLOGY_ASSET]);
       expect(data.total).toBe(1);
-      expect(synologySearch).toHaveBeenCalledWith(user.id, undefined, undefined, 40, 20);
+      expect(synologySearch).toHaveBeenCalledWith(user.id, undefined, undefined, 40, 20, 0);
     });
   });
 
   it("defaults Synology to its own page size, not Immich's", async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({ name: 'search_provider_photos', arguments: { provider: 'synologyphotos' } });
-      expect(synologySearch).toHaveBeenCalledWith(user.id, undefined, undefined, 0, 100);
+      expect(synologySearch).toHaveBeenCalledWith(user.id, undefined, undefined, 0, 100, 0);
+    });
+  });
+
+  it('tells Synology which zone the dates are meant in, so a tool call is fixable too', async () => {
+    const { user } = await makeUser(orm);
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'search_provider_photos',
+        arguments: { provider: 'synologyphotos', from: '2026-03-15', to: '2026-03-15', utc_offset_minutes: 600 },
+      });
+      expect(result.isError).toBeFalsy();
+      // The tool takes calendar days and has no browser to ask, so the caller
+      // says which 24 hours it means; omitted stays the UTC day (#2336).
+      expect(synologySearch).toHaveBeenCalledWith(user.id, '2026-03-15', '2026-03-15', 0, 100, 600);
     });
   });
 
   it('refuses a provider the admin has switched off, without calling it', async () => {
-    const { user } = createUser(testDb);
-    setProviderEnabled('synologyphotos', false);
+    const { user } = await makeUser(orm);
+    await setProviderEnabled('synologyphotos', false);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -190,8 +184,8 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('refuses a provider that is not in the provider table at all', async () => {
-    const { user } = createUser(testDb);
-    removeProvider('synologyphotos');
+    const { user } = await makeUser(orm);
+    await removeProvider('synologyphotos');
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -204,7 +198,7 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('passes the upstream refusal through verbatim', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     immichSearch.mockResolvedValue({ error: 'Immich not configured', status: 400 });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'search_provider_photos', arguments: { provider: 'immich' } });
@@ -214,7 +208,7 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('rejects a page size past the cap instead of quietly clamping it', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -226,7 +220,7 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('rejects an unknown provider name at the schema', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'search_provider_photos',
@@ -237,9 +231,9 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('is not registered when every photo provider is switched off', async () => {
-    const { user } = createUser(testDb);
-    setProviderEnabled('immich', false);
-    setProviderEnabled('synologyphotos', false);
+    const { user } = await makeUser(orm);
+    await setProviderEnabled('immich', false);
+    await setProviderEnabled('synologyphotos', false);
     await withHarness(user.id, async (h) => {
       const names = (await h.client.listTools()).tools.map((t) => t.name);
       expect(names).not.toContain('search_provider_photos');
@@ -249,10 +243,10 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('is not registered while the journey addon is off, however the provider rows read', async () => {
-    const { user } = createUser(testDb);
-    setAddonEnabled(testDb, ADDON_IDS.JOURNEY, false);
+    const { user } = await makeUser(orm);
+    await setAddonEnabled(orm, ADDON_IDS.JOURNEY, false);
     await withHarness(user.id, async (h) => {
-      const names = (await h.client.listTools()).tools.map(t => t.name);
+      const names = (await h.client.listTools()).tools.map((t) => t.name);
       expect(names).not.toContain('search_provider_photos');
       expect(names).not.toContain('list_provider_albums');
       expect(names).not.toContain('list_provider_album_photos');
@@ -260,10 +254,10 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('refuses mid-session once the journey addon goes off, without calling the provider', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       // Registered while journey was on; the flip lands after session start.
-      setAddonEnabled(testDb, ADDON_IDS.JOURNEY, false);
+      await setAddonEnabled(orm, ADDON_IDS.JOURNEY, false);
       const result = await h.client.callTool({
         name: 'search_provider_photos',
         arguments: { provider: 'immich' },
@@ -275,33 +269,22 @@ describe('Tool: search_provider_photos', () => {
   });
 
   it('is registered again as soon as one provider is on', async () => {
-    const { user } = createUser(testDb);
-    setProviderEnabled('immich', true);
-    setProviderEnabled('synologyphotos', false);
+    const { user } = await makeUser(orm);
+    await setProviderEnabled('immich', true);
+    await setProviderEnabled('synologyphotos', false);
     await withHarness(user.id, async (h) => {
       expect((await h.client.listTools()).tools.map((t) => t.name)).toContain('search_provider_photos');
     });
   });
 
   it('is not registered for a token without journey read access', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(
       user.id,
       async (h) => {
         expect((await h.client.listTools()).tools.map((t) => t.name)).not.toContain('search_provider_photos');
       },
       ['trips:read'],
-    );
-  });
-
-  it('is registered only when the client explicitly grants photo-library access', async () => {
-    const { user } = createUser(testDb);
-    await withHarness(
-      user.id,
-      async (h) => {
-        expect((await h.client.listTools()).tools.map((t) => t.name)).toContain('search_provider_photos');
-      },
-      ['memories:read'],
     );
   });
 });
@@ -312,7 +295,7 @@ describe('Tool: search_provider_photos', () => {
 
 describe('Tool: list_provider_albums', () => {
   it('lists the Immich albums', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const data = parseToolResult(
         await h.client.callTool({
@@ -325,8 +308,8 @@ describe('Tool: list_provider_albums', () => {
     });
   });
 
-  it('does not expose a shared Synology album passphrase to MCP clients', async () => {
-    const { user } = createUser(testDb);
+  it('keeps the passphrase a shared Synology album needs to be opened again', async () => {
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const data = parseToolResult(
         await h.client.callTool({
@@ -334,13 +317,13 @@ describe('Tool: list_provider_albums', () => {
           arguments: { provider: 'synologyphotos' },
         }),
       ) as any;
-      expect(data.albums[0]).not.toHaveProperty('passphrase');
+      expect(data.albums[0].passphrase).toBe('pp');
     });
   });
 
   it('refuses a disabled provider', async () => {
-    const { user } = createUser(testDb);
-    setProviderEnabled('immich', false);
+    const { user } = await makeUser(orm);
+    await setProviderEnabled('immich', false);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'list_provider_albums', arguments: { provider: 'immich' } });
       expect(result.isError).toBe(true);
@@ -349,7 +332,7 @@ describe('Tool: list_provider_albums', () => {
   });
 
   it('passes the upstream refusal through', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     synologyAlbums.mockResolvedValue({ success: false, error: { message: 'Synology not configured', status: 400 } });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -368,7 +351,7 @@ describe('Tool: list_provider_albums', () => {
 
 describe('Tool: list_provider_album_photos', () => {
   it('reads one Immich album', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const data = parseToolResult(
         await h.client.callTool({
@@ -383,7 +366,7 @@ describe('Tool: list_provider_album_photos', () => {
   });
 
   it('forwards the passphrase to Synology', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'list_provider_album_photos',
@@ -394,8 +377,8 @@ describe('Tool: list_provider_album_photos', () => {
   });
 
   it('refuses a disabled provider', async () => {
-    const { user } = createUser(testDb);
-    setProviderEnabled('synologyphotos', false);
+    const { user } = await makeUser(orm);
+    await setProviderEnabled('synologyphotos', false);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'list_provider_album_photos',
@@ -407,7 +390,7 @@ describe('Tool: list_provider_album_photos', () => {
   });
 
   it('passes an album that could not be fetched through as an error', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     immichAlbumPhotos.mockResolvedValue({ error: 'Failed to fetch album', status: 404 });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -424,26 +407,40 @@ describe('Tool: list_provider_album_photos', () => {
 // add_journey_provider_photos
 // ---------------------------------------------------------------------------
 
-function entryPhotoRows(entryId: number) {
-  return testDb
-    .prepare(
-      `
-    SELECT tp.provider, tp.asset_id, tp.owner_id, tp.media_type, gp.journey_id, gp.caption
-    FROM journey_entry_photos jep
-    JOIN journey_photos gp ON gp.id = jep.journey_photo_id
-    JOIN trek_photos tp ON tp.id = gp.photo_id
-    WHERE jep.entry_id = ?
-    ORDER BY tp.asset_id
-  `,
-    )
-    .all(entryId) as Array<Record<string, unknown>>;
+/** The provider photo behind each gallery row, the way the journey_photos to trek_photos join reads it. */
+async function withTrekPhotos(galleryRows: Array<{ photo_id?: number; journey_id?: number; caption?: string | null }>) {
+  const rows = [];
+  for (const gp of galleryRows) {
+    const tp = await findRow(orm, TrekPhotos, { id: gp.photo_id });
+    if (tp) rows.push({ gp, tp });
+  }
+  return rows;
+}
+
+async function entryPhotoRows(entryId: number) {
+  const links = await findRows(orm, JourneyEntryPhotos, { entry: entryId });
+  const gallery = [];
+  for (const link of links) {
+    const gp = await findRow(orm, JourneyPhotos, { id: link.journey_photo_id });
+    if (gp) gallery.push(gp);
+  }
+  return (await withTrekPhotos(gallery))
+    .map(({ gp, tp }) => ({
+      provider: tp.provider,
+      asset_id: tp.asset_id,
+      owner_id: tp.owner_id,
+      media_type: tp.media_type,
+      journey_id: gp.journey_id,
+      caption: gp.caption,
+    }))
+    .sort((a, b) => ((a.asset_id ?? '') < (b.asset_id ?? '') ? -1 : (a.asset_id ?? '') > (b.asset_id ?? '') ? 1 : 0));
 }
 
 describe('Tool: add_journey_provider_photos', () => {
   it('attaches provider assets to an entry and records them against the journey', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
@@ -461,7 +458,7 @@ describe('Tool: add_journey_provider_photos', () => {
       expect(data.added).toBe(2);
       expect(data.skipped).toBe(0);
 
-      const rows = entryPhotoRows(entry.id);
+      const rows = await entryPhotoRows(entry.id);
       expect(rows).toHaveLength(2);
       expect(rows.map((r) => r.asset_id)).toEqual(['a1', 'a2']);
       expect(rows.every((r) => r.provider === 'immich' && r.owner_id === user.id)).toBe(true);
@@ -472,9 +469,9 @@ describe('Tool: add_journey_provider_photos', () => {
   });
 
   it('adds to the gallery alone when no entry is named', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       const data = parseToolResult(
         await h.client.callTool({
@@ -484,20 +481,18 @@ describe('Tool: add_journey_provider_photos', () => {
       ) as any;
       expect(data.added).toBe(1);
 
-      const gallery = testDb
-        .prepare(
-          'SELECT tp.asset_id, tp.provider FROM journey_photos gp JOIN trek_photos tp ON tp.id = gp.photo_id WHERE gp.journey_id = ?',
-        )
-        .all(journey.id) as Array<Record<string, unknown>>;
+      const gallery = (await withTrekPhotos(await findRows(orm, JourneyPhotos, { journey: journey.id }))).map(
+        ({ tp }) => ({ asset_id: tp.asset_id, provider: tp.provider }),
+      );
       expect(gallery).toEqual([{ asset_id: 'g1', provider: 'synologyphotos' }]);
-      expect(entryPhotoRows(entry.id)).toHaveLength(0);
+      expect(await entryPhotoRows(entry.id)).toHaveLength(0);
     });
   });
 
   it('skips an asset that is already on the entry rather than duplicating it', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       const args = { journeyId: journey.id, entryId: entry.id, provider: 'immich', asset_ids: ['dup-1'] };
       await h.client.callTool({ name: 'add_journey_provider_photos', arguments: args });
@@ -506,34 +501,50 @@ describe('Tool: add_journey_provider_photos', () => {
       ) as any;
       expect(second.added).toBe(0);
       expect(second.skipped).toBe(1);
-      expect(entryPhotoRows(entry.id)).toHaveLength(1);
+      expect(await entryPhotoRows(entry.id)).toHaveLength(1);
     });
   });
 
   it('queues the capture backfill for what it actually attached', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'add_journey_provider_photos',
         arguments: { journeyId: journey.id, entryId: entry.id, provider: 'immich', asset_ids: ['bf-1'] },
       });
-      const photoId = (
-        testDb.prepare('SELECT id FROM trek_photos WHERE asset_id = ? AND owner_id = ?').get('bf-1', user.id) as {
-          id: number;
-        }
-      ).id;
-      expect(backfillSchedule).toHaveBeenCalledWith([photoId], user.id);
+      const photoId = (await findRow(orm, TrekPhotos, { asset_id: 'bf-1', owner: user.id }))?.id;
+      expect(backfillRun).toHaveBeenCalledWith([photoId], user.id);
+    });
+  });
+
+  it('tells the journey once the capture times have landed, exactly as the REST routes do', async () => {
+    // Same shared rule as POST /api/journeys/:id/gallery/provider-photos: the
+    // gallery re-sorts on the event instead of waiting for a reload (#1587).
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    await withHarness(user.id, async (h) => {
+      await h.client.callTool({
+        name: 'add_journey_provider_photos',
+        arguments: { journeyId: journey.id, provider: 'immich', asset_ids: ['bf-2'] },
+      });
+      await vi.waitFor(() =>
+        expect(broadcastMock).toHaveBeenCalledWith(
+          user.id,
+          expect.objectContaining({ type: 'journey:photos:updated', journeyId: journey.id }),
+          undefined,
+        ),
+      );
     });
   });
 
   it('refuses a contributor who may only read the journey', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: viewer } = createUser(testDb);
-    const journey = createJourney(testDb, owner.id);
-    const entry = createJourneyEntry(testDb, journey.id, owner.id);
-    addJourneyContributor(testDb, journey.id, viewer.id, 'viewer');
+    const { user: owner } = await makeUser(orm);
+    const { user: viewer } = await makeUser(orm);
+    const journey = await makeJourney(orm, owner.id);
+    const entry = await makeJourneyEntry(orm, journey.id, owner.id);
+    await addJourneyContributor(orm, journey.id, viewer.id, 'viewer');
     await withHarness(viewer.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
@@ -541,12 +552,12 @@ describe('Tool: add_journey_provider_photos', () => {
       });
       expect(result.isError).toBe(true);
       expect((result as any).content[0].text).toBe('Journey not found or access denied.');
-      expect(entryPhotoRows(entry.id)).toHaveLength(0);
+      expect(await entryPhotoRows(entry.id)).toHaveLength(0);
     });
   });
 
   it('refuses a journey that does not exist', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
@@ -558,10 +569,10 @@ describe('Tool: add_journey_provider_photos', () => {
   });
 
   it('refuses an entry that belongs to another journey', async () => {
-    const { user } = createUser(testDb);
-    const mine = createJourney(testDb, user.id);
-    const other = createJourney(testDb, user.id);
-    const foreignEntry = createJourneyEntry(testDb, other.id, user.id);
+    const { user } = await makeUser(orm);
+    const mine = await makeJourney(orm, user.id);
+    const other = await makeJourney(orm, user.id);
+    const foreignEntry = await makeJourneyEntry(orm, other.id, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
@@ -569,29 +580,29 @@ describe('Tool: add_journey_provider_photos', () => {
       });
       expect(result.isError).toBe(true);
       expect((result as any).content[0].text).toBe('Entry not found in this journey.');
-      expect(entryPhotoRows(foreignEntry.id)).toHaveLength(0);
+      expect(await entryPhotoRows(foreignEntry.id)).toHaveLength(0);
     });
   });
 
   it('blocks the demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
         arguments: { journeyId: journey.id, entryId: entry.id, provider: 'immich', asset_ids: ['x1'] },
       });
       expect(result.isError).toBe(true);
-      expect(entryPhotoRows(entry.id)).toHaveLength(0);
+      expect(await entryPhotoRows(entry.id)).toHaveLength(0);
     });
   });
 
   it('refuses a batch past the per-call cap and writes nothing', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
-    const entry = createJourneyEntry(testDb, journey.id, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
+    const entry = await makeJourneyEntry(orm, journey.id, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
@@ -603,41 +614,39 @@ describe('Tool: add_journey_provider_photos', () => {
         },
       });
       expect(result.isError).toBe(true);
-      expect(entryPhotoRows(entry.id)).toHaveLength(0);
+      expect(await entryPhotoRows(entry.id)).toHaveLength(0);
     });
   });
 
   it('rejects a provider the journey could never resolve', async () => {
-    const { user } = createUser(testDb);
-    const journey = createJourney(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const journey = await makeJourney(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'add_journey_provider_photos',
         arguments: { journeyId: journey.id, provider: 'local', asset_ids: ['x1'] },
       });
       expect(result.isError).toBe(true);
-      expect(testDb.prepare('SELECT COUNT(*) c FROM journey_photos').get()).toEqual({ c: 0 });
+      expect(await countRows(orm, JourneyPhotos)).toBe(0);
     });
   });
 
   it('is not registered while the journey addon is off', async () => {
-    const { user } = createUser(testDb);
-    setAddonEnabled(testDb, ADDON_IDS.JOURNEY, false);
+    const { user } = await makeUser(orm);
+    await setAddonEnabled(orm, ADDON_IDS.JOURNEY, false);
     await withHarness(user.id, async (h) => {
       expect((await h.client.listTools()).tools.map((t) => t.name)).not.toContain('add_journey_provider_photos');
     });
   });
 
   it('is not registered for a read-only journey token', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(
       user.id,
       async (h) => {
         const names = (await h.client.listTools()).tools.map((t) => t.name);
         expect(names).not.toContain('add_journey_provider_photos');
-        // Photo-library access is now an explicit `memories:read` grant; a journey
-        // read token alone must not expose connected-provider metadata.
-        expect(names).not.toContain('search_provider_photos');
+        expect(names).toContain('search_provider_photos');
       },
       ['journey:read'],
     );

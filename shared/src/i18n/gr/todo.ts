@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Χωρίς λίστα',
   'todo.namePlaceholder': 'Όνομα εργασίας',
   'todo.descriptionPlaceholder': 'Περιγραφή (προαιρετικό)',
+  'todo.editDescription': 'Κάντε κλικ για επεξεργασία, οι σύνδεσμοι ανοίγουν απευθείας',
   'todo.unassigned': 'Χωρίς ανάθεση',
   'todo.noCategory': 'Χωρίς λίστα',
   'todo.hasDescription': 'Έχει περιγραφή',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Εργασία',
   'todo.detail.description': 'Περιγραφή',
   'todo.detail.category': 'Λίστα',
-  'todo.detail.startDate': 'Ημερομηνία Έναρξης',
   'todo.detail.dueDate': 'Ημερομηνία λήξης',
   'todo.detail.assignedTo': 'Ανατεθειμένο σε',
   'todo.detail.delete': 'Διαγραφή',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Προτεραιότητα',
   'todo.detail.noPriority': 'Καμία',
   'todo.detail.create': 'Δημιουργία εργασίας',
+  'todo.progressCount': '{done} από {total} ολοκληρώθηκαν',
+  'todo.allDone': 'Όλα έγιναν!',
+  'todo.filter.myShort': 'Δικές μου',
+  'todo.detail.startDate': 'Ημερομηνία Έναρξης', // en-fallback
 };
 export default todo;

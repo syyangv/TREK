@@ -1,6 +1,7 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Tạo nên',
   'common.datepicker.prevMonth': 'Tháng trước',
   'common.datepicker.nextMonth': 'Tháng sau',
   'common.datepicker.prevYear': 'Năm trước',
@@ -19,6 +20,7 @@ const common: TranslationStrings = {
   'common.cancel': 'Hủy',
   'common.clear': 'Xóa',
   'common.delete': 'Xóa bỏ',
+  'common.remove': 'Gỡ bỏ',
   'common.preview': 'Xem trước',
   'common.edit': 'Chỉnh sửa',
   'common.add': 'Thêm',
@@ -47,8 +49,12 @@ const common: TranslationStrings = {
   'common.rename': 'Đổi tên',
   'common.discardChanges': 'Hủy thay đổi',
   'common.discard': 'Bỏ',
+  'common.unsavedTitle': 'Bỏ các thay đổi?',
+  'common.unsavedMessage': 'Những gì bạn nhập ở đây chưa được lưu.',
+  'common.keepEditing': 'Tiếp tục chỉnh sửa',
   'common.name': 'Tên',
-  'common.email': 'Email',
+  'common.title': 'Tiêu đề',
+  'common.email': 'Email', // same-as-en
   'common.password': 'Mật khẩu',
   'common.saving': 'Đang lưu...',
   'common.justNow': 'vừa xong',
@@ -56,12 +62,9 @@ const common: TranslationStrings = {
   'common.daysAgo': '{count} ngày trước',
   'common.saved': 'Đã lưu',
   'common.update': 'Cập nhật',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Thay đổi',
   'common.uploading': 'Đang tải lên…',
   'common.backToPlanning': 'Quay lại Kế hoạch',
-  'common.reset': 'Đặt lại',
   'common.expand': 'Mở rộng',
   'common.collapse': 'Thu gọn',
   'common.copy': 'Sao chép',
@@ -75,5 +78,10 @@ const common: TranslationStrings = {
   'common.errorUpdateTitle': 'Đã có phiên bản mới',
   'common.errorUpdateBody': 'TREK đã được cập nhật trong khi thẻ này đang mở. Hãy tải lại để nhận phiên bản mới.',
   'common.errorPluginTitle': 'Không thể hiển thị plugin này',
+  'common.needsConnection': 'Thao tác này cần kết nối. Hãy thử lại khi TREK trực tuyến trở lại.',
+  'common.errorDetails': 'Chi tiết',
+  'common.share': 'Chia sẻ',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

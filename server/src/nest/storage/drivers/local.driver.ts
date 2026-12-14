@@ -1,19 +1,24 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
-import type { Readable } from 'node:stream';
 import { assertValidKey, assertValidPrefix } from '../storage-keys';
 import {
   isLocalTempFile,
+  OWNER_ONLY_DIR_MODE,
+  OWNER_ONLY_FILE_MODE,
   StorageBackendError,
   StorageInvalidKeyError,
   StorageNotFoundError,
   type ByteRange,
+  type ListOptions,
   type LocalTempFile,
   type ObjectStat,
+  type PutOptions,
   type StorageDriver,
 } from '../storage.types';
+
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 const SPOOL_DIR_NAME = '.tmp';
 /** Boot spool-reap age gate: entries younger than this survive the sweep. */
@@ -83,6 +88,35 @@ export class LocalDriver implements StorageDriver {
     }
   }
 
+  /**
+   * Make the root and the files directly in it owner-only, for the backups
+   * backend at boot: archives earlier releases wrote kept the default mode.
+   * Best effort, as a filesystem without modes refuses the chmod; returns
+   * what could not be changed, so the caller can say so.
+   */
+  restrictToOwner(): string[] {
+    const failed: string[] = [];
+    const restrict = (target: string, mode: number): void => {
+      try {
+        fs.chmodSync(target, mode);
+      } catch (err) {
+        failed.push(`${target} (${errnoCode(err) ?? String(err)})`);
+      }
+    };
+    const root = this.root();
+    restrict(root, OWNER_ONLY_DIR_MODE);
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch (err) {
+      failed.push(`${root} (${errnoCode(err) ?? String(err)})`);
+    }
+    for (const entry of entries) {
+      if (entry.isFile()) restrict(path.join(root, entry.name), OWNER_ONLY_FILE_MODE);
+    }
+    return failed;
+  }
+
   private root(): string {
     if (!this.realRoot) {
       throw new StorageBackendError(`LocalDriver '${this.id}' used before init()`);
@@ -115,26 +149,35 @@ export class LocalDriver implements StorageDriver {
     return this.resolvePath(key);
   }
 
-  async put(key: string, source: Readable | LocalTempFile): Promise<void> {
+  async put(key: string, source: Readable | LocalTempFile, opts?: PutOptions): Promise<void> {
     const dest = this.resolvePath(key);
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
 
     if (isLocalTempFile(source)) {
       try {
+        if (opts?.localFileMode !== undefined) await fs.promises.chmod(source.tmpPath, opts.localFileMode);
         await fs.promises.rename(source.tmpPath, dest);
       } catch (err) {
         if (errnoCode(err) !== 'EXDEV') {
           throw new StorageBackendError(`put failed for '${key}' on '${this.id}'`, err);
         }
-        await fs.promises.copyFile(source.tmpPath, dest);
+        if (opts?.localFileMode !== undefined) {
+          await this.putStream(key, dest, fs.createReadStream(source.tmpPath), opts.localFileMode);
+        } else {
+          await fs.promises.copyFile(source.tmpPath, dest);
+        }
         await fs.promises.unlink(source.tmpPath);
       }
       return;
     }
 
+    await this.putStream(key, dest, source, opts?.localFileMode);
+  }
+
+  private async putStream(key: string, dest: string, source: Readable, mode?: number): Promise<void> {
     const spool = path.join(this.spoolDir(), randomUUID());
     try {
-      await pipeline(source, fs.createWriteStream(spool));
+      await pipeline(source, fs.createWriteStream(spool, { flags: 'wx', mode }));
       await fs.promises.rename(spool, dest);
     } catch (err) {
       await fs.promises.rm(spool, { force: true });
@@ -148,10 +191,7 @@ export class LocalDriver implements StorageDriver {
     const resolved = this.resolvePath(key);
     const stat = await this.stat(key);
     if (!stat) throw new StorageNotFoundError(key);
-    const stream = fs.createReadStream(
-      resolved,
-      range ? { start: range.start, end: range.end } : undefined,
-    );
+    const stream = fs.createReadStream(resolved, range ? { start: range.start, end: range.end } : undefined);
     return { stream, stat };
   }
 
@@ -177,13 +217,13 @@ export class LocalDriver implements StorageDriver {
     }
   }
 
-  async *list(prefix: string): AsyncIterable<ObjectStat> {
+  async *list(prefix: string, opts: ListOptions = {}): AsyncIterable<ObjectStat> {
     assertValidPrefix(prefix);
     const root = this.root();
-    yield* this.walk(prefix ? path.resolve(root, prefix) : root, root);
+    yield* this.walk(prefix ? path.resolve(root, prefix) : root, root, opts.shallow === true);
   }
 
-  private async *walk(dir: string, root: string): AsyncIterable<ObjectStat> {
+  private async *walk(dir: string, root: string, shallow: boolean): AsyncIterable<ObjectStat> {
     let entries: fs.Dirent[];
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -197,7 +237,7 @@ export class LocalDriver implements StorageDriver {
       if (entry.name.startsWith('.')) continue;
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        yield* this.walk(entryPath, root);
+        if (!shallow) yield* this.walk(entryPath, root, false);
       } else if (entry.isFile()) {
         const st = await fs.promises.stat(entryPath);
         yield {

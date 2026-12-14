@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Geen lijst',
   'todo.namePlaceholder': 'Taaknaam',
   'todo.descriptionPlaceholder': 'Beschrijving (optioneel)',
+  'todo.editDescription': 'Klik om te bewerken, links openen direct',
   'todo.unassigned': 'Niet toegewezen',
   'todo.noCategory': 'Geen lijst',
   'todo.hasDescription': 'Heeft beschrijving',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Taak',
   'todo.detail.description': 'Beschrijving',
   'todo.detail.category': 'Lijst',
-  'todo.detail.startDate': 'Startdatum',
   'todo.detail.dueDate': 'Vervaldatum',
   'todo.detail.assignedTo': 'Toegewezen aan',
   'todo.detail.delete': 'Verwijderen',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Prioriteit',
   'todo.detail.noPriority': 'Geen',
   'todo.sortByPrio': 'Prioriteit',
+  'todo.progressCount': '{done} van {total} klaar',
+  'todo.allDone': 'Alles klaar!',
+  'todo.filter.myShort': 'Mijn',
+  'todo.detail.startDate': 'Startdatum', // en-fallback
 };
 export default todo;

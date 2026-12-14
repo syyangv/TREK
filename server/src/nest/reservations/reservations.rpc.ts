@@ -1,15 +1,16 @@
+import { PluginGuards } from '../../nest-rpc/plugin-guards.service';
+import { BadParams, ForbiddenResource } from '../../nest-rpc/rpc-errors';
+import { PluginController, PluginMethod } from '../../nest-rpc/rpc-kit/decorators';
+import type { PluginRpcContext } from '../../nest-rpc/rpc-kit/types';
+import { schemaMessage, rowIdParam } from '../../nest-rpc/rpc-params';
+import { RealtimeService } from '../realtime/realtime.service';
+import { withoutOrigin } from './reservation-origin.contract';
+import { ReservationsService } from './reservations.service';
 import {
   reservationCreateRequestSchema,
   reservationEndpointsInputSchema,
   reservationUpdateRequestSchema,
 } from '@trek/shared';
-import { PluginController, PluginMethod } from '../plugins/host/rpc-kit/decorators';
-import { PluginGuards } from '../plugins/host/plugin-guards.service';
-import { BadParams, ForbiddenResource } from '../plugins/host/rpc-errors';
-import { num, schemaMessage } from '../plugins/host/rpc-params';
-import type { PluginRpcContext } from '../plugins/host/rpc-kit/types';
-import { RealtimeService } from '../realtime/realtime.service';
-import { ReservationsService } from './reservations.service';
 
 const RESERVATION_EDIT_ACTION = 'reservation_edit';
 
@@ -30,71 +31,92 @@ export class ReservationsRpc {
   ) {}
 
   @PluginMethod('reservations.create', { permission: 'db:write:reservations' })
-  create(params: Record<string, unknown>, ctx: PluginRpcContext): unknown {
-    const tripId = num(params.tripId, 'tripId');
+  async create(params: Record<string, unknown>, ctx: PluginRpcContext): Promise<unknown> {
+    const tripId = rowIdParam(params.tripId, 'tripId');
     const actor = this.guards.requireActor(ctx, 'reservation');
     const parsed = reservationCreateRequestSchema.safeParse(params.input);
     if (!parsed.success) throw new BadParams(`invalid reservation: ${schemaMessage(parsed.error)}`);
     const input = parsed.data as Record<string, unknown>;
     this.requireValidEndpoints(input.endpoints);
-    this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
-    if (input.create_assignment === true) {
-      this.guards.requireTripEdit(tripId, actor, 'day_edit');
-    }
-    const { reservation, accommodationCreated, assignmentCreated } = this.reservations.create(String(tripId), input as never);
+    await this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
+    await this.requireOwnReferences(tripId, input);
+    const i = input as { title?: string; type?: string; create_budget_entry?: unknown };
+    // Same as the REST route: the price keeps its currency, at a rate frozen now (#2525).
+    const budgetEntry = await this.reservations.withFrozenRate(tripId, i.create_budget_entry as never);
+    const { reservation, accommodationCreated, assignmentCreated, costEvents } = await this.reservations.createWithCost(
+      String(tripId),
+      withoutOrigin(input) as never,
+      budgetEntry,
+    );
     if (accommodationCreated) this.realtime.broadcast(tripId, 'accommodation:created', {}, undefined);
+    // Fork-only: a booking may create its day stop as part of the write.
     if (assignmentCreated) {
       this.realtime.broadcast(tripId, 'assignment:created', { assignment: assignmentCreated }, undefined);
       this.reservations.reconcileAssignments(tripId);
     }
-    const i = input as { title?: string; type?: string; create_budget_entry?: unknown };
-    this.reservations.syncBudgetOnCreate(String(tripId), reservation.id, i.title ?? '', i.type, i.create_budget_entry as never, undefined);
+    this.reservations.announceCost(tripId, costEvents, undefined);
     this.realtime.broadcast(tripId, 'reservation:created', { reservation }, undefined);
-    this.notifyBooking(actor, tripId, i.title ?? '', i.type ?? '');
+    await this.notifyBooking(actor, tripId, i.title ?? '', i.type ?? '');
     return reservation;
   }
 
   @PluginMethod('reservations.update', { permission: 'db:write:reservations' })
-  update(params: Record<string, unknown>, ctx: PluginRpcContext): unknown {
-    const tripId = num(params.tripId, 'tripId');
-    const reservationId = num(params.reservationId, 'reservationId');
+  async update(params: Record<string, unknown>, ctx: PluginRpcContext): Promise<unknown> {
+    const tripId = rowIdParam(params.tripId, 'tripId');
+    const reservationId = rowIdParam(params.reservationId, 'reservationId');
     const actor = this.guards.requireActor(ctx, 'reservation');
     const parsed = reservationUpdateRequestSchema.safeParse(params.input);
     if (!parsed.success) throw new BadParams(`invalid reservation: ${schemaMessage(parsed.error)}`);
     const input = parsed.data as Record<string, unknown>;
     this.requireValidEndpoints(input.endpoints);
-    this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
-    if (input.create_assignment === true) {
-      this.guards.requireTripEdit(tripId, actor, 'day_edit');
-    }
-    const current = this.reservations.getReservation(String(reservationId), String(tripId));
+    await this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
+    const current = await this.reservations.getReservation(String(reservationId), String(tripId));
     if (!current) throw new ForbiddenResource(`no reservation ${reservationId} on trip ${tripId}`);
-    const { reservation, accommodationChanged, assignmentCreated } = this.reservations.update(String(reservationId), String(tripId), input as never, current as never);
-    if (accommodationChanged) this.realtime.broadcast(tripId, 'accommodation:updated', {}, undefined);
+    await this.requireOwnReferences(tripId, input);
+    const i = input as { title?: string; type?: string; create_budget_entry?: unknown };
+    const { reservation, accommodationChanged, accommodationCreated, assignmentCreated, costEvents } =
+      await this.reservations.updateWithCost(
+        String(reservationId),
+        String(tripId),
+        input as never,
+        current,
+        i.create_budget_entry as never,
+      );
+    // A stay this edit wrote for the first time is new, as the REST route announces it.
+    if (accommodationCreated) this.realtime.broadcast(tripId, 'accommodation:created', {}, undefined);
+    else if (accommodationChanged) this.realtime.broadcast(tripId, 'accommodation:updated', {}, undefined);
     if (assignmentCreated) {
       this.realtime.broadcast(tripId, 'assignment:created', { assignment: assignmentCreated }, undefined);
       this.reservations.reconcileAssignments(tripId);
     }
     const cur = current as { title: string; type?: string };
-    const i = input as { title?: string; type?: string; create_budget_entry?: unknown };
-    this.reservations.syncBudgetOnUpdate(String(tripId), String(reservationId), i.title ?? '', i.type, cur.title, cur.type, i.create_budget_entry as never, undefined);
+    this.reservations.announceCost(tripId, costEvents, undefined);
     this.realtime.broadcast(tripId, 'reservation:updated', { reservation }, undefined);
-    this.notifyBooking(actor, tripId, i.title || cur.title, i.type || cur.type || '');
+    await this.notifyBooking(actor, tripId, i.title || cur.title, i.type || cur.type || '');
     return reservation;
   }
 
   @PluginMethod('reservations.delete', { permission: 'db:write:reservations' })
-  delete(params: Record<string, unknown>, ctx: PluginRpcContext): unknown {
-    const tripId = num(params.tripId, 'tripId');
-    const reservationId = num(params.reservationId, 'reservationId');
+  async delete(params: Record<string, unknown>, ctx: PluginRpcContext): Promise<unknown> {
+    const tripId = rowIdParam(params.tripId, 'tripId');
+    const reservationId = rowIdParam(params.reservationId, 'reservationId');
     const actor = this.guards.requireActor(ctx, 'reservation');
-    this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
-    const { deleted, accommodationDeleted, deletedBudgetItemId } = this.reservations.remove(String(reservationId), String(tripId));
+    await this.guards.requireTripEdit(tripId, actor, RESERVATION_EDIT_ACTION);
+    const { deleted, accommodationDeleted, deletedBudgetItemIds } = await this.reservations.remove(
+      String(reservationId),
+      String(tripId),
+    );
     if (!deleted) throw new ForbiddenResource(`no reservation ${reservationId} on trip ${tripId}`);
-    if (accommodationDeleted) this.realtime.broadcast(tripId, 'accommodation:deleted', { accommodationId: deleted.accommodation_id }, undefined);
-    if (deletedBudgetItemId) this.realtime.broadcast(tripId, 'budget:deleted', { itemId: deletedBudgetItemId }, undefined);
+    if (accommodationDeleted)
+      this.realtime.broadcast(
+        tripId,
+        'accommodation:deleted',
+        { accommodationId: deleted.accommodation_id },
+        undefined,
+      );
+    for (const itemId of deletedBudgetItemIds) this.realtime.broadcast(tripId, 'budget:deleted', { itemId }, undefined);
     this.realtime.broadcast(tripId, 'reservation:deleted', { reservationId }, undefined);
-    this.notifyBooking(actor, tripId, deleted.title, deleted.type || '');
+    await this.notifyBooking(actor, tripId, deleted.title, deleted.type || '');
     return { deleted: true };
   }
 
@@ -111,8 +133,25 @@ export class ReservationsRpc {
     if (!parsed.success) throw new BadParams(`invalid endpoints: ${schemaMessage(parsed.error)}`);
   }
 
+  /**
+   * The body's ids have to be this trip's, and they have to exist. reservation_edit
+   * on tripId says the plugin may write here and nothing about day_id, place_id,
+   * assignment_id, accommodation_id or the create_accommodation days it puts in the
+   * body: a stay written against another trip's day puts a stop on that day, in a
+   * plan the acting user may not even be able to read. The REST route and the MCP
+   * tool refuse the same ids; this is the plugin half of that rule. An id that
+   * resolves to nothing is a foreign-key error the plugin reads as a crash (#2355),
+   * so it is named here as well, after the ownership check.
+   */
+  private async requireOwnReferences(tripId: number, input: Record<string, unknown>): Promise<void> {
+    const offenders = await this.reservations.referencesOutsideTrip(String(tripId), input as never);
+    if (offenders.length > 0) throw new ForbiddenResource(`not part of trip ${tripId}: ${offenders.join(', ')}`);
+    const unknown = await this.reservations.unresolvedReferences(String(tripId), input as never);
+    if (unknown.length > 0) throw new BadParams(`unknown reference: ${unknown.join(', ')}`);
+  }
+
   /** Fire-and-forget, exactly as the REST controller sends it, so it never blocks the write. */
-  private notifyBooking(actingUserId: number, tripId: number, booking: string, type: string): void {
-    this.reservations.notifyBookingChange(tripId, actingUserId, booking, type);
+  private async notifyBooking(actingUserId: number, tripId: number, booking: string, type: string): Promise<void> {
+    await this.reservations.notifyBookingChange(tripId, actingUserId, booking, type);
   }
 }

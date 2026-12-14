@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '../../tests/helpers/render';
+import { act, render, screen, waitFor } from '../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../tests/helpers/msw/server';
@@ -74,6 +74,25 @@ describe('InAppNotificationsPage', () => {
     });
   });
 
+  describe('FE-PAGE-NOTIFPAGE-004b: Delete all asks first', () => {
+    it('opens a confirmation and only deletes after confirming', async () => {
+      const user = userEvent.setup();
+      const deleteAll = vi.fn(async () => {});
+      render(<InAppNotificationsPage />);
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /delete all/i })).toBeInTheDocument();
+      });
+      seedStore(useInAppNotificationStore, { deleteAll });
+
+      await user.click(screen.getByRole('button', { name: /delete all/i }));
+      expect(deleteAll).not.toHaveBeenCalled();
+      expect(screen.getByText('Delete all notifications?')).toBeInTheDocument();
+
+      await user.click(screen.getAllByRole('button', { name: /delete all/i }).slice(-1)[0]);
+      expect(deleteAll).toHaveBeenCalled();
+    });
+  });
+
   describe('FE-PAGE-NOTIFPAGE-005: Empty state when no notifications', () => {
     it('shows empty state when API returns no notifications', async () => {
       server.use(
@@ -92,6 +111,30 @@ describe('InAppNotificationsPage', () => {
         expect(screen.getByText(/no notifications/i)).toBeInTheDocument();
       });
     });
+  });
+
+  it('retries a failed first page without showing the empty state', async () => {
+    server.use(http.get('/api/notifications/in-app', () => new HttpResponse(null, { status: 500 }), { once: true }));
+    render(<InAppNotificationsPage />);
+
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    expect(screen.queryByText(/no notifications/i)).not.toBeInTheDocument();
+    await userEvent.click(retry);
+    expect(await screen.findByTestId('notification-1')).toBeInTheDocument();
+  });
+
+  it('retries the next page without replacing the rows already displayed', async () => {
+    render(<InAppNotificationsPage />);
+    expect(await screen.findByTestId('notification-1')).toBeInTheDocument();
+    server.use(http.get('/api/notifications/in-app', () => new HttpResponse(null, { status: 500 }), { once: true }));
+
+    await act(async () => { await useInAppNotificationStore.getState().fetchNotifications(); });
+
+    const retry = await screen.findByRole('button', { name: /try again/i });
+    expect(screen.getByTestId('notification-1')).toBeInTheDocument();
+    await userEvent.click(retry);
+    expect(await screen.findByTestId('notification-21')).toBeInTheDocument();
+    expect(screen.getByTestId('notification-1')).toBeInTheDocument();
   });
 
   describe('FE-PAGE-NOTIFPAGE-006: Filter toggle', () => {

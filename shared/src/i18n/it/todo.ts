@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Nessuna lista',
   'todo.namePlaceholder': 'Nome attività',
   'todo.descriptionPlaceholder': 'Descrizione (facoltativa)',
+  'todo.editDescription': 'Clicca per modificare, i link si aprono direttamente',
   'todo.unassigned': 'Non assegnato',
   'todo.noCategory': 'Nessuna lista',
   'todo.hasDescription': 'Ha descrizione',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Attività',
   'todo.detail.description': 'Descrizione',
   'todo.detail.category': 'Lista',
-  'todo.detail.startDate': 'Data di inizio',
   'todo.detail.dueDate': 'Scadenza',
   'todo.detail.assignedTo': 'Assegnato a',
   'todo.detail.delete': 'Elimina',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Priorità',
   'todo.detail.noPriority': 'Nessuna',
   'todo.sortByPrio': 'Priorità',
+  'todo.progressCount': '{done} di {total} fatte',
+  'todo.allDone': 'Tutto fatto!',
+  'todo.filter.myShort': 'Mie',
+  'todo.detail.startDate': 'Data di inizio', // en-fallback
 };
 export default todo;

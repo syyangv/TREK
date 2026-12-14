@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Tanpa daftar',
   'todo.namePlaceholder': 'Nama tugas',
   'todo.descriptionPlaceholder': 'Deskripsi (opsional)',
+  'todo.editDescription': 'Klik untuk mengedit, tautan langsung terbuka',
   'todo.unassigned': 'Belum ditugaskan',
   'todo.noCategory': 'Tanpa daftar',
   'todo.hasDescription': 'Ada deskripsi',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Tugas',
   'todo.detail.description': 'Deskripsi',
   'todo.detail.category': 'Daftar',
-  'todo.detail.startDate': 'Tanggal Mulai',
   'todo.detail.dueDate': 'Tenggat waktu',
   'todo.detail.assignedTo': 'Ditugaskan ke',
   'todo.detail.delete': 'Hapus',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Prioritas',
   'todo.detail.noPriority': 'Tidak ada',
   'todo.detail.create': 'Buat tugas',
+  'todo.progressCount': '{done} dari {total} selesai',
+  'todo.allDone': 'Semua selesai!',
+  'todo.filter.myShort': 'Milik saya',
+  'todo.detail.startDate': 'Tanggal Mulai', // en-fallback
 };
 export default todo;

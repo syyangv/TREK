@@ -4,17 +4,25 @@ import { useJourneyStore } from '../../store/journeyStore'
 import { useTranslation } from '../../i18n'
 import { addListener, removeListener } from '../../api/websocket'
 import { journeyApi } from '../../api/client'
-import type { JourneyTrack } from '@trek/shared'
 import { DAY_COLORS } from '../../components/Journey/dayColors'
+import { isGalleryPlaceholder, isJourneyMapEntry, journeyMapStops } from '../../components/Journey/journeyMapStops'
 import type { JourneyMapAutoHandle as JourneyMapHandle } from '../../components/Journey/JourneyMapAuto'
 import { useToast } from '../../components/shared/Toast'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { lockBodyScroll } from '../../utils/bodyScrollLock'
+import { localIsoDate } from '../../utils/localDate'
+import { journeyOpenAtEntryId } from '../../components/Journey/journeyOpenAt'
 import type { JourneyEntry } from '../../store/journeyStore'
-import { createDraftJourneyEntry } from './JourneyDetailPage.helpers'
+import { createDraftJourneyEntry, entryForPlace, photoUrl } from './JourneyDetailPage.helpers'
+import { useDawarichSuggestions } from '../../hooks/useDawarichSuggestions'
+import { openStaysByDate } from '../../components/Dawarich/dawarichSuggestionModel'
+import type { DawarichSuggestion, DawarichSuggestionTarget, JourneyMapPlace } from '@trek/shared'
 
-/** Stable identity for "this journey draws no trip tracks" (#2194). */
-const NO_TRACKS: JourneyTrack[] = []
+import { useDawarichJournalTrail } from '../../hooks/useDawarichJournalTrail'
+import { useJourneyDetailLayers } from './useJourneyDetailLayers'
+import { useProviderPhotoAdds } from './useProviderPhotoAdds'
+import { useJourneyComments } from '../../components/Journey/useJourneyComments'
+
 
 /**
  * Journey detail page logic — owns the journey load + WebSocket live sync, the
@@ -23,17 +31,33 @@ const NO_TRACKS: JourneyTrack[] = []
  * map/trip-date derivations. JourneyDetailPage stays a wiring container around
  * its large two-pane JSX and many presentational sub-components.
  * Behaviour is identical to the previous in-component logic.
+ *
+ * The journal can also show inside a trip that links it, as the same screen with
+ * the same dialogs. There the trip names the journal (`journeyId`) instead of the
+ * route, and `embedded` keeps the screen to its own box: no scroll lock on the
+ * page, no `?create=` handling on the trip's URL, and no trip out to the journal
+ * list when the journal goes away; the trip decides what shows then.
  */
-export function useJourneyDetail() {
-  const { id } = useParams()
+export interface JourneyDetailOptions {
+  /** The journal to show; the route's `:id` when left out. */
+  journeyId?: number
+  /** Shown inside another screen (a trip) rather than as the journal page. */
+  embedded?: boolean
+}
+
+export function useJourneyDetail({ journeyId, embedded = false }: JourneyDetailOptions = {}) {
+  const params = useParams()
+  const id = journeyId != null ? String(journeyId) : params.id
   const navigate = useNavigate()
   const toast = useToast()
   const { t, locale } = useTranslation()
-  const { current, loading, notFound, loadJourney, updateEntry, deleteEntry, reorderEntries, uploadPhotos, deletePhoto } = useJourneyStore()
+  const { current, loading, notFound, loadJourney, refreshJourney, updateEntry, deleteEntry, reorderEntries, uploadPhotos, deletePhoto } = useJourneyStore()
   const mapRef = useRef<JourneyMapHandle>(null)
   const fullMapRef = useRef<JourneyMapHandle>(null)
   /** The gallery hands its file picker up here, so the hero button can open it. */
   const galleryUploadRef = useRef<(() => void) | null>(null)
+  /** The gallery's upload count while it runs, for that same hero button. */
+  const [galleryUploadProgress, setGalleryUploadProgress] = useState<{ done: number; total: number } | null>(null)
   /** Same deal for photo providers: the gallery probes which ones are
       connected and reports them up, so the header can render an Immich/
       Synology button next to Upload. */
@@ -59,76 +83,111 @@ export function useJourneyDetail() {
   const [showAddTrip, setShowAddTrip] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
 
-  // The bottom-nav "+" starts a new entry via ?create=entry.
+  // The bottom-nav "+" starts a new entry via ?create=entry. Not inside a trip:
+  // the trip's own `create` values live on that same URL.
   useEffect(() => {
-    if (searchParams.get('create') === 'entry' && current && canEditEntries) {
+    if (!embedded && searchParams.get('create') === 'entry' && current && canEditEntries) {
       setEditingEntry(createDraftJourneyEntry(current.id))
       setSearchParams(p => { p.delete('create'); return p }, { replace: true })
     }
   }, [searchParams, current, canEditEntries])
+  // A link into one entry (`?entry=<id>`, the assistant chat's "Open in the journal"):
+  // kept here and dropped from the URL, so a reload does not repeat it. It wins over
+  // today below for as long as this journal holds that entry. Every link counts
+  // apart (`seq`), so a second click on the same entry scrolls to it again.
+  const requestedEntry = searchParams.get('entry')
+  const [entryLink, setEntryLink] = useState(requestedEntry === null ? null : { id: requestedEntry, seq: 1 })
+  const [seenEntryParam, setSeenEntryParam] = useState(requestedEntry)
+  if (requestedEntry !== seenEntryParam) {
+    setSeenEntryParam(requestedEntry)
+    if (requestedEntry !== null) setEntryLink(link => ({ id: requestedEntry, seq: (link?.seq ?? 0) + 1 }))
+  }
+  const linkedEntryId = entryLink?.id ?? null
+  useEffect(() => {
+    if (requestedEntry === null) return
+    setSearchParams(p => { p.delete('entry'); return p }, { replace: true })
+  }, [requestedEntry, setSearchParams])
   const [unlinkTrip, setUnlinkTrip] = useState<{ trip_id: number; title: string } | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [hideSkeletons, setHideSkeletons] = useState(false)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     if (id) loadJourney(Number(id)).catch(() => {})
   }, [id])
 
-  // GPX tracks of the trips behind this journey (#1260), drawn only when the
-  // journey asks for them (#2194). Loaded separately from the journey itself: a
-  // journey without tracks is the common case, and a failed lookup should cost
-  // the map its lines, not the whole page.
-  //
-  // The switch gates the REQUEST, not just the rendering: the endpoint ships
-  // full unthinned geometry, which for a trip carrying a season of recorded
-  // drives is megabytes fetched on every journey open for a map nobody asked
-  // for. It stays untouched on the server so TREK Studio, which freezes the
-  // same endpoint's output into a saved book, keeps the set it laid out with.
-  const [tracks, setTracks] = useState<JourneyTrack[]>(NO_TRACKS)
-  // Gate on the journey the route actually names: loadJourney leaves the previous
-  // `current` in place while the next one loads, so reading the flag unguarded
-  // would fetch the tracks of journey A under the id of journey B — the exact
-  // megabyte-sized request the switch exists to avoid.
+  // The GPX tracks of the trips behind this journey (#1260) come with the map's
+  // plan layer now (JRN-04), and only while the journey asks for them (#2194):
+  // the server reads no geometry while the switch is off. Gate on the journey
+  // the route actually names: loadJourney leaves the previous `current` in
+  // place while the next one loads.
   const journeyLoaded = current?.id === Number(id)
   const showTripTracks = journeyLoaded && !!current?.show_trip_tracks
-  useEffect(() => {
-    if (!id || !showTripTracks) {
-      // A stable empty array: a fresh literal here would be a new reference on
-      // every toggle and re-render the map for nothing.
-      setTracks(NO_TRACKS)
-      return
-    }
-    let cancelled = false
-    journeyApi.listTracks(Number(id))
-      .then(res => { if (!cancelled) setTracks(res.tracks ?? NO_TRACKS) })
-      .catch(() => { if (!cancelled) setTracks(NO_TRACKS) })
-    return () => { cancelled = true }
-  }, [id, showTripTracks])
 
   useEffect(() => {
     if (current?.hide_skeletons !== undefined) setHideSkeletons(current.hide_skeletons)
   }, [current?.hide_skeletons])
 
   useEffect(() => {
-    if (notFound) {
+    if (notFound && !embedded) {
       toast.error(t('journey.notFound'))
       navigate('/journey')
     }
-  }, [notFound])
+  }, [notFound, embedded])
 
   // WebSocket real-time updates
   useEffect(() => {
     if (!id) return
     const journeyId = Number(id)
+    // One read at a time: events that arrive while it is open ask for exactly
+    // one more after it, so a burst of changes is two reads, not one per event.
+    let live = true
+    let reading = false
+    let again = false
+    const reload = () => {
+      reading = true
+      again = false
+      // Also the failure path: a 404 has already become `notFound` in the store
+      // (handled above), anything else keeps the journal as shown until the
+      // next event reads it again.
+      const settle = () => {
+        reading = false
+        if (again && live) reload()
+      }
+      void loadJourney(journeyId).then(settle, settle)
+    }
     const handler = (event: Record<string, unknown>) => {
       const type = event.type as string
       if (!type?.startsWith('journey:')) return
       if (event.journeyId !== journeyId) return
+      // The photo book has its own store in Studio (useBookStore), and its
+      // presence frames come many times a second: none of them changes what
+      // this page reads.
+      if (type.startsWith('journey:book:')) return
+      // Comments have their own reader (components/Journey/useJourneyComments):
+      // a comment changes nothing the journal itself shows.
+      if (type === 'journey:entry:commented') return
+      // Its owner deleted it elsewhere: there is nothing left to read again, so
+      // the page goes back to the list (a journal shown inside a trip stays put).
+      if (type === 'journey:deleted') {
+        if (!embedded) {
+          toast.info(t('journey.deleted'))
+          void navigate('/journey')
+        }
+        return
+      }
       // reload journey data on any change from other contributors
-      loadJourney(journeyId)
+      if (reading) {
+        again = true
+        return
+      }
+      reload()
     }
     addListener(handler)
-    return () => removeListener(handler)
+    return () => {
+      live = false
+      removeListener(handler)
+    }
   }, [id])
 
   // scroll sync with map — the sticky map on the right follows whichever
@@ -267,6 +326,66 @@ export function useJourneyDetail() {
     el.scrollTo({ top: edge === 'top' ? 0 : el.scrollHeight, behavior: 'smooth' })
   }, [])
 
+  /**
+   * Wave one trip-derived suggestion away.
+   *
+   * Optimistic in effect rather than in code: the server drops the row from every
+   * read, and the store's own update already removes an entry the response no
+   * longer describes — so a reload is all the confirmation the list needs.
+   */
+  const dismissSuggestion = useCallback(async (entry: JourneyEntry) => {
+    try {
+      await updateEntry(entry.id, { dismissed: true })
+      if (current) await loadJourney(current.id)
+      toast.success(t('journey.suggestions.dismissed'))
+    } catch {
+      toast.error(t('common.errorTitle'))
+    }
+  }, [updateEntry, loadJourney, current, toast, t])
+
+  // Provider photos from the gallery picker and from the entry editor, the same
+  // way on desktop and phone (#1587).
+  const providerPhotos = useProviderPhotoAdds(() => { void refreshJourney(Number(id)) })
+
+  const restoreSuggestions = useCallback(async () => {
+    if (!current) return
+    try {
+      const { restored } = await journeyApi.restoreSuggestions(current.id)
+      await loadJourney(current.id)
+      toast.success(t('journey.suggestions.restored', { count: restored }))
+    } catch {
+      toast.error(t('common.errorTitle'))
+    }
+  }, [current, loadJourney, toast, t])
+
+  /**
+   * The stays Dawarich recorded over this journal's dates, by the day they happened on.
+   *
+   * Read here rather than inside a panel so the timeline can fold each day's stays into
+   * that day (discussion with Roel, 16.09.): stacked above the entries, a fortnight of
+   * driving put forty rows between the reader and their own first entry.
+   *
+   * Only what is still open — an accepted stay is an entry on the timeline already, and a
+   * dismissed one was waved away on purpose. Within a day the order is the order they were
+   * lived in, which is what makes a run of them read as an afternoon.
+   */
+  const dawarich = useDawarichSuggestions()
+  const dawarichByDate = useMemo(() => openStaysByDate(dawarich.suggestions), [dawarich.suggestions])
+
+  /**
+   * Accepting writes the stay into THIS journal and reloads it, which is how the new entry
+   * reaches the timeline the stay was standing in.
+   */
+  const acceptDawarich = useCallback(async (suggestion: DawarichSuggestion, target: DawarichSuggestionTarget) => {
+    if (!current) return
+    const ok = await dawarich.accept(suggestion.id, { target, journalId: current.id })
+    if (ok) await loadJourney(current.id)
+  }, [dawarich, current, loadJourney])
+
+  const dismissDawarich = useCallback((suggestion: DawarichSuggestion) => {
+    void dawarich.dismiss(suggestion.id)
+  }, [dawarich])
+
   const handleMarkerClick = useCallback((entryId: string) => {
     const el = document.querySelector(`[data-entry-id="${entryId}"]`)
     if (!el) return
@@ -305,35 +424,26 @@ export function useJourneyDetail() {
   // the body must not scroll underneath it. Goes through the shared counter so a
   // modal opening on top of it cannot hand the page back early (#1809).
   useEffect(() => {
-    if (isMobile) return
+    if (isMobile || embedded) return
     return lockBodyScroll()
-  }, [isMobile])
+  }, [isMobile, embedded])
 
-  // Map only shows real journal entries — skeletons are trip-derived
-  // suggestions, not something the user actually journaled at that spot.
   const mapEntries = useMemo(
-    () => (current?.entries || []).filter(e =>
-      e.location_lat && e.location_lng &&
-      e.title !== 'Gallery' &&
-      e.title !== '[Trip Photos]' &&
-      e.type !== 'skeleton'
-    ),
+    () => (current?.entries || []).filter(isJourneyMapEntry),
     [current?.entries]
   )
 
+  // Numbered by the rule the share link uses, so a stop reads the same here as
+  // for the people the journey is shared with (#2886).
   const sidebarMapItems = useMemo(() => {
     const allDates = [...new Set(
       (current?.entries || [])
-        .filter(e => e.title !== 'Gallery' && e.title !== '[Trip Photos]')
+        .filter(e => !isGalleryPlaceholder(e))
         .map(e => e.entry_date)
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     )]
-    const sorted = [...mapEntries].sort((a, b) => a.entry_date.localeCompare(b.entry_date))
-    const dayCounters = new Map<string, number>()
-    return sorted.map(e => {
+    return journeyMapStops(mapEntries).map(({ entry: e, stop }) => {
       const dayIdx = allDates.indexOf(e.entry_date)
-      const dayLabel = (dayCounters.get(e.entry_date) ?? 0) + 1
-      dayCounters.set(e.entry_date, dayLabel)
       return {
         id: String(e.id),
         lat: e.location_lat!,
@@ -344,10 +454,61 @@ export function useJourneyDetail() {
         created_at: e.entry_date,
         entry_date: e.entry_date,
         dayColor: DAY_COLORS[dayIdx % DAY_COLORS.length],
-        dayLabel,
+        dayLabel: stop,
+        // A glimpse of the entry's own pictures on its marker card. Three is what
+        // the card has room for; the rest are one tap away in the entry itself.
+        photoUrls: (e.photos ?? []).slice(0, 3).map(p => `/api/photos/${p.photo_id}/thumbnail`),
       }
     })
   }, [mapEntries, current?.entries])
+
+  /**
+   * The journey's geotagged photos as thumbnails on its map (#2453), the same
+   * layer the shared view has had since #1614. A tap opens the photos of that
+   * cluster in the lightbox.
+   */
+  const mapPhotos = useMemo(() => (current?.gallery ?? [])
+    .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number')
+    .map(p => ({ id: String(p.id), lat: p.lat as number, lng: p.lng as number, thumbUrl: photoUrl(p, 'thumbnail') })),
+  [current?.gallery])
+  const openMapPhotos = useCallback((ids: string[]) => {
+    const wanted = new Set(ids)
+    const photos = (current?.gallery ?? []).filter(p => wanted.has(String(p.id)))
+    if (!photos.length) return
+    setLightbox({
+      photos: photos.map(p => ({ id: p.id, src: photoUrl(p, 'original'), thumbSrc: photoUrl(p, 'thumbnail'), caption: p.caption, provider: p.provider, asset_id: p.asset_id, owner_id: p.owner_id, mediaType: p.media_type })),
+      index: 0,
+    })
+  }, [current?.gallery])
+
+  /** Where a journey should open: a linked entry, else today while it runs (see journeyOpenAtEntryId). */
+  const openAtEntryId = useMemo(() => {
+    const entries = current?.entries ?? []
+    if (linkedEntryId !== null && entries.some(e => String(e.id) === linkedEntryId)) return linkedEntryId
+    return journeyOpenAtEntryId(entries, { today: localIsoDate() })
+  }, [current?.entries, linkedEntryId])
+
+  // Desktop only: scroll it into the feed once per journey and once per link, after
+  // the list is up, so a linked entry scrolls in even when the journal is open
+  // already. Today's entry moving as entries come and go does not scroll again.
+  // The scroll-sync primes at 300ms and would otherwise pick a winner from the top
+  // of the feed and pin the map there.
+  const openedAtRef = useRef<string | null>(null)
+  const linkKey = entryLink && entryLink.id === openAtEntryId ? `${entryLink.id}#${entryLink.seq}` : ''
+  useEffect(() => {
+    if (isMobile || !current || view !== 'timeline') return
+    const openKey = `${current.id}:${linkKey}`
+    if (openedAtRef.current === openKey) return
+    if (!openAtEntryId) { openedAtRef.current = openKey; return }
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-entry-id="${openAtEntryId}"]`)
+      if (!el) return
+      openedAtRef.current = openKey
+      el.scrollIntoView({ block: 'center' })
+      setActiveEntryId(openAtEntryId)
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [current, openAtEntryId, linkKey, isMobile, view])
 
   const locatedEntryIdsRef = useRef(new Set<string>())
   useEffect(() => {
@@ -370,6 +531,21 @@ export function useJourneyDetail() {
     }
     return dates
   }, [current?.trips])
+
+  // The route actually recorded over the journal's own dates (#2279), drawn on
+  // the same layer as the GPX tracks because it is the same kind of thing: a
+  // recording, not a line connecting entries. Gated on `show_trip_tracks` for
+  // the same reason that switch exists — it gates the REQUEST, and a map nobody
+  // asked for should not reach across the network for it.
+  const dawarichTrail = useDawarichJournalTrail(tripDates, showTripTracks)
+
+  const {
+    recordingPrep, recordings, canTakeOverRecording, recordingNeedsConnection, mapTracks, mapLayers, entryTitleOf,
+    dayImport, dayImportDates, gpxImport, canImportGpx,
+  } = useJourneyDetailLayers({
+    journey: current, loaded: journeyLoaded, canEditEntries, loadJourney: refreshJourney, dawarich, dawarichByDate, dawarichTrail,
+    tripDates, sidebarMapItems, photoCount: mapPhotos.length, showTripTracks,
+  })
 
   /** Studio's margin to the window on all four sides — see `.st-root` in studio.css. */
   const STUDIO_INSET = 16
@@ -399,8 +575,11 @@ export function useJourneyDetail() {
     void import('../JourneyStudioPage')
   }, [])
 
+  // #1702: the threads under the entries, read once the journey is here.
+  const comments = useJourneyComments(journeyLoaded && current ? current.id : null)
+
   return {
-    id, navigate, toast, t, locale,
+    id, navigate, toast, t, locale, embedded, notFound, comments,
     openStudio, prefetchStudio,
     current, loading,
     canEditEntries, canEditJourney, myRole,
@@ -410,10 +589,22 @@ export function useJourneyDetail() {
     showInvite, setShowInvite, showAddTrip, setShowAddTrip,
     unlinkTrip, setUnlinkTrip, showSettings, setShowSettings,
     hideSkeletons, setHideSkeletons,
+    query, setQuery, dismissSuggestion, restoreSuggestions,
+    dawarichByDate, dawarichBusyId: dawarich.busyId, acceptDawarich, dismissDawarich,
+    openAtEntryId,
     mapRef, fullMapRef, galleryUploadRef, galleryProviders, setGalleryProviders, galleryBrowseRef,
+    galleryUploadProgress, setGalleryUploadProgress,
     activeLocationId, handleMarkerClick, handleLocationClick,
-    mapEntries, sidebarMapItems, tripDates, isMobile, tracks,
+    mapEntries, sidebarMapItems, tripDates, isMobile, tracks: mapTracks, dawarichTrail, mapLayers, entryTitleOf,
+    recordings, canTakeOverRecording, recordingNeedsConnection, dayImport, dayImportDates, recordingPrep, gpxImport, canImportGpx,
+    mapPhotos, openMapPhotos,
     feedEdge, scrollFeedTo,
-    loadJourney, updateEntry, deleteEntry, reorderEntries, uploadPhotos, deletePhoto,
+    // The views reload after their own changes; such a read never rejects.
+    loadJourney: refreshJourney, updateEntry, deleteEntry, reorderEntries, uploadPhotos, deletePhoto,
+    addPickedProviderPhotos: providerPhotos.addPickedPhotos,
+    addEntryProviderPhotos: providerPhotos.addEntryPhotos,
+    // A planned place picked on the map that nothing was written about yet: write it up.
+    writeAboutPlace:
+      canEditEntries && current ? (place: JourneyMapPlace) => setEditingEntry(entryForPlace(current, place)) : undefined,
   }
 }

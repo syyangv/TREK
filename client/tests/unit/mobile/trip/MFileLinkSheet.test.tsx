@@ -65,6 +65,23 @@ describe('MFileLinkSheet', () => {
     expect(screen.getByRole('button', { name: 'Shinkansen Nozomi 21' })).toBeInTheDocument()
   })
 
+  it('finds named places and reservations and restores all choices after clearing the search', () => {
+    renderSheet(file({ reservation_id: 22 }))
+    const search = screen.getByRole('searchbox', { name: 'common.search' })
+
+    fireEvent.change(search, { target: { value: 'nozomi' } })
+    expect(screen.getByRole('button', { name: 'Shinkansen Nozomi 21', pressed: true })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nara Park' })).not.toBeInTheDocument()
+    expect(screen.queryByText('files.assignBooking')).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'no matches here' } })
+    expect(screen.getByRole('status')).toHaveTextContent('collections.empty.noMatchTitle')
+
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Nara Park' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hotel Granvia' })).toBeInTheDocument()
+  })
+
   it('FE-MOB-FLINK-003: shows the empty hint when the trip has nothing to link to', () => {
     renderSheet(file(), { places: [], reservations: [] } as unknown as Partial<TripPlanner>)
     expect(screen.getByText('files.linkEmpty')).toBeInTheDocument()
@@ -81,7 +98,7 @@ describe('MFileLinkSheet', () => {
   it('FE-MOB-FLINK-005: the first place link goes into place_id', async () => {
     const { planner } = renderSheet()
     fireEvent.click(screen.getByRole('button', { name: 'Fushimi Inari' }))
-    expect(filesApi.update).toHaveBeenCalledWith(1, 7, { place_id: 11 })
+    await waitFor(() => expect(filesApi.update).toHaveBeenCalledWith(1, 7, { place_id: 11 }))
     await waitFor(() => expect(planner.tripActions.loadFiles).toHaveBeenCalledWith(1))
     expect(filesApi.addLink).not.toHaveBeenCalled()
   })
@@ -118,7 +135,7 @@ describe('MFileLinkSheet', () => {
   it('FE-MOB-FLINK-010: the first reservation link goes into reservation_id', async () => {
     const { planner } = renderSheet()
     fireEvent.click(screen.getByRole('button', { name: 'Hotel Granvia' }))
-    expect(filesApi.update).toHaveBeenCalledWith(1, 7, { reservation_id: 21 })
+    await waitFor(() => expect(filesApi.update).toHaveBeenCalledWith(1, 7, { reservation_id: 21 }))
     await waitFor(() => expect(planner.tripActions.loadFiles).toHaveBeenCalledWith(1))
   })
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import MCollabNotes from '../../../../src/mobile/screens/trip/tabs/MCollabNotes'
-import type { CollabNoteData } from '../../../../src/mobile/screens/trip/tabs/collabModel'
+import type { CollabNoteData } from '../../../../src/components/Collab/collabModel'
 import type { TripPlanner } from '../../../../src/mobile/screens/trip/MTripShell'
 import { addListener, removeListener } from '../../../../src/api/websocket'
 import { openFile } from '../../../../src/utils/fileDownload'
@@ -99,6 +99,11 @@ async function renderNotes(planner: TripPlanner = buildPlanner()) {
   const view = render(<MCollabNotes planner={planner} />)
   await waitFor(() => expect(screen.queryByText('common.loading')).not.toBeInTheDocument())
   return { ...view, planner }
+}
+
+function chooseNoteAction(action: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'files.menu (Visa)' }))
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Visa' })).getByRole('button', { name: action }))
 }
 
 function fileInput(): HTMLInputElement {
@@ -202,8 +207,9 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.pin' }))
+    chooseNoteAction('collab.notes.pin')
     await waitFor(() => expect(updatedBodies).toEqual([{ id: '1', body: { pinned: true } }]))
+    fireEvent.click(screen.getByRole('button', { name: 'files.menu (Visa)' }))
     expect(await screen.findByRole('button', { name: 'collab.notes.unpin' })).toBeInTheDocument()
   })
 
@@ -212,14 +218,14 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.delete' }))
+    chooseNoteAction('collab.notes.delete')
     expect(screen.getByText('collab.notes.confirmDeleteTitle')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
     expect(deletedIds).toEqual([])
     expect(screen.getByText('Visa')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.delete' }))
+    chooseNoteAction('collab.notes.delete')
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
     await waitFor(() => expect(deletedIds).toEqual(['1']))
     expect(screen.queryByText('Visa')).not.toBeInTheDocument()
@@ -230,7 +236,7 @@ describe('MCollabNotes', () => {
     serveWrites({ deleteFails: true })
     const { planner } = await renderNotes()
 
-    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.delete' }))
+    chooseNoteAction('collab.notes.delete')
     fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
     await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('common.error'))
     expect(screen.getByText('Visa')).toBeInTheDocument()
@@ -244,6 +250,9 @@ describe('MCollabNotes', () => {
     fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.new/ }))
     const dialog = screen.getByRole('dialog', { name: 'collab.notes.new' })
     expect(screen.getByRole('button', { name: 'collab.notes.create' })).toBeDisabled()
+    // The title field is labelled "Title", not "Notes" as if it were a second content field.
+    expect(within(dialog).getByText('common.title *')).toBeInTheDocument()
+    expect(within(dialog).queryByText('collab.notes.title *')).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByPlaceholderText('collab.notes.titlePlaceholder'), { target: { value: '  Insurance  ' } })
     fireEvent.change(screen.getByPlaceholderText('collab.notes.contentPlaceholder'), { target: { value: ' call the hotline ' } })
@@ -314,7 +323,7 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     expect(screen.getByRole('dialog', { name: 'collab.notes.edit' })).toBeInTheDocument()
     const title = screen.getByPlaceholderText('collab.notes.titlePlaceholder')
     expect(title).toHaveValue('Visa')
@@ -334,7 +343,7 @@ describe('MCollabNotes', () => {
     serveWrites({ updateFails: true })
     const { planner } = await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.change(screen.getByPlaceholderText('collab.notes.titlePlaceholder'), { target: { value: 'Nope' } })
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
 
@@ -347,7 +356,7 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(updatedBodies).toEqual([])
@@ -361,16 +370,14 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.change(fileInput(), {
       target: { files: [new File(['a'], 'passport.pdf'), new File(['b'], 'a-really-long-attachment-name.pdf')] },
     })
     expect(screen.getByText('passport.pdf')).toBeInTheDocument()
-    // long names are shortened for the chip
-    const longChip = screen.getByText('a-really-long-att...')
-
-    fireEvent.click(within(longChip).getByRole('button'))
-    expect(screen.queryByText('a-really-long-att...')).not.toBeInTheDocument()
+    expect(screen.getByText('a-really-long-attachment-name.pdf')).toHaveClass('truncate')
+    fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.removeFile.*a-really-long-attachment-name\.pdf/ }))
+    expect(screen.queryByText('a-really-long-attachment-name.pdf')).not.toBeInTheDocument()
     expect(screen.getByText('passport.pdf')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
@@ -385,7 +392,7 @@ describe('MCollabNotes', () => {
     serveWrites({ uploadFails: true })
     const { planner } = await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.change(fileInput(), { target: { files: [new File(['a'], 'x.pdf')] } })
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
 
@@ -393,7 +400,7 @@ describe('MCollabNotes', () => {
     await waitFor(() => expect(getCalls).toBe(2))
   })
 
-  it('FE-MOB-CNOTE-019: removing an existing attachment calls the file endpoint', async () => {
+  it('FE-MOB-CNOTE-019: removing an existing attachment calls the file endpoint on save', async () => {
     serveNotes([note(1, {
       title: 'Visa',
       attachments: [{ id: 5, filename: 'p', original_name: 'passport.pdf', url: '/uploads/p' }],
@@ -401,12 +408,53 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
-    const chip = screen.getByText('passport.pdf')
-    fireEvent.click(within(chip).getByRole('button'))
+    chooseNoteAction('collab.notes.edit')
+    fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.removeFile/ }))
 
+    // The chip goes at once, but the server only hears about it on Save so that
+    // closing the sheet leaves the note untouched.
+    expect(screen.queryByText('passport.pdf')).not.toBeInTheDocument()
+    expect(deletedFiles).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
     await waitFor(() => expect(deletedFiles).toEqual(['1/5']))
-    await waitFor(() => expect(screen.queryByText('passport.pdf')).not.toBeInTheDocument())
+  })
+
+  it('FE-MOB-CNOTE-019b: closing the sheet after removing an attachment keeps the file', async () => {
+    serveNotes([note(1, {
+      title: 'Visa',
+      attachments: [{ id: 5, filename: 'p', original_name: 'passport.pdf', url: '/uploads/p' }],
+    })])
+    serveWrites()
+    await renderNotes()
+
+    chooseNoteAction('collab.notes.edit')
+    fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.removeFile/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'collab.notes.save' })).not.toBeInTheDocument())
+    chooseNoteAction('collab.notes.edit')
+    expect(await screen.findByText('passport.pdf')).toBeInTheDocument()
+    expect(deletedFiles).toEqual([])
+  })
+
+  it('keeps the saved note if refreshing the attachments fails after creation', async () => {
+    let reads = 0
+    server.use(http.get('/api/trips/:tripId/collab/notes', () => {
+      reads += 1
+      return reads === 1 ? HttpResponse.json({ notes: [] }) : new HttpResponse(null, { status: 500 })
+    }))
+    serveWrites()
+    await renderNotes()
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.new' }))
+    fireEvent.change(screen.getByPlaceholderText('collab.notes.titlePlaceholder'), { target: { value: 'Ferry' } })
+    fireEvent.change(fileInput(), { target: { files: [new File(['a'], 'ticket.pdf')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.create' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(createdBodies).toHaveLength(1)
+    expect(uploadedTo).toEqual(['99'])
+    expect(screen.getByText('Ferry')).toBeInTheDocument()
   })
 
   it('FE-MOB-CNOTE-020: a new note uploads its queued files against the created id', async () => {
@@ -435,10 +483,15 @@ describe('MCollabNotes', () => {
       HttpResponse.json({ error: 'x' }, { status: 500 })))
     const { planner } = await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
-    fireEvent.click(within(screen.getByText('passport.pdf')).getByRole('button'))
+    chooseNoteAction('collab.notes.edit')
+    fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.removeFile/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
     await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('common.error'))
-    expect(screen.getByText('passport.pdf')).toBeInTheDocument()
+
+    // The rejected detach leaves the attachment on the note, so it is back on reopen.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'collab.notes.save' })).not.toBeInTheDocument())
+    chooseNoteAction('collab.notes.edit')
+    expect(await screen.findByText('passport.pdf')).toBeInTheDocument()
   })
 
   it('FE-MOB-CNOTE-022: the attach tile opens the hidden file picker', async () => {
@@ -446,7 +499,7 @@ describe('MCollabNotes', () => {
     const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.attachFiles' }))
     expect(click).toHaveBeenCalledTimes(1)
     click.mockRestore()
@@ -457,9 +510,21 @@ describe('MCollabNotes', () => {
     const can = ((perm: string) => perm !== 'file_upload') as unknown as TripPlanner['can']
     await renderNotes(buildPlanner({ can }))
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     expect(screen.queryByText('collab.notes.attachFiles')).not.toBeInTheDocument()
     expect(fileInput()).toBeNull()
+  })
+
+  it('opens the note for reading and returns there after cancelling an edit', async () => {
+    serveNotes([note(1, { title: 'Visa', content: 'Apply early' })])
+    await renderNotes()
+    fireEvent.click(screen.getByRole('button', { name: 'Visa' }))
+    const viewer = screen.getByRole('dialog', { name: 'Visa' })
+    expect(within(viewer).getByText('Apply early')).toBeInTheDocument()
+    fireEvent.click(within(viewer).getByRole('button', { name: 'collab.notes.edit' }))
+    expect(screen.getByRole('dialog', { name: 'collab.notes.edit' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'collab.notes.cancel' }))
+    expect(screen.getByRole('dialog', { name: 'Visa' })).toBeInTheDocument()
   })
 
   it('FE-MOB-CNOTE-024: a read-only member gets the viewer sheet and can open attachments', async () => {
@@ -472,7 +537,7 @@ describe('MCollabNotes', () => {
     await renderNotes(buildPlanner({ can: (() => false) as TripPlanner['can'] }))
 
     expect(screen.queryByRole('button', { name: /collab\.notes\.new/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'collab.notes.pin' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'files.menu (Visa)' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'collab.notes.delete' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByText('Visa'))
@@ -551,7 +616,7 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     expect(screen.getByPlaceholderText('collab.notes.websitePlaceholder')).toHaveValue('https://visa.test')
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
 
@@ -565,7 +630,7 @@ describe('MCollabNotes', () => {
     serveWrites()
     await renderNotes()
 
-    fireEvent.click(screen.getByText('Visa'))
+    chooseNoteAction('collab.notes.edit')
     fireEvent.change(screen.getByPlaceholderText('collab.notes.websitePlaceholder'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
 
@@ -606,5 +671,38 @@ describe('MCollabNotes', () => {
     const links = screen.getAllByRole('link', { name: 'collab.notes.website' })
     expect(links).toHaveLength(1)
     expect(links[0]).toHaveAttribute('href', 'https://visa.test')
+  })
+
+  it('FE-MOB-CNOTE-034: attaching, detaching and deleting tell the Files tab to reload', async () => {
+    let filesChanged = 0
+    const onFilesChanged = () => { filesChanged += 1 }
+    window.addEventListener('collab-files-changed', onFilesChanged)
+    try {
+      serveNotes([note(1, {
+        title: 'Visa',
+        attachments: [{ id: 5, filename: 'p', original_name: 'passport.pdf', url: '/uploads/p' }],
+      })])
+      serveWrites()
+      await renderNotes()
+
+      chooseNoteAction('collab.notes.edit')
+      fireEvent.click(screen.getByRole('button', { name: /collab\.notes\.removeFile/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
+      await waitFor(() => expect(deletedFiles).toEqual(['1/5']))
+      await waitFor(() => expect(filesChanged).toBe(1))
+
+      chooseNoteAction('collab.notes.edit')
+      fireEvent.change(fileInput(), { target: { files: [new File(['a'], 'x.pdf')] } })
+      fireEvent.click(screen.getByRole('button', { name: 'collab.notes.save' }))
+      await waitFor(() => expect(uploadedTo).toEqual(['1']))
+      await waitFor(() => expect(filesChanged).toBe(2))
+
+      chooseNoteAction('collab.notes.delete')
+      fireEvent.click(screen.getByRole('button', { name: 'common.delete' }))
+      await waitFor(() => expect(deletedIds).toEqual(['1']))
+      await waitFor(() => expect(filesChanged).toBe(3))
+    } finally {
+      window.removeEventListener('collab-files-changed', onFilesChanged)
+    }
   })
 })

@@ -1,8 +1,8 @@
-// FE-COMP-ADDPLACECOL-001 to FE-COMP-ADDPLACECOL-028
+// FE-COMP-ADDPLACECOL-001 to FE-COMP-ADDPLACECOL-029
 import React from 'react'
 import type { Mock } from 'vitest'
 import { http, HttpResponse } from 'msw'
-import { render, screen, fireEvent, waitFor } from '../../../tests/helpers/render'
+import { render, screen, fireEvent, waitFor, within } from '../../../tests/helpers/render'
 import { server } from '../../../tests/helpers/msw/server'
 import type { Category } from '@trek/shared'
 import { useTranslation } from '../../i18n/TranslationContext'
@@ -66,6 +66,11 @@ function setup(over: Partial<Omit<Props, 't'>> = {}) {
 /** Fills the one field the save button waits on. */
 function typeName(value: string): void {
   fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value } })
+}
+
+/** The results panel's own close button; the dialog's head band has one of the same name. */
+function dismissResultsButton(): HTMLElement {
+  return within(screen.getByRole('group', { name: 'Search' })).getByRole('button', { name: 'Close' })
 }
 
 describe('AddPlaceToCollectionModal', () => {
@@ -151,7 +156,7 @@ describe('AddPlaceToCollectionModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Search/ }))
     await screen.findByText('Kissa Sakaiki')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(dismissResultsButton())
     expect(screen.queryByText('Kissa Sakaiki')).not.toBeInTheDocument()
   })
 
@@ -182,7 +187,7 @@ describe('AddPlaceToCollectionModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Search/ }))
     await screen.findByText('No places found')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(dismissResultsButton())
     expect(screen.queryByText('No places found')).not.toBeInTheDocument()
   })
 
@@ -303,13 +308,17 @@ describe('AddPlaceToCollectionModal', () => {
   it('FE-COMP-ADDPLACECOL-018: a category can be picked and cleared again', async () => {
     setup()
     typeName('Manual spot')
-    fireEvent.click(screen.getByRole('button', { name: /Food/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Museum/ }))
+    // The category is the tile in front of the name; it opens the list to pick from.
+    fireEvent.click(screen.getByRole('button', { name: 'Category: No category' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Food' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Category: Food' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Museum' }))
     fireEvent.click(screen.getByRole('button', { name: /Add$/ }))
     await waitFor(() => expect(savedBodies).toHaveLength(1))
     expect(savedBodies[0]).toMatchObject({ category_id: 4 })
 
-    fireEvent.click(screen.getByRole('button', { name: 'No category' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Category: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'No category' }))
     typeName('Second spot')
     fireEvent.click(screen.getByRole('button', { name: /Add$/ }))
     await waitFor(() => expect(savedBodies).toHaveLength(2))
@@ -318,8 +327,7 @@ describe('AddPlaceToCollectionModal', () => {
 
   it('FE-COMP-ADDPLACECOL-019: without categories the category row is not rendered', () => {
     setup({ categories: [] })
-    expect(screen.queryByText('Category')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'No category' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Category: / })).not.toBeInTheDocument()
   })
 
   it('FE-COMP-ADDPLACECOL-020: links are normalised and blank rows dropped', async () => {
@@ -418,5 +426,16 @@ describe('AddPlaceToCollectionModal', () => {
 
     await waitFor(() => expect(addToast).toHaveBeenCalledWith('List is full', 'error', undefined))
     expect(nameField).toHaveFocus()
+  })
+
+  it('FE-COMP-ADDPLACECOL-029: a typed address without coordinates says the place will not be on the map (#2837)', () => {
+    setup()
+    const hint = /will not show on the map/
+    expect(screen.queryByText(hint)).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText('Street, City, Country'), { target: { value: 'Shibuya, Tokyo' } })
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText('Latitude (e.g. 48.8566)'), { target: { value: '35.66' } })
+    fireEvent.change(screen.getByPlaceholderText('Longitude (e.g. 2.3522)'), { target: { value: '0' } })
+    expect(screen.queryByText(hint)).toBeNull()
   })
 })

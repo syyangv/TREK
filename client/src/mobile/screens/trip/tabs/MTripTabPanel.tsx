@@ -1,4 +1,6 @@
 import type { MTripTabPanelProps } from '../MTripShell'
+import { lazyWithRetry } from '../../../../utils/lazyWithRetry'
+import { LazyPanel } from '../../../../pages/tripPlanner/LazyPanel'
 import { TabScroller } from './tabChrome'
 import MTransportsTab from './MTransportsTab'
 import MBookingsTab from './MBookingsTab'
@@ -6,7 +8,12 @@ import MCostsTab from './MCostsTab'
 import MFilesTab from './MFilesTab'
 import MCollabTab from './MCollabTab'
 import MListsTab from './MListsTab'
+import MRoadtripTab from '../roadtrip/MRoadtripTab'
+import MJourneyDetail from '../../journey/MJourneyDetail'
 import PluginFrame from '../../../../components/Plugins/PluginFrame'
+
+// The desktop's tour editor, map stage included: loaded the first time a large screen opens the tab.
+const MTourWorkspace = lazyWithRetry(() => import('../tours/MTourWorkspace'))
 
 /**
  * Routes the active non-plan trip tab to its panel. `tab` is the legacy id the
@@ -55,6 +62,26 @@ export default function MTripTabPanel({ planner, shell, tab }: MTripTabPanelProp
       return <MCollabTab planner={planner} shell={shell} />
     case 'listen':
       return <MListsTab planner={planner} shell={shell} />
+    // The only tab with two halves of its own: the chain, or the same map showing
+    // the stage. Both are this one component, because they share a stage and the
+    // switch between them must not lose it.
+    case 'roadtrip':
+      return <MRoadtripTab planner={planner} shell={shell} tab={tab} />
+    // Only ever reached on a large screen: the shell sends a phone back to the plan.
+    case 'tour-planner':
+      return (
+        <LazyPanel id="m-tour-workspace">
+          <MTourWorkspace planner={planner} />
+        </LazyPanel>
+      )
+    // The journal the trip links: the Journey addon's own phone screen, moved
+    // below the trip's floating top controls: its bars measure from --m-safe-top.
+    case 'journal':
+      return planner.journalId == null ? null : (
+        <div className="absolute inset-0 overflow-hidden [--m-safe-top:calc(var(--m-safe-t,env(safe-area-inset-top,0px))+62px)]">
+          <MJourneyDetail journeyId={planner.journalId} embedded />
+        </div>
+      )
     default:
       return <TabScroller>{null}</TabScroller>
   }

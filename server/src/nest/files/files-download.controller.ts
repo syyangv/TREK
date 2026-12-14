@@ -1,10 +1,14 @@
+import { ADDON_IDS } from '../../addons';
+import { addonOffMessage } from '../addons/addons.constants';
+import { AddonsService } from '../addons/addons.service';
+import { Public } from '../auth-core/public.decorator';
+import { contentDisposition } from '../common/content-disposition';
+import { StorageService } from '../storage/storage.service';
+import { FilesService } from './files.service';
 import { Controller, Get, HttpException, Param, Req, Res } from '@nestjs/common';
+
 import type { Request, Response } from 'express';
 import path from 'path';
-import { FilesService } from './files.service';
-import { contentDisposition } from '../common/content-disposition';
-import { Public } from '../auth/public.decorator';
-import { StorageService } from '../storage/storage.service';
 
 /**
  * GET /api/trips/:tripId/files/:id/download — authenticated file download.
@@ -14,7 +18,9 @@ import { StorageService } from '../storage/storage.service';
  * the legacy authenticateDownload helper. Byte-identical to the legacy route:
  * 401 token, 404 trip/file, .pkpass served inline for Wallet. Bytes come from
  * storage.sendToResponse, whose local branch is the root-relative res.sendFile
- * form this route needs under the ExpressAdapter.
+ * form this route needs under the ExpressAdapter. A trip that has Documents off
+ * still serves the files of its bookings, places, expenses, notes and messages,
+ * and answers 404 "Documents addon is not enabled" for the rest.
  */
 @Public('authenticates itself: the download link carries a short-lived ?token the client mints')
 @Controller('api/trips/:tripId/files')
@@ -22,8 +28,10 @@ export class FilesDownloadController {
   constructor(
     private readonly files: FilesService,
     private readonly storage: StorageService,
+    private readonly addons: AddonsService,
   ) {}
 
+  // response-contract-exempt: streams the file through @Res(), there is no JSON body to check.
   @Get(':id/download')
   async download(
     @Req() req: Request,
@@ -31,19 +39,19 @@ export class FilesDownloadController {
     @Param('tripId') tripId: string,
     @Param('id') id: string,
   ): Promise<void> {
-    const auth = this.files.authenticateDownload(req);
-    if ('error' in auth) {
-      throw new HttpException({ error: auth.error }, auth.status);
-    }
+    const auth = await this.files.authenticateDownload(req);
 
-    const trip = this.files.verifyTripAccess(tripId, auth.userId);
+    const trip = await this.files.verifyTripAccess(tripId, auth.userId);
     if (!trip) {
       throw new HttpException({ error: 'Trip not found' }, 404);
     }
 
-    const file = this.files.getFileById(id, tripId);
+    const file = await this.files.getFileById(id, tripId);
     if (!file) {
       throw new HttpException({ error: 'File not found' }, 404);
+    }
+    if (!(await this.addons.isEnabledForTrip(trip.id, ADDON_IDS.DOCUMENTS)) && !(await this.files.isAttached(file))) {
+      throw new HttpException({ error: addonOffMessage(ADDON_IDS.DOCUMENTS) }, 404);
     }
 
     // basename() tolerates a stray prefixed row (legacy rows sometimes stored
@@ -64,13 +72,14 @@ export class FilesDownloadController {
         : ext === '.pkpasses'
           ? 'application/vnd.apple.pkpasses'
           : null;
-    await this.storage.sendToResponse(
-      'files',
-      name,
-      res,
-      walletMime
-        ? { contentType: walletMime, disposition: contentDisposition(path.basename(file.original_name || name), 'inline') }
-        : undefined,
-    );
+    const originalName = path.basename(file.original_name || name);
+    // A saved mail (.eml, attached by the booking import) carries the sender's
+    // HTML, so it is always handed over as a download and never shown inline.
+    const opts = walletMime
+      ? { contentType: walletMime, disposition: contentDisposition(originalName, 'inline') }
+      : ext === '.eml'
+        ? { contentType: 'message/rfc822', disposition: contentDisposition(originalName, 'attachment') }
+        : undefined;
+    await this.storage.sendToResponse('files', name, res, opts);
   }
 }

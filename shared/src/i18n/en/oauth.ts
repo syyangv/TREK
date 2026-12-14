@@ -83,10 +83,11 @@ const oauth: TranslationStrings = {
   'oauth.authorize.loginButton': 'Sign in to TREK',
   'oauth.authorize.requestLabel': 'Authorization Request',
   'oauth.authorize.requestDescription': 'This application is requesting access to your TREK account.',
+  'oauth.authorize.verifiedHost': 'Verified domain: {host}',
   'oauth.authorize.trustNote': 'Only grant access to applications you trust. Your data stays on your server.',
   'oauth.authorize.selectScope': 'Select at least one scope',
-  'oauth.authorize.approveOneScope': 'Approve ({count} scope)',
-  'oauth.authorize.approveManyScopes': 'Approve ({count} scopes)',
+  'oauth.authorize.approveScopes': 'Approve ({count} scopes)',
+  'oauth.authorize.approveScopes.one': 'Approve ({count} scope)',
   'oauth.authorize.approveAccess': 'Approve Access',
   'oauth.authorize.deny': 'Deny',
   'oauth.authorize.choosePermissions': 'Choose which permissions to grant',
@@ -94,11 +95,6 @@ const oauth: TranslationStrings = {
   'oauth.authorize.alwaysIncluded': 'Always included',
   'oauth.authorize.alwaysTool.listTrips': 'List your trips so the AI can discover trip IDs',
   'oauth.authorize.alwaysTool.getTripSummary': 'Read a trip overview needed to use any other tool',
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
   'oauth.scope.group.files': 'Files',
   'oauth.scope.group.settings': 'Settings',
   'oauth.scope.files:read.label': 'View trip files',
@@ -119,5 +115,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': 'Run plugin tools',
   'oauth.scope.plugins:use.description':
     'Let this client call tools published by the plugins an administrator installed and approved. Each plugin acts with the access it was already granted, not with the scopes on this token',
+  'oauth.scope.group.memories': 'Photo libraries',
+  'oauth.scope.memories:read.label': 'Browse photo libraries',
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys',
 };
 export default oauth;

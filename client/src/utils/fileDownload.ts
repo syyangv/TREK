@@ -1,5 +1,9 @@
 import { getCachedBlob } from '../db/offlineDb'
 import { isEffectivelyOffline } from '../sync/networkMode'
+import { isIosStandalone } from './iosDevice'
+import { isNativeApp } from '../native/platform'
+import { fileNameFromUrl, openNativeFile, shareFile } from '../native/nativeFiles'
+import { reportNativeFailure } from '../native/reportFailure'
 
 // MIME types safe to open inline (will not execute script in any browser).
 // Everything else (text/html, image/svg+xml, text/javascript, …) is forced to
@@ -35,20 +39,51 @@ function triggerAnchorDownload(blobUrl: string, filename?: string): void {
   setTimeout(() => { URL.revokeObjectURL(blobUrl); a.remove() }, 100)
 }
 
-// navigator.standalone is true only on iOS when running as an
-// add-to-home-screen PWA. In that context, target="_blank" hands off to
-// Safari, which cannot access blob URLs sandboxed to the WebView.
-function isIosStandalone(): boolean {
-  return (navigator as any).standalone === true
+// How long a live download may take before a copy stored for offline use is
+// served instead. Without a stored copy the live download keeps going as long
+// as it takes, since there is nothing better to show.
+const STORED_COPY_WAIT_MS = 5000
+
+// A network failure (the request or the body read rejected) serves the stored
+// copy when there is one. After our own abort the stored copy is already being
+// served, so the error only has to end this read.
+async function storedCopyOr(url: string, err: unknown, signal: AbortSignal): Promise<Blob> {
+  if (signal.aborted) throw err
+  const cached = await getCachedBlob(url)
+  if (cached) return cached
+  throw err
+}
+
+async function readLive(url: string, signal: AbortSignal): Promise<Blob> {
+  let resp: Response
+  try {
+    resp = await fetch(url, { credentials: 'include', signal })
+  } catch (err) {
+    // Genuine network failure: the fetch itself rejected (offline, or a flaky
+    // link even though navigator.onLine is true). Serve the pre-downloaded copy.
+    return storedCopyOr(url, err, signal)
+  }
+  // The server answered: a non-ok status (401/403/404/…) is a real error and must
+  // surface, not be masked by a stale cached copy.
+  if (!resp.ok) throw new Error(resp.status === 401 ? 'Unauthorized' : `HTTP ${resp.status}`)
+  try {
+    return await resp.blob()
+  } catch (err) {
+    // The connection broke while the body was still arriving.
+    return storedCopyOr(url, err, signal)
+  }
 }
 
 /**
  * Resolves a protected file to a Blob, preferring the live server but falling
  * back to the offline cache (pre-downloaded by the trip sync manager). This is
  * what lets attachments open in a PWA / airplane mode. When offline we go
- * straight to the cache; when online we fetch live and only fall back if the
- * network actually fails — which also covers flaky links where navigator.onLine
- * still reports true ("sometimes it works, sometimes it doesn't").
+ * straight to the cache; when online we fetch live and fall back if the
+ * network fails, which also covers flaky links where navigator.onLine still
+ * reports true ("sometimes it works, sometimes it doesn't"). A stalled link
+ * never rejects, so once the live download has run for STORED_COPY_WAIT_MS the
+ * stored copy, if there is one, is served and the download aborted. The cache
+ * is only read then, so a quick HTTP error still surfaces on its own.
  */
 async function getFileBlob(url: string): Promise<Blob> {
   assertRelativeUrl(url)
@@ -57,20 +92,27 @@ async function getFileBlob(url: string): Promise<Blob> {
     if (cached) return cached
     throw new Error('File not available offline')
   }
-  let resp: Response
+  // A controller and a timer rather than AbortSignal.timeout, which Safari only
+  // has from 16 on.
+  const live = new AbortController()
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const storedAfterWait = new Promise<Blob>((resolve) => {
+    timer = setTimeout(() => {
+      void getCachedBlob(url).then((cached) => {
+        // Nothing stored: keep waiting on the live download, as before.
+        if (!cached || settled) return
+        resolve(cached)
+        live.abort()
+      })
+    }, STORED_COPY_WAIT_MS)
+  })
   try {
-    resp = await fetch(url, { credentials: 'include' })
-  } catch (err) {
-    // Genuine network failure — the fetch itself rejected (offline, or a flaky
-    // link even though navigator.onLine is true). Serve the pre-downloaded copy.
-    const cached = await getCachedBlob(url)
-    if (cached) return cached
-    throw err
+    return await Promise.race([readLive(url, live.signal), storedAfterWait])
+  } finally {
+    settled = true
+    clearTimeout(timer)
   }
-  // The server answered: a non-ok status (401/403/404/…) is a real error and must
-  // surface, not be masked by a stale cached copy.
-  if (!resp.ok) throw new Error(resp.status === 401 ? 'Unauthorized' : `HTTP ${resp.status}`)
-  return await resp.blob()
 }
 
 /**
@@ -80,6 +122,10 @@ async function getFileBlob(url: string): Promise<Blob> {
  * in the same tick can abort the download in other browsers.
  */
 export function downloadBlob(blob: Blob, filename: string): void {
+  if (isNativeApp()) {
+    shareFile(blob, filename).catch(reportNativeFailure)
+    return
+  }
   const blobUrl = URL.createObjectURL(blob)
   triggerAnchorDownload(blobUrl, filename)
 }
@@ -93,6 +139,7 @@ export function downloadBlob(blob: Blob, filename: string): void {
  */
 export async function downloadFile(url: string, filename?: string): Promise<void> {
   const blob = await getFileBlob(url)
+  if (isNativeApp()) return shareFile(blob, filename ?? fileNameFromUrl(url))
   const blobUrl = URL.createObjectURL(blob)
   triggerAnchorDownload(blobUrl, filename)
 }
@@ -116,6 +163,9 @@ export async function downloadFile(url: string, filename?: string): Promise<void
  */
 export async function openFile(url: string, filename?: string): Promise<void> {
   const blob = await getFileBlob(url)
+  // A blob tab has nowhere to open inside the app: the system's viewer shows it,
+  // or the share sheet where the app has none.
+  if (isNativeApp()) return openNativeFile(blob, filename ?? fileNameFromUrl(url))
   const blobUrl = URL.createObjectURL(blob)
 
   // Force download for MIME types that can execute script when rendered inline
@@ -124,7 +174,8 @@ export async function openFile(url: string, filename?: string): Promise<void> {
     return
   }
 
-  // iOS PWA: target="_blank" would open Safari, which can't access the blob
+  // iOS PWA: target="_blank" hands off to Safari, which cannot reach a blob URL
+  // sandboxed to the installed app's WebView.
   if (isIosStandalone()) {
     triggerAnchorDownload(blobUrl, filename)
     return

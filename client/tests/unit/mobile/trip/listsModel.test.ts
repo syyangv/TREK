@@ -1,27 +1,27 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
-  PRIORITY_COLOR,
-  PRIORITY_LABEL,
-  PRIORITY_LEVELS,
-  filterTodoItems,
   formatWeight,
   groupPackingItems,
   isLastCustomItemInCategory,
   isPackingPlaceholder,
-  isTodoOverdue,
   packingCategoryOrder,
   packingHasCompanions,
   packingItemWeight,
   packingProgress,
   packingStatusFiltered,
   packingViewItems,
+} from '../../../../src/components/Packing/packingListModel';
+import { PACKING_PLACEHOLDER_NAME } from '../../../../src/components/Packing/packingListPanel.constants';
+import {
+  filterTodoItems,
+  isTodoOverdue,
   sortTodoRows,
   todoCategories,
   todoCategoryOpenCount,
   todoCounts,
-} from '../../../../src/mobile/screens/trip/tabs/listsModel';
+} from '../../../../src/components/Todo/todoListModel';
+import { PRIORITY_COLOR, PRIORITY_LABEL, PRIORITY_LEVELS } from '../../../../src/mobile/screens/trip/tabs/listsModel';
 import { STATUS_COLOR } from '../../../../src/mobile/screens/trip/tabs/tabModel';
-import { PACKING_PLACEHOLDER_NAME } from '../../../../src/components/Packing/packingListPanel.constants';
 import { buildPackingItem, buildTodoItem } from '../../../helpers/factories';
 
 // FE-MOB-LSTM-001 to FE-MOB-LSTM-021
@@ -30,18 +30,18 @@ const TODAY = '2026-07-15';
 
 describe('listsModel — packing', () => {
   it('FE-MOB-LSTM-000: preserves sharing while loading and distinguishes resolved roster states', () => {
-    expect(packingHasCompanions('loading')).toBe(true)
-    expect(packingHasCompanions('solo')).toBe(false)
-    expect(packingHasCompanions('collaborative')).toBe(true)
-  })
+    expect(packingHasCompanions('loading')).toBe(true);
+    expect(packingHasCompanions('solo')).toBe(false);
+    expect(packingHasCompanions('collaborative')).toBe(true);
+  });
 
   it('FE-MOB-LSTM-001: packingViewItems splits the common pool from private items', () => {
     const common = buildPackingItem({ id: 1, is_private: 0 });
     const noFlag = buildPackingItem({ id: 2 });
     const personal = buildPackingItem({ id: 3, is_private: 1 });
 
-    expect(packingViewItems([common, noFlag, personal], 'common').map(i => i.id)).toEqual([1, 2]);
-    expect(packingViewItems([common, noFlag, personal], 'personal').map(i => i.id)).toEqual([3]);
+    expect(packingViewItems([common, noFlag, personal], 'common').map((i) => i.id)).toEqual([1, 2]);
+    expect(packingViewItems([common, noFlag, personal], 'personal').map((i) => i.id)).toEqual([3]);
   });
 
   it('FE-MOB-LSTM-002: packingCategoryOrder keeps first-appearance order and names the default bucket', () => {
@@ -59,9 +59,9 @@ describe('listsModel — packing', () => {
     const open = buildPackingItem({ id: 1, checked: 0 });
     const done = buildPackingItem({ id: 2, checked: 1 });
 
-    expect(packingStatusFiltered([open, done], 'all').map(i => i.id)).toEqual([1, 2]);
-    expect(packingStatusFiltered([open, done], 'open').map(i => i.id)).toEqual([1]);
-    expect(packingStatusFiltered([open, done], 'done').map(i => i.id)).toEqual([2]);
+    expect(packingStatusFiltered([open, done], 'all').map((i) => i.id)).toEqual([1, 2]);
+    expect(packingStatusFiltered([open, done], 'open').map((i) => i.id)).toEqual([1]);
+    expect(packingStatusFiltered([open, done], 'done').map((i) => i.id)).toEqual([2]);
   });
 
   it('FE-MOB-LSTM-004: groupPackingItems buckets by category in first-encounter order', () => {
@@ -72,7 +72,7 @@ describe('listsModel — packing', () => {
       buildPackingItem({ id: 4, category: 'Tech', checked: 0 }),
     ];
 
-    expect(groupPackingItems(items, 'all', 'General').map(g => [g.category, g.items.map(i => i.id)])).toEqual([
+    expect(groupPackingItems(items, 'all', 'General').map((g) => [g.category, g.items.map((i) => i.id)])).toEqual([
       ['Clothes', [1, 3]],
       ['General', [2]],
       ['Tech', [4]],
@@ -85,8 +85,8 @@ describe('listsModel — packing', () => {
       buildPackingItem({ id: 2, category: 'Tech', checked: 0 }),
     ];
 
-    expect(groupPackingItems(items, 'open', 'General').map(g => g.category)).toEqual(['Tech']);
-    expect(groupPackingItems(items, 'done', 'General').map(g => g.category)).toEqual(['Clothes']);
+    expect(groupPackingItems(items, 'open', 'General').map((g) => g.category)).toEqual(['Tech']);
+    expect(groupPackingItems(items, 'done', 'General').map((g) => g.category)).toEqual(['Clothes']);
     expect(groupPackingItems([], 'all', 'General')).toEqual([]);
   });
 
@@ -150,14 +150,14 @@ describe('listsModel — to-do', () => {
   const items = [open, mine, overdue, done];
 
   it('FE-MOB-LSTM-012: filterTodoItems applies the four smart filters', () => {
-    expect(filterTodoItems(items, 'all', 7, TODAY).map(i => i.id)).toEqual([1, 2, 3]);
-    expect(filterTodoItems(items, 'done', 7, TODAY).map(i => i.id)).toEqual([4]);
-    expect(filterTodoItems(items, 'my', 7, TODAY).map(i => i.id)).toEqual([2]);
-    expect(filterTodoItems(items, 'overdue', 7, TODAY).map(i => i.id)).toEqual([3]);
+    expect(filterTodoItems(items, 'all', 7, TODAY).map((i) => i.id)).toEqual([1, 2, 3]);
+    expect(filterTodoItems(items, 'done', 7, TODAY).map((i) => i.id)).toEqual([4]);
+    expect(filterTodoItems(items, 'my', 7, TODAY).map((i) => i.id)).toEqual([2]);
+    expect(filterTodoItems(items, 'overdue', 7, TODAY).map((i) => i.id)).toEqual([3]);
   });
 
   it('FE-MOB-LSTM-013: an unknown filter is treated as a category name', () => {
-    expect(filterTodoItems(items, 'Travel', 7, TODAY).map(i => i.id)).toEqual([1, 3, 4]);
+    expect(filterTodoItems(items, 'Travel', 7, TODAY).map((i) => i.id)).toEqual([1, 3, 4]);
     expect(filterTodoItems(items, 'Nope', 7, TODAY)).toEqual([]);
   });
 
@@ -168,9 +168,9 @@ describe('listsModel — to-do', () => {
 
   it('FE-MOB-LSTM-014: sortTodoRows floats overdue rows up and sinks done rows', () => {
     const sorted = sortTodoRows(items, null, TODAY);
-    expect(sorted.map(i => i.id)).toEqual([3, 1, 2, 4]);
+    expect(sorted.map((i) => i.id)).toEqual([3, 1, 2, 4]);
     // the input array stays untouched
-    expect(items.map(i => i.id)).toEqual([1, 2, 3, 4]);
+    expect(items.map((i) => i.id)).toEqual([1, 2, 3, 4]);
   });
 
   it('FE-MOB-LSTM-015: sortTodoRows only breaks ties by priority while the toggle is on', () => {
@@ -179,8 +179,8 @@ describe('listsModel — to-do', () => {
     const none = buildTodoItem({ id: 12, priority: 0 });
     const list = [p3, none, p1];
 
-    expect(sortTodoRows(list, null, TODAY).map(i => i.id)).toEqual([10, 12, 11]);
-    expect(sortTodoRows(list, 'priority', TODAY).map(i => i.id)).toEqual([11, 10, 12]);
+    expect(sortTodoRows(list, null, TODAY).map((i) => i.id)).toEqual([10, 12, 11]);
+    expect(sortTodoRows(list, 'priority', TODAY).map((i) => i.id)).toEqual([11, 10, 12]);
   });
 
   it('FE-MOB-LSTM-021: sortTodoRows orders by nearest due date, undated last, creation order untouched otherwise (#2205)', () => {
@@ -190,8 +190,8 @@ describe('listsModel — to-do', () => {
     const list = [inTwoDays, undated, tomorrow];
 
     // the issue's literal repro: created first, due later, must sort behind
-    expect(sortTodoRows(list, 'due', TODAY).map(i => i.id)).toEqual([21, 20, 22]);
-    expect(sortTodoRows(list, null, TODAY).map(i => i.id)).toEqual([20, 22, 21]);
+    expect(sortTodoRows(list, 'due', TODAY).map((i) => i.id)).toEqual([21, 20, 22]);
+    expect(sortTodoRows(list, null, TODAY).map((i) => i.id)).toEqual([20, 22, 21]);
   });
 
   it('FE-MOB-LSTM-016: todoCategories returns distinct categories alphabetically', () => {

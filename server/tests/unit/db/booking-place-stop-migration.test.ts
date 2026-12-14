@@ -1,176 +1,150 @@
 /**
- * Boot migration for the fork's booking-place stop behavior.
+ * `Migration20200101046710_a_booking_links_the_day_stop_it_creates` — the fork's
+ * booking-place stop repair, ported onto the MikroORM migration list.
  *
- * Before the booking dialog learned to create a day stop, it was possible to
- * save a dated booking with only `reservations.place_id`. Those rows must be
- * repaired on upgrade so Places does not keep presenting them as unplanned.
+ * Before the booking dialog learned to create a day stop, a dated booking could
+ * be saved with only `reservations.place_id`. The upgrade must reuse an existing
+ * same-day stop or append one and bind the booking, normalize links that point
+ * at a stop on another day/place, and drop a link whose stop belongs to another
+ * trip. Undated bookings and hotels are left alone.
  */
-import { backfillBookingPlaceStops, runMigrations, synchronizeBookingPlaceAssignments } from '../../../src/db/migrations';
-import { createTables } from '../../../src/db/schema';
+import { createMigrationOrm, migrateTo, pendingNames, rawExec, rawQuery } from '../../helpers/migration-step';
+import type { MikroORM } from '@mikro-orm/sqlite';
 
-import Database from 'better-sqlite3';
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-function makeLegacyDb(): Database.Database {
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA busy_timeout = 5000');
-  db.exec('PRAGMA foreign_keys = ON');
-  createTables(db);
+const TARGET = 'Migration20200101046710_a_booking_links_the_day_stop_it_creates';
 
-  // Seed the legacy rows after the database has reached the previous tip, then
-  // rewind exactly one slot so the test exercises an upgrade, not a fresh install.
-  runMigrations(db);
+let orm: MikroORM | undefined;
 
-  db.prepare("INSERT INTO users (id, username, email, password_hash) VALUES (1, 'u', 'u@example.test', 'x')").run();
-  db.prepare("INSERT INTO trips (id, user_id, title) VALUES (1, 1, 'San Francisco')").run();
-  db.prepare('INSERT INTO days (id, trip_id, day_number, date) VALUES (?, ?, ?, ?), (?, ?, ?, ?)').run(
-    7,
-    1,
-    7,
-    '2026-08-28',
-    9,
-    1,
-    9,
-    '2026-08-30',
-  );
-  db.prepare(
-    'INSERT INTO places (id, trip_id, name, lat, lng) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)',
-  ).run(
-    24,
-    1,
-    'J. P. Murphy Tennis Courts',
-    37.751,
-    -122.469,
-    25,
-    1,
-    'Lafayette Park tennis court',
-    37.792,
-    -122.426,
-    26,
-    1,
-    'Existing stop',
-    37.78,
-    -122.44,
-  );
-  // A pre-existing stop proves the migration appends rather than disturbing
-  // the user's current day-plan ordering.
-  db.prepare('INSERT INTO day_assignments (id, day_id, place_id, order_index) VALUES (?, ?, ?, ?)').run(1, 7, 26, 0);
-  db.prepare(
-    `
-    INSERT INTO reservations
-      (id, trip_id, day_id, place_id, assignment_id, title, reservation_time, status, type)
-    VALUES (?, ?, ?, ?, NULL, ?, ?, 'confirmed', 'event'),
-           (?, ?, ?, ?, NULL, ?, ?, 'confirmed', 'event')
-  `,
-  ).run(
-    10,
-    1,
-    7,
-    24,
-    'J. P. Murphy Tennis Courts',
-    '2026-08-28T16:30',
-    12,
-    1,
-    9,
-    25,
-    'Lafayette Park tennis court',
-    '2026-08-30T15:00',
-  );
-
-  // Rewind to just before published slot 201 (the original booking backfill).
-  // Pin the absolute version so later append-only migrations cannot skip it.
-  db.prepare('UPDATE schema_version SET version = ?').run(200);
-
-  return db;
+async function ormBeforeTarget(): Promise<MikroORM> {
+  const o = await createMigrationOrm();
+  const names = await pendingNames(o);
+  const index = names.indexOf(TARGET);
+  expect(index).toBeGreaterThan(0);
+  await migrateTo(o, names[index - 1]);
+  orm = o;
+  return o;
 }
 
-describe('booking place stop migration', () => {
-  it('repairs dated linked bookings and keeps existing day order', () => {
-    const db = makeLegacyDb();
-    try {
-      runMigrations(db);
+/** The rows the repair reads: one trip, two days, three places, one existing stop. */
+async function seed(): Promise<void> {
+  await rawExec(orm!, `INSERT INTO users (id, username, email, password_hash) VALUES (1, 'u', 'u@example.test', 'x')`);
+  await rawExec(orm!, `INSERT INTO trips (id, user_id, title) VALUES (1, 1, 'San Francisco'), (2, 1, 'Other trip')`);
+  await rawExec(
+    orm!,
+    `INSERT INTO days (id, trip_id, day_number, date) VALUES (7, 1, 7, '2026-08-28'), (9, 1, 9, '2026-08-30'), (11, 2, 1, '2026-09-01')`,
+  );
+  await rawExec(
+    orm!,
+    `INSERT INTO places (id, trip_id, name, lat, lng) VALUES
+       (24, 1, 'Tennis Courts', 37.751, -122.469),
+       (25, 1, 'Lafayette Park', 37.792, -122.426),
+       (26, 1, 'Existing stop', 37.78, -122.44),
+       (27, 2, 'Foreign place', 37.7, -122.4)`,
+  );
+  // A pre-existing stop proves the repair appends rather than disturbing order.
+  await rawExec(orm!, `INSERT INTO day_assignments (id, day_id, place_id, order_index) VALUES (1, 7, 26, 0)`);
+  // The stop a cross-trip link points at.
+  await rawExec(orm!, `INSERT INTO day_assignments (id, day_id, place_id, order_index) VALUES (2, 11, 27, 0)`);
+}
 
-      const links = db
-        .prepare(
-          `
-        SELECT r.id AS reservation_id, r.assignment_id, da.day_id, da.place_id, da.order_index
-          FROM reservations r
-          JOIN day_assignments da ON da.id = r.assignment_id
-         WHERE r.id IN (10, 12)
-         ORDER BY r.id
-      `,
-        )
-        .all();
-      expect(links).toEqual([
-        { reservation_id: 10, assignment_id: 2, day_id: 7, place_id: 24, order_index: 1 },
-        { reservation_id: 12, assignment_id: 3, day_id: 9, place_id: 25, order_index: 0 },
-      ]);
+const reservation = (id: number) =>
+  rawQuery<{ id: number; assignment_id: number | null; place_id: number | null; day_id: number | null }>(
+    orm!,
+    'SELECT id, assignment_id, place_id, day_id FROM reservations WHERE id = ?',
+    [id],
+  );
 
-      // Re-running the helper sees the links and creates nothing new.
-      expect(backfillBookingPlaceStops(db)).toBe(0);
-      expect(db.prepare('SELECT COUNT(*) AS count FROM day_assignments').get()).toEqual({ count: 3 });
-    } finally {
-      db.close();
-    }
+const assignmentsForDay = (dayId: number) =>
+  rawQuery<{ id: number; place_id: number; order_index: number }>(
+    orm!,
+    'SELECT id, place_id, order_index FROM day_assignments WHERE day_id = ? ORDER BY id',
+    [dayId],
+  );
+
+afterEach(async () => {
+  await orm?.close(true);
+  orm = undefined;
+});
+
+describe('the fork booking/day-stop repair migration', () => {
+  it('appends a stop for a dated place-linked booking and binds it', async () => {
+    await ormBeforeTarget();
+    await seed();
+    await rawExec(
+      orm!,
+      `INSERT INTO reservations (id, trip_id, title, status, type, day_id, place_id, assignment_id)
+       VALUES (1, 1, 'Tennis', 'confirmed', 'activity', 7, 24, NULL)`,
+    );
+    await migrateTo(orm!, TARGET);
+
+    const [row] = await reservation(1);
+    expect(row.assignment_id).not.toBeNull();
+    expect(row.place_id).toBe(24);
+    expect(row.day_id).toBe(7);
+
+    const stops = await assignmentsForDay(7);
+    expect(stops.map((s) => s.place_id)).toEqual([26, 24]);
+    // The existing stop keeps index 0; the appended one follows it.
+    expect(stops[0].order_index).toBe(0);
+    expect(stops[1].order_index).toBe(1);
   });
 
-  it('does not invent a day stop for undated or hotel bookings', () => {
-    const db = makeLegacyDb();
-    try {
-      db.prepare('INSERT INTO reservations (id, trip_id, place_id, title, status, type) VALUES (?, ?, ?, ?, ?, ?)').run(
-        13,
-        1,
-        26,
-        'Undated activity',
-        'confirmed',
-        'event',
-      );
-      db.prepare(
-        'INSERT INTO reservations (id, trip_id, day_id, place_id, title, status, type) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(14, 1, 7, 26, 'Hotel metadata', 'confirmed', 'hotel');
+  it('reuses an existing same-day stop instead of duplicating it', async () => {
+    await ormBeforeTarget();
+    await seed();
+    await rawExec(
+      orm!,
+      `INSERT INTO reservations (id, trip_id, title, status, type, day_id, place_id, assignment_id)
+       VALUES (2, 1, 'Existing', 'confirmed', 'activity', 7, 26, NULL)`,
+    );
+    await migrateTo(orm!, TARGET);
 
-      runMigrations(db);
-
-      const untouched = db.prepare('SELECT id, assignment_id FROM reservations WHERE id IN (13, 14) ORDER BY id').all();
-      expect(untouched).toEqual([
-        { id: 13, assignment_id: null },
-        { id: 14, assignment_id: null },
-      ]);
-    } finally {
-      db.close();
-    }
+    const [row] = await reservation(2);
+    expect(row.assignment_id).toBe(1);
+    expect((await assignmentsForDay(7)).map((s) => s.place_id)).toEqual([26]);
   });
 
-  it('reruns after the original backfill and repairs rows created later', () => {
-    const db = makeLegacyDb();
-    try {
-      runMigrations(db);
+  it('normalizes a link that disagrees with its stop and clears a foreign-trip link', async () => {
+    await ormBeforeTarget();
+    await seed();
+    await rawExec(
+      orm!,
+      `INSERT INTO reservations (id, trip_id, title, status, type, day_id, place_id, assignment_id)
+       VALUES (3, 1, 'Mismatched', 'confirmed', 'activity', 9, 25, 1),
+              (4, 1, 'Foreign', 'confirmed', 'activity', 7, 24, 2)`,
+    );
+    await migrateTo(orm!, TARGET);
 
-      // Simulate Alice Marble being imported after the first backfill migration
-      // already ran: only the newly appended tail should need to repair it.
-      db.prepare(
-        `INSERT INTO reservations
-          (id, trip_id, day_id, place_id, assignment_id, title, status, type)
-         VALUES (?, ?, ?, ?, NULL, ?, 'confirmed', 'event')`,
-      ).run(15, 1, 7, 24, 'Alice Marble');
+    // 3 pointed at stop 1 while naming another place and day: the stop wins.
+    const [mismatched] = await reservation(3);
+    expect(mismatched).toMatchObject({ assignment_id: 1, place_id: 26, day_id: 7 });
 
-      // Also prove an older contradictory pair is normalized to the assignment.
-      db.prepare(
-        `INSERT INTO reservations
-          (id, trip_id, day_id, place_id, assignment_id, title, status, type)
-         VALUES (?, ?, ?, ?, ?, ?, 'confirmed', 'event')`,
-      ).run(16, 1, 9, 25, 1, 'Mismatched stop');
+    // 4 pointed at a stop of trip 2: the link is cleared, then repaired onto a
+    // stop of its own trip.
+    const [foreign] = await reservation(4);
+    expect(foreign.place_id).toBe(24);
+    expect(foreign.day_id).toBe(7);
+    expect(foreign.assignment_id).not.toBe(2);
+    const stop = (await assignmentsForDay(7)).find((s) => s.id === foreign.assignment_id);
+    expect(stop?.place_id).toBe(24);
+  });
 
-      // Slot 204 is the published follow-up booking repair.
-      db.prepare('UPDATE schema_version SET version = ?').run(203);
-      runMigrations(db);
+  it('leaves an undated booking and a hotel alone', async () => {
+    await ormBeforeTarget();
+    await seed();
+    await rawExec(
+      orm!,
+      `INSERT INTO reservations (id, trip_id, title, status, type, day_id, place_id, assignment_id)
+       VALUES (5, 1, 'Undated', 'confirmed', 'activity', NULL, 24, NULL),
+              (6, 1, 'Hotel', 'confirmed', 'hotel', 7, 24, NULL)`,
+    );
+    await migrateTo(orm!, TARGET);
 
-      expect(db.prepare('SELECT assignment_id FROM reservations WHERE id = 15').get()).toEqual({ assignment_id: 2 });
-      expect(db.prepare('SELECT place_id, day_id FROM reservations WHERE id = 16').get()).toEqual({ place_id: 26, day_id: 7 });
-      expect(synchronizeBookingPlaceAssignments(db)).toBe(0);
-    } finally {
-      db.close();
-    }
+    expect((await reservation(5))[0].assignment_id).toBeNull();
+    expect((await reservation(6))[0].assignment_id).toBeNull();
+    // Neither one added a stop.
+    expect((await assignmentsForDay(7)).map((s) => s.place_id)).toEqual([26]);
   });
 });

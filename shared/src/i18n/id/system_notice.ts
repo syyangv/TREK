@@ -9,16 +9,17 @@ const system_notice: TranslationStrings = {
   'system_notice.welcome_v1.highlight_plan': 'Itinerari harian untuk setiap perjalanan',
   'system_notice.welcome_v1.highlight_share': 'Berkolaborasi dengan teman perjalanan',
   'system_notice.welcome_v1.highlight_offline': 'Bekerja offline di ponsel',
-  'system_notice.dev_test_modal.title': '[Dev] Test notice',
-  'system_notice.dev_test_modal.body': 'This is a dev-only test notice.',
+  'system_notice.dev_test_modal.title': '[Dev] Pemberitahuan uji',
+  'system_notice.dev_test_modal.body': 'Ini adalah pemberitahuan uji khusus dev.',
   'system_notice.thank_you_support.title': 'Terima kasih telah memakai TREK',
   'system_notice.thank_you_support.body':
     'Sekadar ucapan terima kasih singkat karena telah memasang TREK — ini benar-benar berarti banyak bagi saya.\n\nSaya seorang developer solo dan membangun TREK di waktu luang. Awalnya hanya alat kecil untuk perjalanan saya sendiri, dan sejujurnya saya terharu dengan dukungan serta minat dari komunitas sejak saat itu. TREK dibuat dengan sepenuh hati dari saya — tetapi juga berkat banyak kontributor eksternal hebat yang telah membantu membentuknya.\n\n**TREK bersifat open source dan sepenuhnya gratis — dan akan selalu begitu, selamanya. Tanpa paket berbayar, tanpa langganan, tanpa syarat tersembunyi. Saya janji.**\n\nJika TREK bermanfaat bagimu dan kamu ingin mendukung pengembangannya, secangkir kopi kecil sungguh membantu saya untuk terus membangun — sama sekali tanpa paksaan, tapi setiap cangkir membuat malam-malam panjang ini tetap berjalan.\n\nTerima kasih telah berada di sini.\n\n— Maurice',
   'system_notice.thank_you_support.highlight_opensource': '100% open source di GitHub',
   'system_notice.thank_you_support.highlight_free': 'Gratis selamanya — tanpa paket berbayar',
   'system_notice.thank_you_support.highlight_community': 'Dibangun bersama komunitas',
-  'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
+  'system_notice.thank_you_support.cta_bmc': 'Traktir Kopi',
   'system_notice.thank_you_support.cta_kofi': 'Dukung di Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Bulanan di Patreon',
   'system_notice.pager.prev': 'Pemberitahuan sebelumnya',
   'system_notice.pager.next': 'Pemberitahuan berikutnya',
   'system_notice.pager.counter': '{current} / {total}',
@@ -54,40 +55,42 @@ const system_notice: TranslationStrings = {
   'system_notice.v3014_whitespace_collision.title': 'Tindakan diperlukan: konflik akun pengguna',
   'system_notice.v3014_whitespace_collision.body':
     'Pembaruan 3.0.14 mendeteksi satu atau lebih konflik nama pengguna atau email yang disebabkan oleh spasi di awal atau akhir nilai yang tersimpan. Akun yang terpengaruh telah diganti nama secara otomatis. Periksa log server untuk baris yang dimulai dengan **[migration] WHITESPACE COLLISION** guna mengidentifikasi akun mana yang perlu ditinjau.',
-  'system_notice.release_400.eyebrow': 'Pembaruan terpasang',
-  'system_notice.release_400.tag': 'Rilis',
-  'system_notice.release_400.headline': 'Rilis terbesar yang pernah ada di TREK.',
-  'system_notice.release_400.intro':
-    'TREK kini punya ponsel, dan sebuah buku. Sembilan belas orang menulis rilis ini — dan sekitar seratus lima puluh laporan bug ikut diperbaiki.',
-  'system_notice.release_400.feature_mobile_title': 'TREK kini mobile',
-  'system_notice.release_400.feature_mobile_body':
-    'Semua di bawah 768px kini antarmuka tersendiri — dock kaca, sheet sendiri, perencana perjalanan sendiri. Buka TREK di ponsel Anda.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'PDF Journey berubah jadi perancang buku foto. Ia menata bukunya saat Anda minta, lalu menyingkir.',
-  'system_notice.release_400.feature_vacay_title': 'Vacay belajar sisanya',
-  'system_notice.release_400.feature_vacay_body':
-    'Setengah hari, hari pengganti dan fleksibel, libur sekolah di kalender — dan tahun cuti yang tak harus mulai Januari.',
-  'system_notice.release_400.feature_places_title': 'Tempat tampil sendiri, file pindah keluar',
-  'system_notice.release_400.feature_places_body':
-    'Gambar dan deskripsi terisi sendiri sebelum Anda menyimpan tempat. Dan unggahan Anda tak harus lagi tinggal di disk tempat TREK berjalan.',
-  'system_notice.release_400.footnote':
-    'Dan ini baru empat di antaranya. 4.0.0 membawa beberapa ratus perubahan lain, dari Collections dan Atlas sampai seluruh server di baliknya.',
-  'system_notice.release_400.note_eyebrow': 'Catatan dari maintainer',
-  'system_notice.release_400.note_title': 'Terima kasih telah memakai TREK.',
-  'system_notice.release_400.note_body':
-    'TREK dimulai sebagai alat kecil untuk perjalanan saya sendiri, ditulis di waktu luang. Sampai sekarang masih begitu: malam hari, akhir pekan, jam-jam di sela pekerjaan penuh waktu.\n\nDulu hanya saya sendiri. Sekarang tidak lagi — sembilan belas orang merilis versi ini, dan ribuan dari kalian datang dengan bintang, issue, terjemahan dan pull request. Saya bersyukur atas setiap bagiannya.',
-  'system_notice.release_400.promise_label': 'Janjinya',
-  'system_notice.release_400.promise_text':
-    'Sisi open source TREK tetap gratis, selamanya. Tanpa paket berbayar, tanpa langganan, tanpa syarat tersembunyi. Saya janji.',
-  'system_notice.release_400.note_body_after':
-    '4.0.0 menghabiskan berminggu-minggu malam larut — aplikasi ponsel, perancang buku, migrasi server, sebagian besar ditulis antara pukul dua belas dan dua. Bukan keluhan: saya senang membangun ini. Ini cuma jawaban jujur bagaimana rilis sebesar ini keluar dari proyek waktu luang.',
-  'system_notice.release_400.note_closing': 'Terima kasih telah berada di sini.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Dukungan itulah yang membuat semua ini berjalan — server, domain, dan malam-malam larut yang berubah jadi rilis seperti ini. Jika TREK berarti bagimu, secangkir kopi adalah cara paling langsung untuk menjaganya tetap jalan.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Dukung di Ko-fi',
+  'system_notice.release_notes.eyebrow': 'Pembaruan terpasang',
+  'system_notice.release_notes.headline': 'Tempat Anda, dunia Anda, cerita Anda.',
+  'system_notice.release_notes.intro':
+    'Koleksi kini menjadi Tempatku, perjalanan Anda berputar di atas globe, dan Jurnal perjalanan Anda kini bisa menemukan pembaca.',
+  'system_notice.release_notes.features_label': 'Sorotan utama',
+  'system_notice.release_notes.features_aside': 'Masih banyak lagi',
+  'system_notice.release_notes.feature_places_title': 'Semua tempat dalam satu pustaka',
+  'system_notice.release_notes.feature_places_body':
+    'Tempat dari semua perjalanan dan daftar Anda, lengkap dengan catatan, kunjungan, dan foto. Duplikat digabung dengan opsi urungkan.',
+  'system_notice.release_notes.feature_atlas_title': 'Atlas Anda di globe 3D',
+  'system_notice.release_notes.feature_atlas_body':
+    'Rute penerbangan dari pemesanan Anda, wilayah, lencana, dan linimasa tempat yang pernah Anda kunjungi.',
+  'system_notice.release_notes.feature_journey_title': 'Jurnal perjalanan untuk pembaca Anda',
+  'system_notice.release_notes.feature_journey_body':
+    'Tautan publik dengan kata sandi dan masa berlaku, jumlah tayangan, dan komentar tamu.',
+  'system_notice.release_notes.footnote':
+    'Ditambah peta MapLibre, PostgreSQL 19, aplikasi yang diperbarui di ponsel dan desktop, serta 19 perbaikan keamanan.',
+  'system_notice.release_notes.notes_label': 'Catatan rilis',
+  'system_notice.release_notes.note_eyebrow': 'Catatan dari maintainer',
+  'system_notice.release_notes.note_title': 'Kalianlah alasan saya terus membangun TREK.',
+  'system_notice.release_notes.note_body':
+    'TREK bermula sebagai alat kecil untuk perjalanan saya sendiri, dibuat sepulang kerja. Hampir semua yang Anda pakai hari ini lahir larut malam, di akhir pekan, atau di kereta, di sela pekerjaan penuh waktu, dan saya sering bertanya-tanya apakah akan ada yang membukanya.',
+  'system_notice.release_notes.promise_label': 'Janjinya',
+  'system_notice.release_notes.promise_lead': 'TREK tetap gratis, selamanya.',
+  'system_notice.release_notes.promise_text':
+    'Setiap fitur, setiap pembaruan, untuk semua orang. Tanpa paket berbayar, tanpa langganan, tanpa syarat tersembunyi.',
+  'system_notice.release_notes.note_body_after':
+    'Lalu Anda datang, ribuan orang: dengan bintang, laporan bug, terjemahan, dan pull request dari orang yang belum pernah saya temui. Rasanya masih belum benar-benar nyata.',
+  'system_notice.release_notes.note_closing': 'Terima kasih sudah ada di sini. Maurice',
+  'system_notice.release_notes.support_label': 'Terwujud berkat Anda',
+  'system_notice.release_notes.support_lead': 'TREK hanya ada berkat donasi.',
+  'system_notice.release_notes.support_text':
+    'Donasi itu membayar server dan memberi saya waktu untuk terus membangunnya. Satu kopi saja sudah membantu menjaga TREK tetap gratis untuk semua orang.',
+  'system_notice.release_notes.cta_bmc': 'Traktir aku kopi',
+  'system_notice.release_notes.cta_kofi': 'Dukung di Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Bulanan di Patreon',
+  'system_notice.release_notes.apps_title': 'TREK kini ada di ponsel Anda',
 };
 export default system_notice;

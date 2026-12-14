@@ -8,7 +8,7 @@ const day: TranslationStrings = {
   'day.sunset': 'Δύση',
   'day.hourlyForecast': 'Ωριαία Πρόγνωση',
   'day.climateHint':
-    'Ιστορικοί μέσοι όροι — η πραγματική πρόγνωση είναι διαθέσιμη εντός 16 ημερών από αυτή την ημερομηνία.',
+    'Ιστορικοί μέσοι όροι: η πραγματική πρόγνωση είναι διαθέσιμη εντός 16 ημερών από αυτή την ημερομηνία.',
   'day.noWeather': 'Δεν υπάρχουν διαθέσιμα δεδομένα καιρού. Προσθέστε μια τοποθεσία με συντεταγμένες.',
   'day.weatherFor': 'Πρόγνωση για {name}',
   'day.overview': 'Ημερήσια Επισκόπηση',
@@ -20,10 +20,9 @@ const day: TranslationStrings = {
   'day.checkIn': 'Check-in',
   'day.checkInUntil': 'Έως',
   'day.checkOut': 'Check-out',
+  'day.openStayBooking': 'Άνοιγμα κράτησης',
   'day.confirmation': 'Επιβεβαίωση',
   'day.editAccommodation': 'Επεξεργασία διαμονής',
   'day.reservations': 'Κρατήσεις',
-  'day.plan': 'Πρόγραμμα',
-  'day.noPlannedItems': 'Δεν έχει προγραμματιστεί τίποτα για αυτήν την ημέρα',
 };
 export default day;

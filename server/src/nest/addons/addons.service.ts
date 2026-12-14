@@ -1,12 +1,33 @@
-import { Injectable } from '@nestjs/common';
 import { ADDON_IDS } from '../../addons';
-import { DatabaseService } from '../database/database.service';
-import type { Addon } from '../../types';
-import { getPhotoProviderConfig } from '../memories/memories.helpers';
+import { readEnv } from '../../app-config';
+import { Addons } from '../../db/entities/Addons.entity';
+import { AppSettings } from '../../db/entities/AppSettings.entity';
+import { PhotoProviderFields } from '../../db/entities/PhotoProviderFields.entity';
+import { PhotoProviders } from '../../db/entities/PhotoProviders.entity';
+import { TripAddonOverrides } from '../../db/entities/TripAddonOverrides.entity';
+import { Users } from '../../db/entities/Users.entity';
+import type { AddonsRepository } from '../../db/repositories/Addons.repository';
+import type { AppSettingsRepository } from '../../db/repositories/AppSettings.repository';
+import type {
+  PhotoProviderFieldsRepository,
+  PhotoProviderFieldRow,
+} from '../../db/repositories/PhotoProviderFields.repository';
+import type { PhotoProvidersRepository, PhotoProviderRow } from '../../db/repositories/PhotoProviders.repository';
+import type { TripAddonOverridesRepository } from '../../db/repositories/TripAddonOverrides.repository';
+import type { UsersRepository } from '../../db/repositories/Users.repository';
+import { readAppSetting } from '../common/app-settings.registry';
+import { getPhotoProviderConfig } from '../common/photo-provider-config';
+import { readTransitProvider, writeTransitProvider } from '../common/transit-provider';
+import { UnitOfWork } from '../database/unit-of-work';
+import { resolveApiKey, type ApiKeySource } from '../settings/instance-api-keys';
+import { isTripAddonRow } from './addons.constants';
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { Injectable } from '@nestjs/common';
+import type { TransitProvider } from '@trek/shared';
 
 /**
  * Thin wrapper around the enabled-addons + photo-provider read that the legacy
- * inline `GET /api/addons` handler performed (server/src/app.ts). The SQL,
+ * inline `GET /api/addons` handler performed (server/src/app.ts). The
  * ordering, boolean coercions and the merged photo-provider entries are
  * reproduced 1:1 so the body is byte-identical for the client.
  *
@@ -15,66 +36,221 @@ import { getPhotoProviderConfig } from '../memories/memories.helpers';
  * bag-tracking and collab-features flags. The boolean polarities differ on
  * purpose — bag tracking is opt-in (`=== 'true'`, default OFF), the collab
  * sub-features are opt-out (`!== 'false'`, default ON). Reads are uncached
- * per-call queries so admin toggles stay immediately visible.
+ * per-call repository calls so admin toggles stay immediately visible.
+ *
+ * `DatabaseService` was injected (Plan 3a Task 4) purely as a passthrough for
+ * `transit-provider.ts`'s readTransitProvider/writeTransitProvider. Plan 4
+ * Task 1 converted those two functions to take an `AppSettingsRepository`
+ * instead, so this service passes its own already-injected
+ * `AppSettingsRepository` (the same one `googleKeySource` below already
+ * uses). Plan 4 Task 4 dropped the now-dead `DatabaseService` param entirely.
  */
 @Injectable()
 export class AddonsService {
-  constructor(private readonly dbs: DatabaseService) {}
+  constructor(
+    @InjectRepository(Addons) private readonly addons: AddonsRepository,
+    @InjectRepository(PhotoProviders) private readonly photoProviders: PhotoProvidersRepository,
+    @InjectRepository(PhotoProviderFields) private readonly photoProviderFields: PhotoProviderFieldsRepository,
+    @InjectRepository(AppSettings) private readonly appSettings: AppSettingsRepository,
+    @InjectRepository(Users) private readonly users: UsersRepository,
+    private readonly uow: UnitOfWork,
+    @InjectRepository(TripAddonOverrides) private readonly tripOverrides: TripAddonOverridesRepository,
+  ) {}
 
-  private get db() {
-    return this.dbs.connection;
+  /** The instance switch alone. A trip-scoped surface asks isEnabledForTrip instead. */
+  async isAddonEnabled(addonId: string): Promise<boolean> {
+    return this.addons.isEnabled(addonId);
   }
 
-  isAddonEnabled(addonId: string): boolean {
-    const addon = this.db.prepare('SELECT enabled FROM addons WHERE id = ?').get(addonId) as
-      | { enabled: number }
-      | undefined;
-    return !!addon?.enabled;
+  /**
+   * Whether an addon applies to one trip: the trip owner's choice for the trip
+   * when there is one, else the instance switch. Only addons of type `trip`
+   * can be chosen per trip; any other addon answers with the instance switch,
+   * and an unknown id is off. The caller has checked the trip is the user's.
+   */
+  async isEnabledForTrip(tripId: number, addonId: string): Promise<boolean> {
+    const addon = await this.addons.findById(addonId);
+    if (!addon) return false;
+    const instanceEnabled = !!addon.enabled;
+    if (!isTripAddonRow(addon)) return instanceEnabled;
+    return (await this.tripOverrides.findForTrip(tripId, addon.id)) ?? instanceEnabled;
   }
 
-  getBagTracking() {
-    const row = this.db.prepare("SELECT value FROM app_settings WHERE key = 'bag_tracking_enabled'").get() as
-      | { value: string }
-      | undefined;
-    return { enabled: row?.value === 'true' };
-  }
-
-  updateBagTracking(enabled: boolean) {
-    this.db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('bag_tracking_enabled', ?)").run(
-      enabled ? 'true' : 'false',
+  /**
+   * The trips among `tripIds` the addon applies to, in their order: each
+   * trip's own choice, else the instance switch, as isEnabledForTrip answers
+   * for one. A surface that reads across trips (the tour library, the Atlas
+   * sums) narrows the user's trips with it, so a trip that switched the
+   * addon off shows nothing there. Two reads, whatever the number of trips.
+   */
+  async tripsWithAddon(tripIds: readonly number[], addonId: string): Promise<number[]> {
+    if (tripIds.length === 0) return [];
+    const addon = await this.addons.findById(addonId);
+    if (!addon) return [];
+    const instanceEnabled = !!addon.enabled;
+    if (!isTripAddonRow(addon)) return instanceEnabled ? [...tripIds] : [];
+    const chosen = new Map(
+      (await this.tripOverrides.listForTrips(tripIds, addon.id)).map((row) => [row.trip_id, row.enabled]),
     );
+    return tripIds.filter((id) => chosen.get(id) ?? instanceEnabled);
+  }
+
+  /**
+   * For a surface without a trip (a tour library, a search across trips, an
+   * MCP tool list): open when the instance has the addon on, or when any trip
+   * the user owns or belongs to switched it on for itself. A trip that
+   * switched it off closes nothing here, the instance switch still holds for
+   * the user's other trips.
+   */
+  async isEnabledForUserAnywhere(userId: number, addonId: string): Promise<boolean> {
+    const addon = await this.addons.findById(addonId);
+    if (!addon) return false;
+    if (addon.enabled) return true;
+    if (!isTripAddonRow(addon)) return false;
+    return this.tripOverrides.anyEnabledForUser(userId, addon.id);
+  }
+
+  /** For what the whole install can raise: on for the instance, or for any trip that switched it on. */
+  async isEnabledAnywhere(addonId: string): Promise<boolean> {
+    const addon = await this.addons.findById(addonId);
+    if (!addon) return false;
+    if (addon.enabled) return true;
+    if (!isTripAddonRow(addon)) return false;
+    return this.tripOverrides.anyEnabled(addon.id);
+  }
+
+  async getBagTracking() {
+    const value = await readAppSetting(this.appSettings, 'bag_tracking_enabled');
+    return { enabled: value === 'true' };
+  }
+
+  async updateBagTracking(enabled: boolean) {
+    await this.appSettings.setValue('bag_tracking_enabled', enabled ? 'true' : 'false');
     return { enabled: !!enabled };
   }
 
-  getCollabFeatures() {
-    const rows = this.db
-      .prepare(
-        "SELECT key, value FROM app_settings WHERE key IN ('collab_chat_enabled', 'collab_notes_enabled', 'collab_polls_enabled', 'collab_whatsnext_enabled')",
-      )
-      .all() as { key: string; value: string }[];
-    const map: Record<string, string> = {};
-    for (const r of rows) map[r.key] = r.value;
+  /** The admin's switch for wanderer under Tours, as stored; whether Tours is on is asked apart. */
+  async getToursWanderer() {
+    const value = await readAppSetting(this.appSettings, 'tours_wanderer_enabled');
+    return { enabled: value === 'true' };
+  }
+
+  async updateToursWanderer(enabled: boolean) {
+    await this.appSettings.setValue('tours_wanderer_enabled', enabled ? 'true' : 'false');
+    return { enabled: !!enabled };
+  }
+
+  /**
+   * MAP-01: the admin's switch for OpenHikingMap under Tours, as stored. Fail-open: an install
+   * that never saved it offers the map, one whose admin switched it off does not.
+   */
+  async getToursHikingMap() {
+    const value = await readAppSetting(this.appSettings, 'tours_hiking_map_enabled');
+    return { enabled: value !== 'false' };
+  }
+
+  async updateToursHikingMap(enabled: boolean) {
+    return this.writeFlag('tours_hiking_map_enabled', enabled);
+  }
+
+  /** BIK-06: the admin's switch for CyclOSM under Tours, as stored; fail-open like OpenHikingMap's. */
+  async getToursCycleMap() {
+    const value = await readAppSetting(this.appSettings, 'tours_cycle_map_enabled');
+    return { enabled: value !== 'false' };
+  }
+
+  async updateToursCycleMap(enabled: boolean) {
+    return this.writeFlag('tours_cycle_map_enabled', enabled);
+  }
+
+  /**
+   * The admin's switch for the piste router under Tours, as stored; fail-open, so it works
+   * wherever TREK Places is enabled until an admin switches it off.
+   */
+  async getToursSkiRouting() {
+    const value = await readAppSetting(this.appSettings, 'ski_routing_enabled');
+    return { enabled: value !== 'false' };
+  }
+
+  async updateToursSkiRouting(enabled: boolean) {
+    return this.writeFlag('ski_routing_enabled', enabled);
+  }
+
+  /** The photo providers users can connect: none while the journey addon is off. */
+  async enabledPhotoProviderIds(): Promise<string[]> {
+    if (!(await this.isAddonEnabled(ADDON_IDS.JOURNEY))) return [];
+    return this.photoProviders.listEnabledIds();
+  }
+
+  /**
+   * wanderer may be used: Tours is on and the admin allowed it under Tours. Never on a managed
+   * install, where it would send searches to a server the user picks; the admin switch is locked
+   * there, so a value stored before the install became managed must not keep it on.
+   */
+  async isWandererAvailable(): Promise<boolean> {
+    return (await this.isWandererAllowed()) && (await this.isAddonEnabled(ADDON_IDS.TOURS));
+  }
+
+  /**
+   * The wanderer sub-option alone: the admin allowed it under Tours and the install is not managed.
+   * It stays instance-wide and applies wherever Tours is on, the instance switch or a trip's own,
+   * so a route asks this beside AddonGuard or TripAddonGuard, which decide Tours.
+   */
+  async isWandererAllowed(): Promise<boolean> {
+    if (readEnv().managed.enabled) return false;
+    return (await this.getToursWanderer()).enabled;
+  }
+
+  /**
+   * `AppSettingsRepository.getValues` drops a key from the returned `Map`
+   * both when no row exists AND when the row's `value` is `NULL` (Task 0
+   * concern #4) — this method's polarity (`!== 'false'`, fail-open) makes
+   * that safe: a dropped key reads `map.get(key) === undefined`, and
+   * `undefined !== 'false'` is `true`, the exact same outcome the legacy
+   * `Record<string,string>` produced for a `NULL` value (`null !== 'false'`
+   * is also `true`). Confirmed, not assumed — see the repository test
+   * ADDONSREPO/APPSETREPO parity note and this service's own test file.
+   */
+  async getCollabFeatures() {
+    const map = await this.appSettings.getValues([
+      'collab_chat_enabled',
+      'collab_notes_enabled',
+      'collab_links_enabled',
+      'collab_polls_enabled',
+      'collab_whatsnext_enabled',
+    ]);
     return {
-      chat: map['collab_chat_enabled'] !== 'false',
-      notes: map['collab_notes_enabled'] !== 'false',
-      polls: map['collab_polls_enabled'] !== 'false',
-      whatsnext: map['collab_whatsnext_enabled'] !== 'false',
+      chat: map.get('collab_chat_enabled') !== 'false',
+      notes: map.get('collab_notes_enabled') !== 'false',
+      links: map.get('collab_links_enabled') !== 'false',
+      polls: map.get('collab_polls_enabled') !== 'false',
+      whatsnext: map.get('collab_whatsnext_enabled') !== 'false',
     };
   }
 
-  updateCollabFeatures(features: { chat?: boolean; notes?: boolean; polls?: boolean; whatsnext?: boolean }) {
+  /** Up to five `app_settings` rows, written together: a save lands whole or not at all. */
+  async updateCollabFeatures(features: {
+    chat?: boolean;
+    notes?: boolean;
+    links?: boolean;
+    polls?: boolean;
+    whatsnext?: boolean;
+  }) {
     const mapping: Record<string, string> = {
       chat: 'collab_chat_enabled',
       notes: 'collab_notes_enabled',
+      links: 'collab_links_enabled',
       polls: 'collab_polls_enabled',
       whatsnext: 'collab_whatsnext_enabled',
     };
-    const before = this.getCollabFeatures();
-    const stmt = this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)');
-    for (const [feat, key] of Object.entries(mapping)) {
-      if (features[feat] !== undefined) stmt.run(key, features[feat] ? 'true' : 'false');
-    }
-    const after = this.getCollabFeatures();
+    const before = await this.getCollabFeatures();
+    await this.uow.transactional(async () => {
+      for (const [feat, key] of Object.entries(mapping)) {
+        const value = features[feat as keyof typeof features];
+        if (value !== undefined) await this.appSettings.setValue(key, value ? 'true' : 'false');
+      }
+    });
+    const after = await this.getCollabFeatures();
     // Collab flags gate MCP tool/resource registration, so callers must know
     // whether anything actually flipped — a no-op save must not tear down every
     // live MCP session (#1414).
@@ -82,65 +258,56 @@ export class AddonsService {
     return { features: after, changed };
   }
 
-  list() {
-    const addons = this.db
-      .prepare('SELECT id, name, type, icon, enabled FROM addons WHERE enabled = 1 ORDER BY sort_order')
-      .all() as Pick<Addon, 'id' | 'name' | 'type' | 'icon' | 'enabled'>[];
+  /** `userId` decides the wanderer flag for that user: allowed, and Tours on for them somewhere. */
+  async list(userId?: number) {
+    const addonRows = await this.addons.listEnabled();
     // Photo providers surface only inside journeys, so with the journey addon
     // off they are unavailable no matter what their own rows say. Deriving that
     // here (instead of a migration) also covers installs that still hold an
     // enabled provider under a disabled journey from before updateAddon
     // cascaded the disable.
-    const providers = !this.isAddonEnabled(ADDON_IDS.JOURNEY)
+    const providerRows: PhotoProviderRow[] = !(await this.isAddonEnabled(ADDON_IDS.JOURNEY))
       ? []
-      : (this.db
-          .prepare(
-            `SELECT id, name, icon, enabled, sort_order
-             FROM photo_providers
-             WHERE enabled = 1
-             ORDER BY sort_order, id`,
-          )
-          .all() as Array<{ id: string; name: string; icon: string; enabled: number; sort_order: number }>);
-    const fields = this.db
-      .prepare(
-        `SELECT provider_id, field_key, label, input_type, placeholder, hint, required, secret, settings_key, payload_key, sort_order
-         FROM photo_provider_fields
-         ORDER BY sort_order, id`,
-      )
-      .all() as Array<{
-      provider_id: string;
-      field_key: string;
-      label: string;
-      input_type: string;
-      placeholder?: string | null;
-      hint?: string | null;
-      required: number;
-      secret: number;
-      settings_key?: string | null;
-      payload_key?: string | null;
-      sort_order: number;
-    }>;
+      : await this.photoProviders.listEnabled();
+    const fieldRows: PhotoProviderFieldRow[] = await this.photoProviderFields.listAllOrdered();
 
-    const fieldsByProvider = new Map<string, typeof fields>();
-    for (const field of fields) {
+    const fieldsByProvider = new Map<string, PhotoProviderFieldRow[]>();
+    for (const field of fieldRows) {
       const arr = fieldsByProvider.get(field.provider_id) || [];
       arr.push(field);
       fieldsByProvider.set(field.provider_id, arr);
     }
 
     return {
-      collabFeatures: this.getCollabFeatures(),
-      bagTracking: this.getBagTracking().enabled,
+      collabFeatures: await this.getCollabFeatures(),
+      bagTracking: (await this.getBagTracking()).enabled,
+      toursWanderer:
+        userId === undefined
+          ? await this.isWandererAvailable()
+          : (await this.isWandererAllowed()) && (await this.isEnabledForUserAnywhere(userId, ADDON_IDS.TOURS)),
+      toursHikingMap: (await this.isAddonEnabled(ADDON_IDS.TOURS)) && (await this.getToursHikingMap()).enabled,
+      toursCycleMap: (await this.isAddonEnabled(ADDON_IDS.TOURS)) && (await this.getToursCycleMap()).enabled,
+      // The same three options without the instance Tours switch: a trip may switch Tours on
+      // for itself, and the planner of that trip offers them once Tours is on there.
+      toursOptions: {
+        wanderer: await this.isWandererAllowed(),
+        hikingMap: (await this.getToursHikingMap()).enabled,
+        cycleMap: (await this.getToursCycleMap()).enabled,
+      },
       addons: [
-        ...addons.map((a) => ({ ...a, enabled: !!a.enabled })),
-        ...providers.map((p) => ({
+        // The repository row carries every scalar column (description, config,
+        // sort_order included); the legacy statement selected only these five,
+        // so the client-facing shape is picked explicitly here rather than
+        // spread from the row.
+        ...addonRows.map((a) => ({ id: a.id, name: a.name, type: a.type, icon: a.icon, enabled: !!a.enabled })),
+        ...providerRows.map((p) => ({
           id: p.id,
           name: p.name,
           type: 'photo_provider',
           icon: p.icon,
           enabled: !!p.enabled,
-          config: getPhotoProviderConfig(p.id),
-          fields: (fieldsByProvider.get(p.id) || []).map((f) => ({
+          config: getPhotoProviderConfig(p.id ?? ''),
+          fields: (fieldsByProvider.get(p.id ?? '') || []).map((f) => ({
             key: f.field_key,
             label: f.label,
             input_type: f.input_type,
@@ -165,22 +332,61 @@ export class AddonsService {
   // backfills 'true' for installs that never touched the switches, so nobody
   // loses a feature on upgrade.
 
-  private readFlag(key: string) {
-    const row = this.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string } | undefined;
-    return { enabled: row?.value === 'true' };
+  private async readFlag(key: string) {
+    const value = await this.appSettings.getValue(key);
+    return { enabled: value === 'true' };
   }
 
-  private writeFlag(key: string, enabled: boolean) {
-    this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(key, enabled ? 'true' : 'false');
+  private async writeFlag(key: string, enabled: boolean) {
+    await this.appSettings.setValue(key, enabled ? 'true' : 'false');
     return { enabled: !!enabled };
   }
 
-  getPlacesPhotos() { return this.readFlag('places_photos_enabled'); }
-  updatePlacesPhotos(enabled: boolean) { return this.writeFlag('places_photos_enabled', enabled); }
-  getPlacesAutocomplete() { return this.readFlag('places_autocomplete_enabled'); }
-  updatePlacesAutocomplete(enabled: boolean) { return this.writeFlag('places_autocomplete_enabled', enabled); }
-  getPlacesDetails() { return this.readFlag('places_details_enabled'); }
-  updatePlacesDetails(enabled: boolean) { return this.writeFlag('places_details_enabled', enabled); }
+  async getPlacesPhotos() {
+    return this.readFlag('places_photos_enabled');
+  }
+  async updatePlacesPhotos(enabled: boolean) {
+    return this.writeFlag('places_photos_enabled', enabled);
+  }
+  async getPlacesAutocomplete() {
+    return this.readFlag('places_autocomplete_enabled');
+  }
+  async updatePlacesAutocomplete(enabled: boolean) {
+    return this.writeFlag('places_autocomplete_enabled', enabled);
+  }
+  async getPlacesDetails() {
+    return this.readFlag('places_details_enabled');
+  }
+  async updatePlacesDetails(enabled: boolean) {
+    return this.writeFlag('places_details_enabled', enabled);
+  }
+
+  /**
+   * The shadow log, fail-CLOSED like the three above but for the opposite
+   * reason: they read `=== 'true'` because a migration backfilled a row for
+   * installs that were already using the feature. Nothing is using this one,
+   * so there is nothing to backfill and an absent row correctly means off.
+   * PlaceShadowService.enabled() reads the same key the same way.
+   */
+  async getPlaceShadow() {
+    return this.readFlag('place_shadow_enabled');
+  }
+  async updatePlaceShadow(enabled: boolean) {
+    return this.writeFlag('place_shadow_enabled', enabled);
+  }
+
+  /**
+   * Search and suggestions from Google alone, skipping the index and
+   * OpenStreetMap. Fail-closed for the same reason as the shadow log: nobody had
+   * this before it existed, so an absent row correctly means off. MapsService
+   * reads the same key the same way, and only once Google holds the key slot.
+   */
+  async getPlacesGoogleOnly() {
+    return this.readFlag('places_google_only');
+  }
+  async updatePlacesGoogleOnly(enabled: boolean) {
+    return this.writeFlag('places_google_only', enabled);
+  }
 
   /**
    * Enrichment reads fail-OPEN, unlike the three switches above.
@@ -195,12 +401,53 @@ export class AddonsService {
    * the same key the same way. If these two ever disagree the admin panel shows
    * "off" while the feature runs, which is worse than either default.
    */
-  getPlacesEnrich() {
-    const row = this.db.prepare("SELECT value FROM app_settings WHERE key = 'places_enrich_enabled'").get() as
-      | { value: string }
-      | undefined;
-    return { enabled: row?.value !== 'false' };
+  async getPlacesEnrich() {
+    const value = await readAppSetting(this.appSettings, 'places_enrich_enabled');
+    return { enabled: value !== 'false' };
   }
 
-  updatePlacesEnrich(enabled: boolean) { return this.writeFlag('places_enrich_enabled', enabled); }
+  async updatePlacesEnrich(enabled: boolean) {
+    return this.writeFlag('places_enrich_enabled', enabled);
+  }
+
+  // ── Transit backend (#1699) ────────────────────────────────────────────────
+  // Not a flag: two named backends, so it stores the name rather than a
+  // boolean. The read/write pair lives in common/transit-provider.ts because
+  // TransitService reads the same row on every request — one key, one reader,
+  // one writer. Neither that module nor instance-api-keys.ts (below) is one of
+  // this plan's six domains, so they stay on DatabaseService until their own
+  // conversion (transit is outside Plan 3a entirely; instance-api-keys.ts is
+  // Task 5's).
+
+  /**
+   * Where the Google key would come from for this caller, or null if nowhere.
+   *
+   * Reported alongside the provider so the admin panel can say that picking
+   * Google changed nothing. The fallback to Transitous is deliberate and
+   * silent at request time (GoogleTransitProvider.isActive), which means the
+   * only place it can be surfaced is here, before a search is ever run.
+   *
+   * The distinction between 'instance' and 'user-row' is the one that matters:
+   * the resolver's last step is the caller's OWN row, so an admin holding a
+   * personal key gets Google while every other member silently gets Transitous
+   * — the #1939 shape, one layer up.
+   */
+  private async googleKeySource(userId: number): Promise<ApiKeySource | null> {
+    return (await resolveApiKey(this.appSettings, this.users, 'maps_api_key', userId, readEnv().maps.placesApiKey))
+      .source;
+  }
+
+  async getTransitProvider(userId = 0) {
+    return {
+      provider: await readTransitProvider(this.appSettings),
+      googleKeySource: await this.googleKeySource(userId),
+    };
+  }
+
+  async updateTransitProvider(provider: TransitProvider, userId = 0) {
+    return {
+      provider: await writeTransitProvider(this.appSettings, provider),
+      googleKeySource: await this.googleKeySource(userId),
+    };
+  }
 }

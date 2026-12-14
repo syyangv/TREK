@@ -12,14 +12,15 @@
  * static-token deprecation notice is delivered in a tool RESULT precisely
  * because that is what an assistant reliably surfaces.
  */
+import type { McpZodSchema } from '../../nest-mcp';
+import { MCP_TOOLS_MAX } from './protocol/manifest-rules';
 import { sanitiseAssistantText } from './text-sanitize';
 
 import { z } from 'zod';
 
-import type { McpZodSchema } from '../../nest-mcp';
-
-/** Tools one plugin may advertise. A long list crowds out the built-ins. */
-export const MCP_TOOLS_MAX = 8;
+// The per-plugin cap and the tool-name pattern are manifest rules: they live in
+// protocol/manifest-rules.ts, which gen-plugin-facts writes into the SDK.
+export { MCP_TOOLS_MAX };
 
 /**
  * Tools all plugins together may advertise.
@@ -29,9 +30,6 @@ export const MCP_TOOLS_MAX = 8;
  * degrades long before that. Truncation is logged, never silent.
  */
 export const MCP_TOOLS_TOTAL_MAX = 32;
-
-/** Plugin-local tool name. No dot or dash, so the advertised name parses apart. */
-export const TOOL_NAME_RE = /^[a-z0-9_]{1,48}$/;
 
 export const TOOL_TITLE_MAX = 80;
 export const TOOL_DESCRIPTION_MAX = 1024;
@@ -333,11 +331,29 @@ export function normaliseToolSchema(raw: unknown): Record<string, unknown> | und
  * accordingly, and the handler then receives whatever a caller actually sent.
  */
 const SUPPORTED_KEYWORDS = new Set([
-  'type', 'properties', 'required', 'additionalProperties', 'items',
-  'enum', 'const', 'description', 'title', 'default', 'examples',
-  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
-  'minLength', 'maxLength', 'pattern', 'format',
-  'minItems', 'maxItems', 'uniqueItems',
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  'items',
+  'enum',
+  'const',
+  'description',
+  'title',
+  'default',
+  'examples',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'format',
+  'minItems',
+  'maxItems',
+  'uniqueItems',
   'nullable',
 ]);
 
@@ -345,13 +361,27 @@ const SUPPORTED_TYPES = new Set(['object', 'string', 'number', 'integer', 'boole
 
 /** Keywords the branches below read with a `typeof` guard, and the type they need. */
 const NUMERIC_KEYWORDS: ReadonlyArray<readonly [string, 'number' | 'string' | 'boolean']> = [
-  ['minimum', 'number'], ['maximum', 'number'],
-  ['exclusiveMinimum', 'number'], ['exclusiveMaximum', 'number'],
-  ['multipleOf', 'number'], ['minLength', 'number'], ['maxLength', 'number'],
-  ['minItems', 'number'], ['maxItems', 'number'],
-  ['pattern', 'string'], ['format', 'string'],
-  ['uniqueItems', 'boolean'], ['nullable', 'boolean'],
+  ['minimum', 'number'],
+  ['maximum', 'number'],
+  ['exclusiveMinimum', 'number'],
+  ['exclusiveMaximum', 'number'],
+  ['multipleOf', 'number'],
+  ['minLength', 'number'],
+  ['maxLength', 'number'],
+  ['minItems', 'number'],
+  ['maxItems', 'number'],
+  ['pattern', 'string'],
+  ['format', 'string'],
+  ['uniqueItems', 'boolean'],
+  ['nullable', 'boolean'],
 ];
+
+function looksLikeEmail(address: string): boolean {
+  const at = address.indexOf('@');
+  if (at < 1 || address.includes('@', at + 1) || /\s/.test(address)) return false;
+  const dot = address.indexOf('.', at + 2);
+  return dot >= 0 && dot < address.length - 1;
+}
 
 /**
  * Formats worth enforcing. An unlisted one would be advertised and never checked.
@@ -361,7 +391,7 @@ const NUMERIC_KEYWORDS: ReadonlyArray<readonly [string, 'number' | 'string' | 'b
  * advertises a format nothing checks or throws inside the caller's validation.
  */
 const FORMAT_CHECKS = new Map<string, (v: string) => boolean>([
-  ['email', (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)],
+  ['email', looksLikeEmail],
   ['uuid', (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)],
   ['uri', (v) => /^[a-z][a-z0-9+.-]*:/i.test(v)],
   ['date-time', (v) => !Number.isNaN(Date.parse(v))],
@@ -493,9 +523,12 @@ function nodeToZod(node: unknown, path: string): z.ZodType {
       let ac = z.array(items);
       if (typeof node.minItems === 'number') ac = ac.min(node.minItems);
       if (typeof node.maxItems === 'number') ac = ac.max(node.maxItems);
-      out = node.uniqueItems === true
-        ? ac.refine((v) => new Set(v.map((x) => JSON.stringify(x))).size === v.length, { message: 'items must be unique' })
-        : ac;
+      out =
+        node.uniqueItems === true
+          ? ac.refine((v) => new Set(v.map((x) => JSON.stringify(x))).size === v.length, {
+              message: 'items must be unique',
+            })
+          : ac;
       break;
     }
     default: {

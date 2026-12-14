@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Check, Hotel, MapPin, X } from 'lucide-react'
+import { ArrowRight, Check, Hotel, MapPin, Plus, X } from 'lucide-react'
 import MSheet from '../../../components/MSheet'
 import MIconBtn from '../../../components/MIconBtn'
 import CustomSelect from '../../../../components/shared/CustomSelect'
 import CustomTimePicker from '../../../../components/shared/CustomTimePicker'
-import { accommodationsApi } from '../../../../api/client'
+import { BookingCodeInput } from '../../../../components/shared/BookingCode'
+import { writeStay } from '../../../../components/Planner/useDayDetail'
+import {
+  stayCheckoutDay, stayDayOptions, stayFormFrom, stayPlaceChoices, stayRangeFromEnd, stayRangeFromStart, stayRequestBody,
+} from '../../../../components/Planner/stayFormModel'
 import { useTranslation } from '../../../../i18n'
 import { Eyebrow } from './MTripSheetUi'
 import type { MTripSheetsProps } from '../MTripShell'
@@ -33,7 +37,7 @@ const EMPTY_FORM: HotelForm = { check_in: '', check_in_end: '', check_out: '', c
  * HotelPickerModal (day-plan panel). Marks one of the trip's places as a stay
  * across a day range, with check-in/until/check-out times and a confirmation
  * code. Opened from the day sheet's "Add accommodation" button; saving goes
- * through accommodationsApi and refreshes the planner's tripAccommodations.
+ * through accommodationRepo and refreshes the planner's tripAccommodations.
  */
 export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps) {
   const { t, locale } = useTranslation()
@@ -58,16 +62,9 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
     if (!open) return
     if (editing) {
       setRange({ start: editing.start_day_id, end: editing.end_day_id })
-      setForm({
-        check_in: editing.check_in || '',
-        check_in_end: editing.check_in_end || '',
-        check_out: editing.check_out || '',
-        confirmation: editing.confirmation || '',
-        place_id: editing.place_id ?? '',
-      })
+      setForm(stayFormFrom(editing, ''))
     } else {
-      const idx = days.findIndex(d => d.id === payload.dayId)
-      setRange({ start: payload.dayId ?? 0, end: (idx >= 0 && days[idx + 1]?.id) || payload.dayId || 0 })
+      setRange({ start: payload.dayId ?? 0, end: stayCheckoutDay(days, payload.dayId) || payload.dayId || 0 })
       setForm(EMPTY_FORM)
     }
     setCategoryFilter(null)
@@ -87,32 +84,26 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
   const lastId = days[days.length - 1]?.id
   const allDays = days.length > 0 && range.start === firstId && range.end === lastId
 
-  const dayOptions = days.map((d, i) => ({
-    value: d.id,
-    label: d.title || t('planner.dayN', { n: i + 1 }),
-    badge: d.date
-      ? new Date(d.date + 'T00:00:00Z').toLocaleDateString(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' })
-      : (d.title ? t('planner.dayN', { n: i + 1 }) : undefined),
-  }))
+  const dayOptions = stayDayOptions(days, t, locale)
 
-  const filteredPlaces = categoryFilter != null ? places.filter(p => p.category_id === categoryFilter) : places
+  const filteredPlaces = stayPlaceChoices(places, form.place_id, categoryFilter)
+
+  // Same opener as the places tab's add button: a blank form, no prefilled position.
+  const canAddPlace = planner.can('place_edit', planner.trip)
+  const openAddPlace = () => {
+    planner.setEditingPlace(null)
+    planner.setEditingAssignmentId(null)
+    planner.setPrefillCoords(null)
+    planner.setShowPlaceForm(true)
+  }
 
   const save = async () => {
     setSaving(true)
-    const body = {
-      place_id: form.place_id,
-      start_day_id: range.start,
-      end_day_id: range.end,
-      check_in: form.check_in || null,
-      check_in_end: form.check_in_end || null,
-      check_out: form.check_out || null,
-      confirmation: form.confirmation || null,
-    }
+    const body = stayRequestBody(form, range)
     // Only the write itself decides whether the save failed — a refresh that
     // trips afterwards must not be reported as a failed save.
     try {
-      if (editing) await accommodationsApi.update(tripId, editing.id, body)
-      else await accommodationsApi.create(tripId, body)
+      await writeStay(tripId, editing ? editing.id : null, body)
     } catch {
       planner.toast.error(t('common.error'))
       return
@@ -134,7 +125,7 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
       {/* Header — mirrors the place detail sheet's chrome */}
       <div className="flex-none px-[18px] pt-4">
         <div className="flex items-center gap-3">
-          <span className="flex h-[42px] w-[42px] flex-none items-center justify-center rounded-[14px] bg-[color:var(--m-ic)] text-m-muted">
+          <span className="flex h-10 w-10 flex-none items-center justify-center rounded-[13px] bg-[color:var(--m-ic)] text-m-ink">
             <Hotel size={18} strokeWidth={1.9} />
           </span>
           <div className="min-w-0 flex-1 text-[1rem] font-bold">
@@ -153,22 +144,16 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
           <div className="min-w-0 flex-1">
             <CustomSelect
               value={range.start}
-              onChange={v => setRange(prev => {
-                const id = Number(v)
-                return { start: id, end: days.findIndex(d => d.id === id) > days.findIndex(d => d.id === prev.end) ? id : prev.end }
-              })}
+              onChange={v => setRange(prev => stayRangeFromStart(days, prev, Number(v)))}
               options={dayOptions}
               size="sm"
             />
           </div>
-          <span className="flex-none text-m-faint">→</span>
+          <ArrowRight size={14} strokeWidth={2.2} aria-hidden="true" className="flex-none text-m-faint" />
           <div className="min-w-0 flex-1">
             <CustomSelect
               value={range.end}
-              onChange={v => setRange(prev => {
-                const id = Number(v)
-                return { start: days.findIndex(d => d.id === id) < days.findIndex(d => d.id === prev.start) ? id : prev.start, end: id }
-              })}
+              onChange={v => setRange(prev => stayRangeFromEnd(days, prev, Number(v)))}
               options={dayOptions}
               size="sm"
             />
@@ -202,12 +187,11 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
 
         {/* Confirmation */}
         <Eyebrow className="mb-[5px] mt-3">{t('day.confirmation')}</Eyebrow>
-        <input
-          type="text"
+        <BookingCodeInput
           value={form.confirmation}
           onChange={e => setForm(f => ({ ...f, confirmation: e.target.value }))}
           placeholder="ABC-12345"
-          className="box-border w-full rounded-[12px] border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-3 py-[10px] text-[0.8125rem] font-medium text-m-ink outline-none placeholder:text-m-faint"
+          className="box-border w-full rounded-full border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-[14px] py-[10px] text-[0.8125rem] font-medium text-m-ink outline-none placeholder:text-m-faint"
         />
 
         {/* Category filter */}
@@ -229,9 +213,21 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
         {/* Place picker */}
         <Eyebrow className="mb-[6px] mt-3">{t('reservations.meta.pickHotel')}</Eyebrow>
         {filteredPlaces.length === 0 ? (
-          <p className="rounded-[14px] bg-[color:var(--m-ic)] px-3 py-6 text-center font-geist text-[0.75rem] text-m-faint">
-            {t('day.noPlacesForHotel')}
-          </p>
+          <div className="flex flex-col items-center gap-2.5 rounded-[14px] bg-[color:var(--m-ic)] px-3 py-5 text-center">
+            <p className="font-geist text-[0.75rem] text-m-faint">{t('day.noPlacesForHotel')}</p>
+            {/* A new trip has no place yet, and the stay needs one: the place form
+                opens over this sheet and its place is listed here once saved. */}
+            {canAddPlace && (
+              <button
+                type="button"
+                onClick={openAddPlace}
+                className="flex items-center gap-1.5 rounded-full bg-m-act px-3.5 py-[7px] text-caption font-semibold text-m-actfg"
+              >
+                <Plus size={13} strokeWidth={2.4} />
+                {t('planner.addPlace')}
+              </button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-col gap-1.5">
             {filteredPlaces.map(p => {
@@ -241,7 +237,7 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
                   key={p.id}
                   type="button"
                   onClick={() => setForm(f => ({ ...f, place_id: p.id }))}
-                  className={`flex items-center gap-[10px] rounded-[14px] border px-3 py-[9px] text-left ${
+                  className={`flex items-center gap-[10px] rounded-[14px] border px-3 py-[9px] text-start ${
                     sel ? 'border-[color:var(--m-act)] bg-[color:var(--m-inner)]' : 'border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)]'
                   }`}
                 >
@@ -249,8 +245,8 @@ export default function MAccommodationSheet({ planner, shell }: MTripSheetsProps
                     {p.image_url ? <img src={p.image_url} alt="" className="h-full w-full object-cover" /> : <MapPin size={14} className="text-m-faint" />}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[0.8125rem] font-semibold text-m-ink">{p.name}</div>
-                    {p.address && <div className="truncate font-geist text-[0.65625rem] text-m-muted">{p.address}</div>}
+                    <div dir="auto" className="truncate text-[0.8125rem] font-semibold text-m-ink">{p.name}</div>
+                    {p.address && <div dir="auto" className="truncate font-geist text-[0.65625rem] text-m-muted">{p.address}</div>}
                   </div>
                   {sel && (
                     <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-full bg-m-act text-m-actfg">

@@ -1,12 +1,13 @@
-import { Injectable } from '@nestjs/common';
-import type { Response } from 'express';
+import { RealtimeService } from '../realtime/realtime.service';
 import { ImmichService } from './immich.service';
-import { SynologyService } from './synology.service';
-import { UnifiedMemoriesService } from './unified-memories.service';
 import { MemoriesAccessService } from './memories-access.service';
 import type { Selection } from './memories.helpers';
+import { SynologyService } from './synology.service';
+import { UnifiedMemoriesService } from './unified-memories.service';
+import { Injectable } from '@nestjs/common';
 import type { TrekWsPayload, TrekWsTripEventName } from '@trek/shared';
-import { RealtimeService } from '../realtime/realtime.service';
+
+import type { Response } from 'express';
 
 /**
  * Controller-facing facade over the memories domain. Every method forwards to
@@ -25,11 +26,22 @@ export class MemoriesService {
   ) {}
 
   // ── Access check (reused by both provider asset routes) ──────────────────
-  canAccessUserPhoto(requestingUserId: number, ownerUserId: number, tripId: string, assetId: string, provider: string): boolean {
+  canAccessUserPhoto(
+    requestingUserId: number,
+    ownerUserId: number | string,
+    tripId: string,
+    assetId: string,
+    provider: string,
+  ): Promise<boolean> {
     return this.access.canAccessUserPhoto(requestingUserId, ownerUserId, tripId, assetId, provider);
   }
 
-  broadcast<E extends TrekWsTripEventName>(tripId: string, event: E, payload: TrekWsPayload<E>, socketId?: string): void {
+  broadcast<E extends TrekWsTripEventName>(
+    tripId: string,
+    event: E,
+    payload: TrekWsPayload<E>,
+    socketId?: string,
+  ): void {
     this.realtime.broadcast(tripId, event, payload, socketId);
   }
 
@@ -42,11 +54,11 @@ export class MemoriesService {
     return this.unified.addTripPhotos(tripId, userId, shared, selections, sid);
   }
 
-  setTripPhotoSharing(tripId: string, userId: number, photoId: number, shared: boolean) {
+  setTripPhotoSharing(tripId: string, userId: number, photoId: number | null, shared: boolean) {
     return this.unified.setTripPhotoSharing(tripId, userId, photoId, shared);
   }
 
-  removeTripPhoto(tripId: string, userId: number, photoId: number) {
+  removeTripPhoto(tripId: string, userId: number, photoId: number | null) {
     return this.unified.removeTripPhoto(tripId, userId, photoId);
   }
 
@@ -54,7 +66,14 @@ export class MemoriesService {
     return this.unified.listTripAlbumLinks(tripId, userId);
   }
 
-  createTripAlbumLink(tripId: string, userId: number, provider: unknown, albumId: unknown, albumName: unknown, passphrase?: string) {
+  createTripAlbumLink(
+    tripId: string,
+    userId: number,
+    provider: unknown,
+    albumId: unknown,
+    albumName: unknown,
+    passphrase?: string,
+  ) {
     return this.unified.createTripAlbumLink(tripId, userId, provider, albumId, albumName, passphrase);
   }
 
@@ -67,20 +86,23 @@ export class MemoriesService {
     return this.immich.getConnectionSettings(userId);
   }
 
-  immichSaveSettings(userId: number, immichUrl: string | undefined, immichApiKey: string | undefined, clientIp: string | null) {
-    return this.immich.saveImmichSettings(userId, immichUrl, immichApiKey, clientIp);
-  }
-
-  immichSetAutoUpload(userId: number, enabled: boolean): void {
-    this.immich.setImmichAutoUpload(userId, enabled);
+  immichSaveSettings(
+    userId: number,
+    immichUrl: string | undefined,
+    immichApiKey: string | undefined,
+    clientIp: string | null,
+    allowInsecureTls?: boolean,
+    autoUpload?: boolean,
+  ) {
+    return this.immich.saveImmichSettings(userId, immichUrl, immichApiKey, clientIp, allowInsecureTls, autoUpload);
   }
 
   immichGetConnectionStatus(userId: number) {
     return this.immich.getConnectionStatus(userId);
   }
 
-  immichTestConnection(immichUrl: string, immichApiKey: string) {
-    return this.immich.testConnection(immichUrl, immichApiKey);
+  immichTestConnection(immichUrl: string, immichApiKey: string, allowInsecureTls: boolean) {
+    return this.immich.testConnection(immichUrl, immichApiKey, allowInsecureTls);
   }
 
   immichBrowseTimeline(userId: number) {
@@ -128,7 +150,14 @@ export class MemoriesService {
     return this.synology.getSynologyStatus(userId);
   }
 
-  synologyTestConnection(userId: number, url: string, username: string, password: string, otp: string, skipSsl: boolean) {
+  synologyTestConnection(
+    userId: number,
+    url: string,
+    username: string,
+    password: string,
+    otp: string,
+    skipSsl: boolean,
+  ) {
     return this.synology.testSynologyConnection(userId, url, username, password, otp, skipSsl);
   }
 
@@ -144,15 +173,30 @@ export class MemoriesService {
     return this.unified.syncSynologyAlbum(userId, tripId, linkId, sid);
   }
 
-  synologySearchPhotos(userId: number, from: string | undefined, to: string | undefined, offset: number, limit: number) {
-    return this.synology.searchSynologyPhotos(userId, from, to, offset, limit);
+  synologySearchPhotos(
+    userId: number,
+    from: string | undefined,
+    to: string | undefined,
+    offset: number,
+    limit: number,
+    tzOffsetMinutes = 0,
+  ) {
+    return this.synology.searchSynologyPhotos(userId, from, to, offset, limit, tzOffsetMinutes);
   }
 
   synologyGetAssetInfo(userId: number, photoId: string, ownerId: number, passphrase?: string) {
     return this.synology.getSynologyAssetInfo(userId, photoId, ownerId, passphrase);
   }
 
-  synologyStreamAsset(res: Response, userId: number, ownerId: number, photoId: string, kind: 'thumbnail' | 'original', size: string, passphrase?: string) {
+  synologyStreamAsset(
+    res: Response,
+    userId: number,
+    ownerId: number,
+    photoId: string,
+    kind: 'thumbnail' | 'original',
+    size: string,
+    passphrase?: string,
+  ) {
     return this.synology.streamSynologyAsset(res, userId, ownerId, photoId, kind, size, passphrase);
   }
 }

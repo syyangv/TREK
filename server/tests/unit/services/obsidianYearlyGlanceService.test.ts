@@ -1,3 +1,10 @@
+import {
+  getObsidianHolidayNotes,
+  getObsidianPublicHolidayNote,
+  isObsidianPublicHolidaySourceAvailable,
+  loadObsidianPublicHolidaysForYear,
+} from '../../../src/nest/common/obsidianYearlyGlanceService';
+
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fs = require('node:fs') as typeof import('node:fs');
@@ -12,62 +19,67 @@ const { vaultPath } = vi.hoisted(() => {
   const dailyDir = path.join(root, 'Daily/Yearly Glance');
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.mkdirSync(dailyDir, { recursive: true });
-  fs.writeFileSync(path.join(pluginDir, 'data.json'), JSON.stringify({
-    config: {
-      dailyNoteSource: 'periodic-notes',
-    },
-    data: {
-      customEvents: [
-        { text: 'future vacation', emoji: '✈️', duration: 3, dateArr: ['2025-12-20'] },
-        { text: 'ordinary flight', emoji: '✈️', duration: 1, dateArr: ['2025-12-23'] },
-        { text: 'unrelated concert', emoji: '🎤', duration: 1, dateArr: ['2025-12-24'] },
-      ],
-    },
-  }));
+  fs.writeFileSync(
+    path.join(pluginDir, 'data.json'),
+    JSON.stringify({
+      config: {
+        dailyNoteSource: 'periodic-notes',
+      },
+      data: {
+        customEvents: [
+          { text: 'future vacation', emoji: '✈️', duration: 3, dateArr: ['2025-12-20'] },
+          { text: 'ordinary flight', emoji: '✈️', duration: 1, dateArr: ['2025-12-23'] },
+          { text: 'unrelated concert', emoji: '🎤', duration: 1, dateArr: ['2025-12-24'] },
+        ],
+      },
+    }),
+  );
   const periodicDir = path.join(root, '.obsidian/plugins/periodic-notes');
   fs.mkdirSync(periodicDir, { recursive: true });
-  fs.writeFileSync(path.join(periodicDir, 'data.json'), JSON.stringify({
-    daily: {
-      folder: 'Daily/Yearly Glance',
-      format: 'YYYY-MM-DD',
-      enabled: true,
-    },
-  }));
+  fs.writeFileSync(
+    path.join(periodicDir, 'data.json'),
+    JSON.stringify({
+      daily: {
+        folder: 'Daily/Yearly Glance',
+        format: 'YYYY-MM-DD',
+        enabled: true,
+      },
+    }),
+  );
   // The global Daily Notes location intentionally differs. This verifies that
   // Yearly Glance follows the root-level Periodic Notes daily configuration.
-  fs.writeFileSync(path.join(root, '.obsidian/daily-notes.json'), JSON.stringify({
-    folder: 'Daily/Other',
-    format: 'YYYY-MM-DD',
-  }));
+  fs.writeFileSync(
+    path.join(root, '.obsidian/daily-notes.json'),
+    JSON.stringify({
+      folder: 'Daily/Other',
+      format: 'YYYY-MM-DD',
+    }),
+  );
   fs.writeFileSync(path.join(dailyDir, '2025-01-01.md'), '---\n假期: [[放假/公共假期]]\n---\n');
   fs.writeFileSync(path.join(dailyDir, '2025-05-01.md'), '---\n"假期": ["#放假/PTO"]\n---\n');
   fs.writeFileSync(path.join(dailyDir, '2025-05-02.md'), '---\n假期:\n  - 放假/病假\n---\n');
   fs.writeFileSync(path.join(dailyDir, '2025-08-27.md'), '---\n假期: 公共假期\n---\n');
   fs.writeFileSync(path.join(dailyDir, '2025-05-03.md'), '---\n假期: false\n---\n');
-  fs.writeFileSync(path.join(root, '请假计划.md'), [
-    '| Date | Type | Note |',
-    '| --- | --- | --- |',
-    '| 2025-08-27 | PTO | planned |',
-    '| 2025-09-07 | 公共假期 | holiday |',
-    '| 2025-09-08 | 病假 | sick leave |',
-    '| 2025-09-09 | sick | english sick leave |',
-    '| 2025-10-01 | Meeting | ignored |',
-  ].join('\n'));
+  fs.writeFileSync(
+    path.join(root, '请假计划.md'),
+    [
+      '| Date | Type | Note |',
+      '| --- | --- | --- |',
+      '| 2025-08-27 | PTO | planned |',
+      '| 2025-09-07 | 公共假期 | holiday |',
+      '| 2025-09-08 | 病假 | sick leave |',
+      '| 2025-09-09 | sick | english sick leave |',
+      '| 2025-10-01 | Meeting | ignored |',
+    ].join('\n'),
+  );
   return { vaultPath: root };
 });
 
-vi.mock('../../../src/config', () => ({
-  OBSIDIAN_VAULT_PATH: vaultPath,
-  OBSIDIAN_DAILY_NOTES_FOLDER: '',
-  OBSIDIAN_DAILY_NOTES_FORMAT: '',
-}));
-
-import {
-  getObsidianHolidayNotes,
-  getObsidianPublicHolidayNote,
-  isObsidianPublicHolidaySourceAvailable,
-  loadObsidianPublicHolidaysForYear,
-} from '../../../src/nest/common/obsidianYearlyGlanceService';
+// The Obsidian paths come from app-config now, read per call: the environment
+// the suite pins is the configuration the service sees.
+vi.stubEnv('OBSIDIAN_VAULT_PATH', vaultPath);
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FOLDER', '');
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FORMAT', '');
 
 afterAll(() => require('node:fs').rmSync(vaultPath, { recursive: true, force: true }));
 
@@ -84,16 +96,19 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const originalPlan = fs.readFileSync(planPath, 'utf8');
     const notePath = path.join(vaultPath, 'Daily/Yearly Glance/2025-03-04.md');
     fs.writeFileSync(notePath, '---\n假期: 放假/PTO\n---\n');
-    fs.writeFileSync(planPath, [
-      '| Date | Type | Note |',
-      '| --- | --- | --- |',
-      '| 2025-02-03 | PTO | past, never recorded |',
-      '| 2025-03-04 | PTO | past, recorded in its note |',
-      '| 2025-06-01 | PTO | today, still planned |',
-      '| 2025-12-01 | 公共假期 | future |',
-    ].join('\n'));
+    fs.writeFileSync(
+      planPath,
+      [
+        '| Date | Type | Note |',
+        '| --- | --- | --- |',
+        '| 2025-02-03 | PTO | past, never recorded |',
+        '| 2025-03-04 | PTO | past, recorded in its note |',
+        '| 2025-06-01 | PTO | today, still planned |',
+        '| 2025-12-01 | 公共假期 | future |',
+      ].join('\n'),
+    );
     try {
-      const dates = loadObsidianPublicHolidaysForYear(2025).map(h => h.date);
+      const dates = loadObsidianPublicHolidaysForYear(2025).map((h) => h.date);
       expect(dates).not.toContain('2025-02-03');
       expect(dates).toContain('2025-03-04');
       expect(dates).toContain('2025-06-01');
@@ -114,11 +129,7 @@ describe('loadObsidianPublicHolidaysForYear', () => {
       { date: '2025-09-08', note: 'Obsidian 病假' },
       { date: '2025-09-09', note: 'Obsidian 病假' },
     ]);
-    expect(getObsidianHolidayNotes()).toEqual([
-      'Obsidian PTO',
-      'Obsidian 病假',
-      'Obsidian 公共假期',
-    ]);
+    expect(getObsidianHolidayNotes()).toEqual(['Obsidian PTO', 'Obsidian 病假', 'Obsidian 公共假期']);
   });
 
   it('uses explicit Yearly Glance daily-note settings and parses a non-periodic note', () => {
@@ -127,14 +138,17 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const notePath = path.join(vaultPath, 'Daily/Explicit/2025/04/05.md');
     fs.mkdirSync(path.dirname(notePath), { recursive: true });
     fs.writeFileSync(notePath, '---\n假期:\n  - PTO\n  ignored: value\nother: value\n---\n');
-    fs.writeFileSync(yearlyPath, JSON.stringify({
-      config: {
-        dailyNoteSource: 'daily-notes',
-        dailyNoteFolder: 'Daily/Explicit',
-        dailyNoteFormat: 'YYYY/MM/DD',
-      },
-      data: { customEvents: [] },
-    }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({
+        config: {
+          dailyNoteSource: 'daily-notes',
+          dailyNoteFolder: 'Daily/Explicit',
+          dailyNoteFormat: 'YYYY/MM/DD',
+        },
+        data: { customEvents: [] },
+      }),
+    );
 
     try {
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-04-05', note: 'Obsidian PTO' });
@@ -152,7 +166,10 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     fs.writeFileSync(path.join(noteDir, '2025-03-06.md'), '---\n假期: [[放假/PTO]]\n---\n');
     fs.writeFileSync(path.join(noteDir, '2025-03-07.md'), '---\n假期: PTO\n');
     fs.writeFileSync(path.join(noteDir, '2025-03-08.md'), 'plain text');
-    fs.writeFileSync(yearlyPath, JSON.stringify({ config: { dailyNoteSource: 'daily-notes' }, data: { customEvents: [] } }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({ config: { dailyNoteSource: 'daily-notes' }, data: { customEvents: [] } }),
+    );
 
     try {
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-03-06', note: 'Obsidian PTO' });
@@ -170,8 +187,14 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const noteDir = path.join(vaultPath, 'Daily/Nested');
     fs.mkdirSync(noteDir, { recursive: true });
     fs.writeFileSync(path.join(noteDir, '2025-06-01.md'), '---\n假期: 公共假期\n---\n');
-    fs.writeFileSync(yearlyPath, JSON.stringify({ config: { dailyNoteSource: 'periodic-notes' }, data: { customEvents: [] } }));
-    fs.writeFileSync(periodicPath, JSON.stringify({ settings: { daily: { folder: 'Daily/Nested', format: 'YYYY-MM-DD' } } }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({ config: { dailyNoteSource: 'periodic-notes' }, data: { customEvents: [] } }),
+    );
+    fs.writeFileSync(
+      periodicPath,
+      JSON.stringify({ settings: { daily: { folder: 'Daily/Nested', format: 'YYYY-MM-DD' } } }),
+    );
 
     try {
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-06-01', note: 'Obsidian 公共假期' });
@@ -185,31 +208,38 @@ describe('loadObsidianPublicHolidaysForYear', () => {
   it('ignores Yearly Glance custom events, including leave-like unrelated events', () => {
     const yearlyPath = path.join(vaultPath, '.obsidian/plugins/yearly-glance-custom/data.json');
     const originalYearly = fs.readFileSync(yearlyPath, 'utf8');
-    fs.writeFileSync(yearlyPath, JSON.stringify({
-      config: { dailyNoteSource: 'daily-notes' },
-      data: {
-        customEvents: [
-          null,
-          { text: 'sick leave', dateArr: ['2025-06-01'] },
-          { text: 'public holiday', eventDate: { isoDate: '2025-06-02' }, duration: 2 },
-          { text: 'vacation', dateArr: ['2025-06-03', '2025-06-05'] },
-          { text: 'PTO', dateArr: ['2025-06-11'] },
-        ],
-      },
-    }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({
+        config: { dailyNoteSource: 'daily-notes' },
+        data: {
+          customEvents: [
+            null,
+            { text: 'sick leave', dateArr: ['2025-06-01'] },
+            { text: 'public holiday', eventDate: { isoDate: '2025-06-02' }, duration: 2 },
+            { text: 'vacation', dateArr: ['2025-06-03', '2025-06-05'] },
+            { text: 'PTO', dateArr: ['2025-06-11'] },
+          ],
+        },
+      }),
+    );
     try {
       const holidays = loadObsidianPublicHolidaysForYear(2025);
-      expect(holidays).toEqual(expect.arrayContaining([
-      { date: '2025-08-27', note: 'Obsidian PTO' },
-      { date: '2025-09-07', note: 'Obsidian 公共假期' },
-      ]));
-      expect(holidays).not.toEqual(expect.arrayContaining([
-        { date: '2025-06-01', note: 'Obsidian 病假' },
-        { date: '2025-06-02', note: 'Obsidian 公共假期' },
-        { date: '2025-06-03', note: 'Obsidian PTO' },
-        { date: '2025-06-05', note: 'Obsidian PTO' },
-        { date: '2025-06-11', note: 'Obsidian PTO' },
-      ]));
+      expect(holidays).toEqual(
+        expect.arrayContaining([
+          { date: '2025-08-27', note: 'Obsidian PTO' },
+          { date: '2025-09-07', note: 'Obsidian 公共假期' },
+        ]),
+      );
+      expect(holidays).not.toEqual(
+        expect.arrayContaining([
+          { date: '2025-06-01', note: 'Obsidian 病假' },
+          { date: '2025-06-02', note: 'Obsidian 公共假期' },
+          { date: '2025-06-03', note: 'Obsidian PTO' },
+          { date: '2025-06-05', note: 'Obsidian PTO' },
+          { date: '2025-06-11', note: 'Obsidian PTO' },
+        ]),
+      );
     } finally {
       fs.writeFileSync(yearlyPath, originalYearly);
     }
@@ -240,29 +270,19 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     fs.mkdirSync(nestedDir, { recursive: true });
 
     try {
-      fs.writeFileSync(nestedLeavePath, [
-        'metadata',
-        '| Date | Type | Note |',
-        '| --- | --- | --- |',
-        '| 2025-11-01 | PTO | nested |',
-      ].join('\n'));
+      fs.writeFileSync(
+        nestedLeavePath,
+        ['metadata', '| Date | Type | Note |', '| --- | --- | --- |', '| 2025-11-01 | PTO | nested |'].join('\n'),
+      );
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-11-01', note: 'Obsidian PTO' });
 
       fs.writeFileSync(nestedLeavePath, 'metadata\n| Date | Type | Note |\n');
       expect(loadObsidianPublicHolidaysForYear(2025)).not.toContainEqual({ date: '2025-11-01', note: 'Obsidian PTO' });
 
-      fs.writeFileSync(nestedLeavePath, [
-        '| Wrong | Headers |',
-        '| --- | --- |',
-        '| 2025-11-02 | PTO |',
-      ].join('\n'));
+      fs.writeFileSync(nestedLeavePath, ['| Wrong | Headers |', '| --- | --- |', '| 2025-11-02 | PTO |'].join('\n'));
       expect(loadObsidianPublicHolidaysForYear(2025)).not.toContainEqual({ date: '2025-11-02', note: 'Obsidian PTO' });
 
-      fs.writeFileSync(nestedLeavePath, [
-        '| Date | Type | Note |',
-        '| --- | --- | --- |',
-        '| 2025-11-03 |',
-      ].join('\n'));
+      fs.writeFileSync(nestedLeavePath, ['| Date | Type | Note |', '| --- | --- | --- |', '| 2025-11-03 |'].join('\n'));
       expect(loadObsidianPublicHolidaysForYear(2025)).not.toContainEqual({ date: '2025-11-03', note: 'Obsidian PTO' });
     } finally {
       fs.writeFileSync(rootLeavePath, originalLeave);
@@ -279,7 +299,10 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const originalDailyNotes = fs.readFileSync(dailyNotesPath, 'utf8');
     const firstNote = path.join(vaultPath, '2025-11-05.md');
     const secondNote = path.join(vaultPath, '2025-11-06.md');
-    fs.writeFileSync(yearlyPath, JSON.stringify({ config: { dailyNoteSource: 'periodic-notes' }, data: { customEvents: [] } }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({ config: { dailyNoteSource: 'periodic-notes' }, data: { customEvents: [] } }),
+    );
 
     try {
       fs.writeFileSync(periodicPath, JSON.stringify({ daily: {} }));
@@ -305,10 +328,13 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const notePath = path.join(vaultPath, 'Daily/Short/2025-11-07.md');
     fs.mkdirSync(path.dirname(notePath), { recursive: true });
     fs.writeFileSync(notePath, '---\n假期: 公共假期\n---\n');
-    fs.writeFileSync(yearlyPath, JSON.stringify({
-      config: { dailyNoteSource: 'daily-notes', folder: 'Daily/Short' },
-      data: { customEvents: [] },
-    }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({
+        config: { dailyNoteSource: 'daily-notes', folder: 'Daily/Short' },
+        data: { customEvents: [] },
+      }),
+    );
 
     try {
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-11-07', note: 'Obsidian 公共假期' });
@@ -325,10 +351,13 @@ describe('loadObsidianPublicHolidaysForYear', () => {
     const notePath = path.join(vaultPath, '2025/11/08.md');
     fs.mkdirSync(path.dirname(notePath), { recursive: true });
     fs.writeFileSync(notePath, '---\n假期: PTO\n---\n');
-    fs.writeFileSync(yearlyPath, JSON.stringify({
-      config: { dailyNoteSource: 'daily-notes', format: 'YYYY/MM/DD' },
-      data: { customEvents: [] },
-    }));
+    fs.writeFileSync(
+      yearlyPath,
+      JSON.stringify({
+        config: { dailyNoteSource: 'daily-notes', format: 'YYYY/MM/DD' },
+        data: { customEvents: [] },
+      }),
+    );
 
     try {
       expect(loadObsidianPublicHolidaysForYear(2025)).toContainEqual({ date: '2025-11-08', note: 'Obsidian PTO' });

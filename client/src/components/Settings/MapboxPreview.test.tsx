@@ -1,4 +1,4 @@
-// FE-COMP-GLPREVIEW-001 to FE-COMP-GLPREVIEW-014
+// FE-COMP-GLPREVIEW-001 to FE-COMP-GLPREVIEW-015
 import { render, screen, act } from '../../../tests/helpers/render';
 
 type ClickHandler = (e: { lngLat: { lat: number; lng: number } }) => void;
@@ -20,6 +20,7 @@ const glMap = vi.hoisted(() => ({
   remove: vi.fn(),
   jumpTo: vi.fn(),
   setTerrain: vi.fn(),
+  setConfigProperty: vi.fn(),
 }));
 
 const mapboxCtor = vi.hoisted(() => vi.fn(function (_options: Record<string, unknown>) {
@@ -32,21 +33,23 @@ const mapboxModule = vi.hoisted(() => ({ accessToken: '', Map: mapboxCtor }));
 
 vi.mock('mapbox-gl', () => ({ default: mapboxModule }));
 vi.mock('mapbox-gl/dist/mapbox-gl.css', () => ({}));
-vi.mock('maplibre-gl', () => ({ default: { Map: maplibreCtor } }));
+vi.mock('maplibre-gl', () => ({ Map: maplibreCtor }));
 vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}));
 
 vi.mock('../Map/mapboxSetup', () => ({
   isStandardFamily: vi.fn(() => false),
   supportsCustom3d: vi.fn(() => true),
+  wantsTerrain: vi.fn(() => false),
   addCustom3dBuildings: vi.fn(),
   addTerrainAndSky: vi.fn(),
 }));
 
-import { isStandardFamily, supportsCustom3d, addCustom3dBuildings, addTerrainAndSky } from '../Map/mapboxSetup';
+import { isStandardFamily, supportsCustom3d, wantsTerrain, addCustom3dBuildings, addTerrainAndSky } from '../Map/mapboxSetup';
 import { MAPBOX_DEFAULT_STYLE, OPENFREEMAP_DEFAULT_STYLE } from '../Map/glProviders';
 import mapboxgl from 'mapbox-gl';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import GlMapPreviewWithEngine from './MapboxPreview';
+import { mapLibreBasemap } from '../Map/glBasemap';
 
 // The engine is a prop now, not a module import — that is what keeps mapbox-gl and
 // maplibre-gl in separate chunks. This shim preserves the suite's existing call
@@ -58,6 +61,7 @@ function GlMapPreview(props: any) {
 }
 
 const STREETS = 'mapbox://styles/mapbox/streets-v12';
+const OUTDOORS = 'mapbox://styles/mapbox/outdoors-v12';
 
 function mapOptions(ctor: typeof mapboxCtor): Record<string, unknown> {
   return ctor.mock.calls[0][0] as Record<string, unknown>;
@@ -70,6 +74,7 @@ beforeEach(() => {
   document.documentElement.classList.remove('dark');
   vi.mocked(isStandardFamily).mockReturnValue(false);
   vi.mocked(supportsCustom3d).mockReturnValue(true);
+  vi.mocked(wantsTerrain).mockReturnValue(false);
 });
 
 describe('GlMapPreview', () => {
@@ -134,13 +139,30 @@ describe('GlMapPreview', () => {
     expect(mapOptions(maplibreCtor).style).toBe(OPENFREEMAP_DEFAULT_STYLE);
   });
 
-  it('FE-COMP-GLPREVIEW-007: loading a 3D-capable custom style adds terrain and buildings', () => {
-    render(<GlMapPreview token="pk.test" style={STREETS} lat={48.8} lng={2.3} zoom={16} enable3d />);
+  it('FE-COMP-GLPREVIEW-006b: a style a MapLibre keyword resolved to is drawn as it is, up to the raster zoom', () => {
+    const style = mapLibreBasemap('trek:template', 'https://tile.openstreetmap.de/{z}/{x}/{y}.png', false, []).style;
+    render(<GlMapPreview provider="maplibre-gl" style={style} lat={48.8} lng={2.3} zoom={16} enable3d={false} />);
+
+    expect(mapOptions(maplibreCtor)).toMatchObject({ style, maxZoom: 19 });
+  });
+
+  it('FE-COMP-GLPREVIEW-007: loading a style that wants terrain adds terrain and buildings', () => {
+    vi.mocked(wantsTerrain).mockReturnValue(true);
+    render(<GlMapPreview token="pk.test" style={OUTDOORS} lat={48.8} lng={2.3} zoom={16} enable3d />);
     act(() => glHandlers.load?.());
 
+    expect(wantsTerrain).toHaveBeenCalledWith(OUTDOORS);
     expect(addTerrainAndSky).toHaveBeenCalledWith(glMap);
     expect(addCustom3dBuildings).toHaveBeenCalledWith(glMap, false);
     expect(glMap.setTerrain).not.toHaveBeenCalled();
+  });
+
+  it('FE-COMP-GLPREVIEW-007b: a flat vector style gets buildings but no terrain, as on the trip map', () => {
+    render(<GlMapPreview token="pk.test" style={STREETS} lat={48.8} lng={2.3} zoom={16} enable3d />);
+    act(() => glHandlers.load?.());
+
+    expect(addTerrainAndSky).not.toHaveBeenCalled();
+    expect(addCustom3dBuildings).toHaveBeenCalledWith(glMap, false);
   });
 
   it('FE-COMP-GLPREVIEW-008: dark mode is passed through to the 3D building colours', () => {
@@ -215,5 +237,18 @@ describe('GlMapPreview', () => {
     });
     expect(() => unmount()).not.toThrow();
     expect(glMap.remove).toHaveBeenCalled();
+  });
+
+  it('FE-COMP-GLPREVIEW-015: on a Standard style the preview hides the basemap points of interest when asked (#1761)', () => {
+    vi.mocked(isStandardFamily).mockReturnValue(true);
+    const { unmount } = render(<GlMapPreview token="pk.test" style={MAPBOX_DEFAULT_STYLE} lat={48.8} lng={2.3} zoom={16} enable3d={false} hidePois />);
+    act(() => glHandlers.load?.());
+    expect(glMap.setConfigProperty).toHaveBeenCalledWith('basemap', 'showPointOfInterestLabels', false);
+    unmount();
+
+    glMap.setConfigProperty.mockClear();
+    render(<GlMapPreview token="pk.test" style={MAPBOX_DEFAULT_STYLE} lat={48.8} lng={2.3} zoom={16} enable3d={false} />);
+    act(() => glHandlers.load?.());
+    expect(glMap.setConfigProperty).not.toHaveBeenCalled();
   });
 });

@@ -1,12 +1,11 @@
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { http, HttpResponse } from 'msw';
-import { localIsoDate } from '../../../../src/utils/localDate';
-import userEvent from '@testing-library/user-event';
 import { mapsApi, weatherApi } from '../../../../src/api/client';
-import { useAddonStore } from '../../../../src/store/addonStore';
 import MJourneyEntrySheet from '../../../../src/mobile/screens/journey/MJourneyEntrySheet';
 import type { GalleryPhoto, JourneyEntry, JourneyPhoto } from '../../../../src/store/journeyStore';
+import { localIsoDate } from '../../../../src/utils/localDate';
 import type { ResilientResult, UploadProgress } from '../../../../src/utils/uploadQueue';
 import { server } from '../../../helpers/msw/server';
 import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render';
@@ -63,8 +62,8 @@ describe('MJourneyEntrySheet quick capture', () => {
     await waitFor(() =>
       expect(props.onSave).toHaveBeenCalledWith(
         expect.objectContaining({ story: 'Ferry was late, worth it' }),
-        undefined,
-      ),
+        undefined
+      )
     );
   });
 
@@ -94,7 +93,7 @@ describe('MJourneyEntrySheet quick capture', () => {
           weather: 'rainy',
         }),
         // A new entry has nothing persisted yet, so no id to retry against (#1808).
-        undefined,
+        undefined
       )
     );
     expect(props.onDone).toHaveBeenCalled();
@@ -127,8 +126,13 @@ describe('MJourneyEntrySheet quick capture', () => {
     });
     setup();
 
-    expect(screen.queryByPlaceholderText('Give this moment a name...')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add details' }));
+    // Quick capture asks for a name now: without one every entry caught on the
+    // move arrived nameless and the day read as a column of placeholders
+    // (discussion #2299). The story field is what Add details still unlocks.
+    expect(screen.getByPlaceholderText('Give this moment a name...')).toBeInTheDocument();
+    // Shortened to "+ Details": the old label wrapped onto two lines in the
+    // sheet's footer beside Cancel and Save (discussion #2299).
+    fireEvent.click(screen.getByRole('button', { name: '+ Details' }));
     expect(screen.getByPlaceholderText('Give this moment a name...')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Write your story...')).toBeInTheDocument();
     await waitFor(() => expect(mapsApi.reverse).toHaveBeenCalled());
@@ -138,15 +142,22 @@ describe('MJourneyEntrySheet quick capture', () => {
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
       value: {
-        getCurrentPosition: vi.fn((_success, failure) => failure({
-          code: 1, message: 'Permission denied',
-          PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3,
-        })),
+        getCurrentPosition: vi.fn((_success, failure) =>
+          failure({
+            code: 1,
+            message: 'Permission denied',
+            PERMISSION_DENIED: 1,
+            POSITION_UNAVAILABLE: 2,
+            TIMEOUT: 3,
+          })
+        ),
       },
     });
     const { props } = setup();
 
-    expect(await screen.findByText('Location access was denied. Allow it in your browser settings and try again.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Location access was denied. Allow it in your browser settings and try again.')
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() =>
@@ -157,7 +168,7 @@ describe('MJourneyEntrySheet quick capture', () => {
           location_lat: null,
           location_lng: null,
         }),
-        undefined,
+        undefined
       )
     );
     expect(props.onDone).toHaveBeenCalled();
@@ -166,7 +177,11 @@ describe('MJourneyEntrySheet quick capture', () => {
   it('FE-MOB-JENTRY-001: opens the camera and the gallery picker from the capture buttons', async () => {
     vi.spyOn(mapsApi, 'reverse').mockResolvedValue({ name: null, address: null });
     vi.spyOn(weatherApi, 'getCurrent').mockResolvedValue({
-      temp: 0, main: '', description: '', type: '', error: 'unavailable',
+      temp: 0,
+      main: '',
+      description: '',
+      type: '',
+      error: 'unavailable',
     });
     const user = userEvent.setup();
     setup();
@@ -187,7 +202,11 @@ describe('MJourneyEntrySheet quick capture', () => {
   it('FE-MOB-JENTRY-002: closes a quick capture without a discard prompt', async () => {
     vi.spyOn(mapsApi, 'reverse').mockResolvedValue({ name: 'Singapore', address: 'Singapore' });
     vi.spyOn(weatherApi, 'getCurrent').mockResolvedValue({
-      temp: 0, main: '', description: '', type: '', error: 'unavailable',
+      temp: 0,
+      main: '',
+      description: '',
+      type: '',
+      error: 'unavailable',
     });
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const user = userEvent.setup();
@@ -236,7 +255,7 @@ function buildGalleryPhoto(id: number): GalleryPhoto {
 type UploadFn = (
   entryId: number,
   files: File[],
-  cbs?: { onProgress?: (p: UploadProgress) => void },
+  cbs?: { onProgress?: (p: UploadProgress) => void }
 ) => Promise<ResilientResult<JourneyPhoto>>;
 
 interface MountOptions {
@@ -247,6 +266,8 @@ interface MountOptions {
   withProviderHook?: boolean;
   upload?: UploadFn;
   strict?: boolean;
+  photoProviders?: { id: string; name: string }[];
+  onEdit?: () => void;
 }
 
 const defaultUpload: UploadFn = async (_entryId, files, cbs) => {
@@ -267,8 +288,10 @@ function mountSheet(sheetEntry: JourneyEntry, opts: MountOptions = {}) {
       galleryPhotos={opts.galleryPhotos ?? []}
       quickCapture={opts.quickCapture ?? false}
       readOnly={opts.readOnly ?? false}
+      onEdit={opts.onEdit}
       userId={42}
       trips={[]}
+      photoProviders={opts.photoProviders}
       onClose={onClose}
       onSave={onSave}
       onUploadPhotos={onUploadPhotos}
@@ -284,10 +307,26 @@ function mountSheet(sheetEntry: JourneyEntry, opts: MountOptions = {}) {
 }
 
 const multiFileInput = () => document.querySelector('input[type="file"][multiple]') as HTMLInputElement;
-const dateField = () => document.querySelector('input[type="date"]') as HTMLInputElement;
+/**
+ * The date is TREK's own picker (#2067 follow-up): a trigger button whose
+ * accessible name is the date it shows, plus a keyboard button that swaps it for
+ * a DD.MM.YYYY input. `input[type="date"]` is gone — it painted itself from the
+ * OS locale and took no theme.
+ */
+const dateTrigger = () => document.querySelector('[aria-haspopup="dialog"]') as HTMLButtonElement;
+
+/** What the trigger shows, as the picker formats it: "18 Mar 2026". */
+const shownDate = (iso: string) =>
+  new Date(iso + 'T00:00:00Z').toLocaleDateString('en', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 // The time field is CustomTimePicker's text input, not a native time input — a
 // native one paints 12h/24h from the browser locale and ignored the setting (#2067).
-const timeField = () => document.querySelector('input[placeholder="00:00"], input[placeholder="2:30 PM"]') as HTMLInputElement;
+const timeField = () =>
+  document.querySelector('input[placeholder="00:00"], input[placeholder="2:30 PM"]') as HTMLInputElement;
 const jpeg = (name = 'a.jpg') => new File(['x'], name, { type: 'image/jpeg' });
 
 const originalCreateObjectURL = URL.createObjectURL;
@@ -300,20 +339,28 @@ describe('MJourneyEntrySheet full editor', () => {
     revokeSpy.mockClear();
     window.__addToast = toastSpy;
     Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true, writable: true, value: vi.fn(() => 'blob:preview'),
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:preview'),
     });
     Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true, writable: true, value: revokeSpy,
+      configurable: true,
+      writable: true,
+      value: revokeSpy,
     });
   });
 
   afterEach(() => {
     delete window.__addToast;
     Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true, writable: true, value: originalCreateObjectURL,
+      configurable: true,
+      writable: true,
+      value: originalCreateObjectURL,
     });
     Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true, writable: true, value: originalRevokeObjectURL,
+      configurable: true,
+      writable: true,
+      value: originalRevokeObjectURL,
     });
   });
 
@@ -330,7 +377,7 @@ describe('MJourneyEntrySheet full editor', () => {
     expect(screen.getByText('Weather')).toBeInTheDocument();
     expect(screen.getByText('Tags')).toBeInTheDocument();
     // An empty entry_date falls back to today (the LOCAL date), an empty gallery locks the picker.
-    expect(dateField().value).toBe(localIsoDate());
+    expect(dateTrigger()).toHaveAccessibleName(`Date: ${shownDate(localIsoDate())}`);
     expect(timeField()).toHaveValue('');
     expect(screen.getByRole('button', { name: 'From Gallery' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Upload photos' })).toBeEnabled();
@@ -338,19 +385,21 @@ describe('MJourneyEntrySheet full editor', () => {
   });
 
   it('FE-MOB-JENTRY-004: seeds all fields from an existing entry', () => {
-    mountSheet(buildEntry({
-      id: 5,
-      title: 'Roman holiday',
-      story: 'Gelato everywhere',
-      entry_time: '14:30:00',
-      location_name: 'Rome',
-      location_lat: 41.9,
-      location_lng: 12.5,
-      mood: 'good',
-      weather: 'sunny',
-      tags: ['food', 'city'],
-      pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
-    }));
+    mountSheet(
+      buildEntry({
+        id: 5,
+        title: 'Roman holiday',
+        story: 'Gelato everywhere',
+        entry_time: '14:30:00',
+        location_name: 'Rome',
+        location_lat: 41.9,
+        location_lng: 12.5,
+        mood: 'good',
+        weather: 'sunny',
+        tags: ['food', 'city'],
+        pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
+      })
+    );
 
     expect(screen.getByRole('dialog', { name: 'Edit Entry' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('Roman holiday')).toBeInTheDocument();
@@ -361,9 +410,9 @@ describe('MJourneyEntrySheet full editor', () => {
     expect(screen.getByDisplayValue('Queues')).toBeInTheDocument();
     expect(screen.getByText('food')).toBeInTheDocument();
     expect(screen.getByText('city')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Good' }).className).not.toContain('text-m-muted');
-    expect(screen.getByRole('button', { name: 'Sunny' }).className).toContain('bg-m-act');
-    expect(screen.getByRole('button', { name: 'Rainy' }).className).toContain('text-m-muted');
+    expect(screen.getByRole('button', { name: 'Good', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sunny', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rainy', pressed: false })).toBeInTheDocument();
   });
 
   it('FE-MOB-JENTRY-005: saves title, story, date, time, pros, cons, tags, mood and weather', async () => {
@@ -372,7 +421,16 @@ describe('MJourneyEntrySheet full editor', () => {
 
     await user.type(screen.getByPlaceholderText('Give this moment a name...'), 'Rome');
     await user.type(screen.getByPlaceholderText('Write your story...'), 'Great day');
-    fireEvent.change(dateField(), { target: { value: '2026-03-18' } });
+    // Through the picker's manual entry — the calendar's own path would depend
+    // on which month it opens on. The keyboard button sits in the picker's
+    // popup, so the date keeps the field's width: open the calendar first.
+    // The keyboard button and the input it opens share a name — they never
+    // exist at the same time, so the same query reaches first one, then the other.
+    fireEvent.click(screen.getAllByRole('button').find((b) => b.getAttribute('aria-haspopup') === 'dialog')!);
+    fireEvent.click(screen.getByLabelText('Enter date manually'));
+    const manual = screen.getByLabelText('Enter date manually');
+    fireEvent.change(manual, { target: { value: '18.03.2026' } });
+    fireEvent.keyDown(manual, { key: 'Enter' });
     fireEvent.change(timeField(), { target: { value: '18:45' } });
 
     const [addPro, addCon] = screen.getAllByRole('button', { name: /Add another/ });
@@ -393,28 +451,37 @@ describe('MJourneyEntrySheet full editor', () => {
 
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
     // The second (still empty) pro row is dropped and the duplicate tag never lands.
-    expect(onSave).toHaveBeenCalledWith({
-      title: 'Rome',
-      story: 'Great day',
-      entry_date: '2026-03-18',
-      entry_time: '18:45',
-      location_name: null,
-      location_lat: null,
-      location_lng: null,
-      mood: 'amazing',
-      weather: 'rainy',
-      tags: ['food', 'city'],
-      pros_cons: { pros: ['Gelato'], cons: ['Crowds'] },
-      type: undefined,
-    }, undefined);
+    expect(onSave).toHaveBeenCalledWith(
+      {
+        title: 'Rome',
+        story: 'Great day',
+        entry_date: '2026-03-18',
+        entry_time: '18:45',
+        location_name: null,
+        location_lat: null,
+        location_lng: null,
+        // Fork-only: the canonical place type travels with the entry.
+        location_type: null,
+        mood: 'amazing',
+        weather: 'rainy',
+        tags: ['food', 'city'],
+        pros_cons: { pros: ['Gelato'], cons: ['Crowds'] },
+        type: undefined,
+        is_draft: false,
+        stats_excluded: undefined,
+      },
+      undefined
+    );
   });
 
   it('FE-MOB-JENTRY-006: removes a pro and a con row again', async () => {
     const user = userEvent.setup();
-    const { onSave } = mountSheet(buildEntry({
-      id: 5,
-      pros_cons: { pros: ['Gelato', 'Sun'], cons: ['Queues', 'Heat'] },
-    }));
+    const { onSave } = mountSheet(
+      buildEntry({
+        id: 5,
+        pros_cons: { pros: ['Gelato', 'Sun'], cons: ['Queues', 'Heat'] },
+      })
+    );
 
     const pro = screen.getByDisplayValue('Sun').parentElement as HTMLElement;
     await user.click(pro.querySelector('button') as HTMLElement);
@@ -431,10 +498,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-007: edits an existing pro and con inline', async () => {
     const user = userEvent.setup();
-    const { onSave } = mountSheet(buildEntry({
-      id: 5,
-      pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
-    }));
+    const { onSave } = mountSheet(
+      buildEntry({
+        id: 5,
+        pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
+      })
+    );
 
     await user.type(screen.getByDisplayValue('Gelato'), ' bars');
     await user.type(screen.getByDisplayValue('Queues'), ' everywhere');
@@ -450,8 +519,7 @@ describe('MJourneyEntrySheet full editor', () => {
     const user = userEvent.setup();
     const { onSave } = mountSheet(buildEntry({ id: 5, tags: ['food', 'city'] }));
 
-    const chip = screen.getByText('city');
-    await user.click(chip.querySelector('button') as HTMLElement);
+    await user.click(screen.getByRole('button', { name: 'Delete city' }));
     expect(screen.queryByText('city')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -484,7 +552,7 @@ describe('MJourneyEntrySheet full editor', () => {
     const user = userEvent.setup();
     let release: (r: ResilientResult<JourneyPhoto>) => void = () => {};
     const upload: UploadFn = (_entryId, files, cbs) =>
-      new Promise<ResilientResult<JourneyPhoto>>(resolve => {
+      new Promise<ResilientResult<JourneyPhoto>>((resolve) => {
         cbs?.onProgress?.({ done: 1, total: files.length, failed: 0, percent: 50 });
         release = resolve;
       });
@@ -565,10 +633,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-015: queues gallery photos on a new entry and links them after the save', async () => {
     const linked: unknown[] = [];
-    server.use(http.post('/api/journeys/entries/42/link-photo', async ({ request }) => {
-      linked.push(await request.json());
-      return HttpResponse.json({ id: 200 });
-    }));
+    server.use(
+      http.post('/api/journeys/entries/42/link-photo', async ({ request }) => {
+        linked.push(await request.json());
+        return HttpResponse.json({ id: 200 });
+      })
+    );
     const user = userEvent.setup();
     const { onDone } = mountSheet(buildEntry(), { galleryPhotos: [buildGalleryPhoto(200)] });
 
@@ -584,10 +654,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-016: drops a queued gallery photo again so nothing gets linked', async () => {
     let calls = 0;
-    server.use(http.post('/api/journeys/entries/42/link-photo', () => {
-      calls += 1;
-      return HttpResponse.json({ id: 200 });
-    }));
+    server.use(
+      http.post('/api/journeys/entries/42/link-photo', () => {
+        calls += 1;
+        return HttpResponse.json({ id: 200 });
+      })
+    );
     const user = userEvent.setup();
     const { onDone } = mountSheet(buildEntry(), { galleryPhotos: [buildGalleryPhoto(200)] });
 
@@ -605,10 +677,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-017: links a gallery photo straight away on a saved entry', async () => {
     let linked = false;
-    server.use(http.post('/api/journeys/entries/5/link-photo', () => {
-      linked = true;
-      return HttpResponse.json(buildPhoto(200));
-    }));
+    server.use(
+      http.post('/api/journeys/entries/5/link-photo', () => {
+        linked = true;
+        return HttpResponse.json(buildPhoto(200));
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5 }), { galleryPhotos: [buildGalleryPhoto(200)] });
 
@@ -621,10 +695,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-018: keeps the picker open when linking a gallery photo fails', async () => {
     let attempts = 0;
-    server.use(http.post('/api/journeys/entries/5/link-photo', () => {
-      attempts += 1;
-      return new HttpResponse(null, { status: 500 });
-    }));
+    server.use(
+      http.post('/api/journeys/entries/5/link-photo', () => {
+        attempts += 1;
+        return new HttpResponse(null, { status: 500 });
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5 }), { galleryPhotos: [buildGalleryPhoto(200)] });
 
@@ -638,10 +714,12 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-019: unlinks a photo removed from a saved entry', async () => {
     let unlinked = false;
-    server.use(http.delete('/api/journeys/entries/5/photos/100', () => {
-      unlinked = true;
-      return HttpResponse.json({ ok: true });
-    }));
+    server.use(
+      http.delete('/api/journeys/entries/5/photos/100', () => {
+        unlinked = true;
+        return HttpResponse.json({ ok: true });
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5, photos: [buildPhoto(100)] }));
 
@@ -653,57 +731,62 @@ describe('MJourneyEntrySheet full editor', () => {
   });
 
   it('FE-MOB-JENTRY-020: promoting a photo to first persists the new sort order', async () => {
-    const patched: Array<{ id: string; body: unknown }> = [];
-    server.use(http.patch('/api/journeys/photos/:id', async ({ params, request }) => {
-      patched.push({ id: String(params.id), body: await request.json() });
-      return HttpResponse.json({ ok: true });
-    }));
+    const sent: Array<{ id: string; body: unknown }> = [];
+    server.use(
+      http.put('/api/journeys/entries/:id/photos/reorder', async ({ params, request }) => {
+        sent.push({ id: String(params.id), body: await request.json() });
+        return HttpResponse.json({ success: true });
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5, photos: [buildPhoto(100), buildPhoto(101)] }));
 
     await user.click(screen.getByRole('button', { name: '1st' }));
 
-    await waitFor(() => expect(patched).toHaveLength(2));
-    expect(patched).toEqual([
-      { id: '101', body: { sort_order: 0 } },
-      { id: '100', body: { sort_order: 1 } },
-    ]);
-    const order = Array.from(document.querySelectorAll('.h-16 img')).map(i => i.getAttribute('src'));
+    // The whole order goes out in one request, not one PATCH per photo.
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ id: '5', body: { orderedIds: [101, 100] } });
+    const order = Array.from(document.querySelectorAll('.h-16 img')).map((i) => i.getAttribute('src'));
     expect(order[0]).toBe('/api/photos/101/thumbnail');
   });
 
-  it('FE-MOB-JENTRY-049: promoting a photo under StrictMode still patches each photo once', async () => {
-    const patched: Array<{ id: string; body: unknown }> = [];
-    server.use(http.patch('/api/journeys/photos/:id', async ({ params, request }) => {
-      patched.push({ id: String(params.id), body: await request.json() });
-      return HttpResponse.json({ ok: true });
-    }));
+  it('FE-MOB-JENTRY-049: promoting a photo under StrictMode still sends the order once', async () => {
+    const sent: unknown[] = [];
+    server.use(
+      http.put('/api/journeys/entries/:id/photos/reorder', async ({ request }) => {
+        sent.push(await request.json());
+        return HttpResponse.json({ success: true });
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5, photos: [buildPhoto(100), buildPhoto(101)] }), { strict: true });
 
     await user.click(screen.getByRole('button', { name: '1st' }));
 
-    await waitFor(() => expect(patched.length).toBeGreaterThanOrEqual(2));
-    // Let a doubled batch land before counting, otherwise the extra PATCHes slip in
-    // after the assertion.
-    await act(async () => { await new Promise(r => setTimeout(r, 20)); });
-    expect(patched.map(p => p.id)).toEqual(['101', '100']);
+    await waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(1));
+    // Let a doubled request land before counting, otherwise it slips in after the assertion.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(sent).toEqual([{ orderedIds: [101, 100] }]);
   });
 
   it('FE-MOB-JENTRY-050: a refused reorder snaps the strip back and says so', async () => {
     let attempts = 0;
-    server.use(http.patch('/api/journeys/photos/:id', () => {
-      attempts += 1;
-      return HttpResponse.json({ error: 'sort rejected' }, { status: 500 });
-    }));
+    server.use(
+      http.put('/api/journeys/entries/:id/photos/reorder', () => {
+        attempts += 1;
+        return HttpResponse.json({ error: 'sort rejected' }, { status: 500 });
+      })
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5, photos: [buildPhoto(100), buildPhoto(101)] }));
 
     await user.click(screen.getByRole('button', { name: '1st' }));
 
-    await waitFor(() => expect(attempts).toBe(2));
     await waitFor(() => expect(toastSpy).toHaveBeenCalledWith('sort rejected', 'error', undefined));
-    const order = Array.from(document.querySelectorAll('.h-16 img')).map(i => i.getAttribute('src'));
+    expect(attempts).toBe(1);
+    const order = Array.from(document.querySelectorAll('.h-16 img')).map((i) => i.getAttribute('src'));
     expect(order).toEqual(['/api/photos/100/thumbnail', '/api/photos/101/thumbnail']);
   });
 
@@ -713,21 +796,37 @@ describe('MJourneyEntrySheet full editor', () => {
 
     await user.click(screen.getByRole('button', { name: 'Rough' }));
     await user.click(screen.getByRole('button', { name: 'Snowy' }));
-    expect(screen.getByRole('button', { name: 'Rough' }).className).toContain('text-m-muted');
-    expect(screen.getByRole('button', { name: 'Snowy' }).className).not.toContain('bg-m-act');
+    expect(screen.getByRole('button', { name: 'Rough', pressed: false })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Snowy', pressed: false })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({ mood: null, weather: null });
   });
 
+  it('FE-MOB-JENTRY-2905: the picked neutral mood is framed in its own colour and pressed, unlike the chips at rest', async () => {
+    const user = userEvent.setup();
+    mountSheet(buildEntry({ id: 5 }));
+
+    await user.click(screen.getByRole('button', { name: 'Neutral' }));
+    const neutral = screen.getByRole('button', { name: 'Neutral' });
+    expect(neutral).toHaveAttribute('aria-pressed', 'true');
+    expect(neutral.className).not.toContain('text-m-muted');
+    expect(neutral.style.borderColor).toBe('rgb(154, 154, 161)');
+    expect(screen.getByRole('button', { name: 'Good' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('FE-MOB-JENTRY-022: picks a searched location and stores its coordinates', async () => {
-    server.use(http.post('/api/maps/search', () => HttpResponse.json({
-      places: [
-        { name: 'Roma Termini', address: 'Piazza dei Cinquecento', lat: '41.9', lng: '12.5' },
-        { name: 'Roma Ostiense', lat: 41.86, lng: 12.48 },
-      ],
-    })));
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({
+          places: [
+            { name: 'Roma Termini', address: 'Piazza dei Cinquecento', lat: '41.9', lng: '12.5' },
+            { name: 'Roma Ostiense', lat: 41.86, lng: 12.48 },
+          ],
+        })
+      )
+    );
     const user = userEvent.setup();
     const { onSave } = mountSheet(buildEntry({ id: 5 }));
     const input = screen.getByPlaceholderText('Search location...');
@@ -747,14 +846,20 @@ describe('MJourneyEntrySheet full editor', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({
-      location_name: 'Roma Termini', location_lat: 41.9, location_lng: 12.5,
+      location_name: 'Roma Termini',
+      location_lat: 41.9,
+      location_lng: 12.5,
     });
   });
 
   it('FE-MOB-JENTRY-023: clears the suggestions for a query shorter than two characters', async () => {
-    server.use(http.post('/api/maps/search', () => HttpResponse.json({
-      places: [{ name: 'Roma Termini', address: 'Piazza dei Cinquecento', lat: 41.9, lng: 12.5 }],
-    })));
+    server.use(
+      http.post('/api/maps/search', () =>
+        HttpResponse.json({
+          places: [{ name: 'Roma Termini', address: 'Piazza dei Cinquecento', lat: 41.9, lng: 12.5 }],
+        })
+      )
+    );
     mountSheet(buildEntry({ id: 5 }));
     const input = screen.getByPlaceholderText('Search location...');
 
@@ -775,25 +880,26 @@ describe('MJourneyEntrySheet full editor', () => {
 
   it('FE-MOB-JENTRY-035: shows no suggestions when the search payload carries no places', async () => {
     let calls = 0;
-    server.use(http.post('/api/maps/search', () => {
-      calls += 1;
-      return HttpResponse.json({});
-    }));
+    server.use(
+      http.post('/api/maps/search', () => {
+        calls += 1;
+        return HttpResponse.json({});
+      })
+    );
     mountSheet(buildEntry({ id: 5 }));
 
     fireEvent.change(screen.getByPlaceholderText('Search location...'), { target: { value: 'Roma' } });
 
     await waitFor(() => expect(calls).toBe(1), { timeout: 3000 });
-    expect(document.querySelector('.absolute.left-0.right-0.top-full')).not.toBeInTheDocument();
+    expect(document.querySelector('.absolute.inset-x-0.top-full')).not.toBeInTheDocument();
   });
 
   it('FE-MOB-JENTRY-036: leaves the strip untouched when the link call returns nothing', async () => {
     server.use(http.post('/api/journeys/entries/5/link-photo', () => HttpResponse.json(null)));
     const user = userEvent.setup();
-    mountSheet(
-      buildEntry({ id: 5, photos: undefined as unknown as JourneyPhoto[] }),
-      { galleryPhotos: [buildGalleryPhoto(200)] },
-    );
+    mountSheet(buildEntry({ id: 5, photos: undefined as unknown as JourneyPhoto[] }), {
+      galleryPhotos: [buildGalleryPhoto(200)],
+    });
 
     await user.click(screen.getByRole('button', { name: 'From Gallery' }));
     await user.click(screen.getAllByAltText('')[0]);
@@ -803,38 +909,42 @@ describe('MJourneyEntrySheet full editor', () => {
     expect(screen.queryByText('All photos already added')).not.toBeInTheDocument();
   });
 
-  it('FE-MOB-JENTRY-037: a partly accepted order keeps what the server took', async () => {
+  it('FE-MOB-JENTRY-037: the server takes the whole order or none of it, so a refusal never leaves a half order', async () => {
     const patched: number[] = [];
-    server.use(http.patch('/api/journeys/photos/:id', ({ params }) => {
-      const id = Number(params.id);
-      patched.push(id);
-      if (id === 100) return new HttpResponse(null, { status: 500 });
-      return HttpResponse.json({ ok: true });
-    }));
+    server.use(
+      http.patch('/api/journeys/photos/:id', ({ params }) => {
+        patched.push(Number(params.id));
+        return HttpResponse.json({ ok: true });
+      }),
+      http.put('/api/journeys/entries/:id/photos/reorder', () => new HttpResponse(null, { status: 409 }))
+    );
     const user = userEvent.setup();
     mountSheet(buildEntry({ id: 5, photos: [buildPhoto(100), buildPhoto(101)] }));
 
     await user.click(screen.getByRole('button', { name: '1st' }));
 
-    await waitFor(() => expect(patched).toEqual([101, 100]));
-    // 101 is first on the server now; snapping the strip back would hide that.
-    const order = Array.from(document.querySelectorAll('.h-16 img')).map(i => i.getAttribute('src'));
-    expect(order).toEqual(['/api/photos/101/thumbnail', '/api/photos/100/thumbnail']);
+    await waitFor(() => expect(toastSpy).toHaveBeenCalled());
+    // No per-photo writes any more, and the strip shows the order the server kept.
+    expect(patched).toEqual([]);
+    const order = Array.from(document.querySelectorAll('.h-16 img')).map((i) => i.getAttribute('src'));
+    expect(order).toEqual(['/api/photos/100/thumbnail', '/api/photos/101/thumbnail']);
   });
 
   it('FE-MOB-JENTRY-024: shows no suggestions when the location search fails', async () => {
     let calls = 0;
-    server.use(http.post('/api/maps/search', () => {
-      calls += 1;
-      return new HttpResponse(null, { status: 500 });
-    }));
+    server.use(
+      http.post('/api/maps/search', () => {
+        calls += 1;
+        return new HttpResponse(null, { status: 500 });
+      })
+    );
     mountSheet(buildEntry({ id: 5 }));
 
     fireEvent.change(screen.getByPlaceholderText('Search location...'), { target: { value: 'Roma' } });
 
     await waitFor(() => expect(calls).toBe(1), { timeout: 3000 });
     expect(screen.getByDisplayValue('Roma')).toBeInTheDocument();
-    expect(document.querySelector('.absolute.left-0.right-0.top-full')).not.toBeInTheDocument();
+    expect(document.querySelector('.absolute.inset-x-0.top-full')).not.toBeInTheDocument();
   });
 
   it('FE-MOB-JENTRY-025: asks before discarding a dirty editor', async () => {
@@ -878,19 +988,22 @@ describe('MJourneyEntrySheet full editor', () => {
 
 describe('MJourneyEntrySheet read-only', () => {
   it('FE-MOB-JENTRY-028: renders a contributor entry without any editing affordance', () => {
-    mountSheet(buildEntry({
-      id: 5,
-      title: 'Roman holiday',
-      story: 'Gelato everywhere',
-      location_name: 'Rome',
-      location_lat: 41.9,
-      location_lng: 12.5,
-      mood: 'good',
-      weather: 'sunny',
-      tags: ['food'],
-      pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
-      photos: [buildPhoto(100), buildPhoto(101)],
-    }), { readOnly: true, withDelete: true, galleryPhotos: [buildGalleryPhoto(200)] });
+    mountSheet(
+      buildEntry({
+        id: 5,
+        title: 'Roman holiday',
+        story: 'Gelato everywhere',
+        location_name: 'Rome',
+        location_lat: 41.9,
+        location_lng: 12.5,
+        mood: 'good',
+        weather: 'sunny',
+        tags: ['food'],
+        pros_cons: { pros: ['Gelato'], cons: ['Queues'] },
+        photos: [buildPhoto(100), buildPhoto(101)],
+      }),
+      { readOnly: true, withDelete: true, galleryPhotos: [buildGalleryPhoto(200)] }
+    );
 
     expect(screen.getByText('Roman holiday')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Give this moment a name...')).not.toBeInTheDocument();
@@ -902,13 +1015,13 @@ describe('MJourneyEntrySheet read-only', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '1st' })).not.toBeInTheDocument();
     expect(screen.queryAllByRole('button', { name: /Add another/ })).toHaveLength(0);
-    expect(screen.getByDisplayValue('Gelato')).toHaveAttribute('readonly');
-    expect(screen.getByDisplayValue('Queues')).toHaveAttribute('readonly');
-    expect(screen.getByDisplayValue('Rome')).toHaveAttribute('readonly');
-    expect(dateField()).toBeDisabled();
-    expect(timeField()).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Good' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Sunny' })).toBeDisabled();
+    expect(screen.getByText('Gelato')).toBeInTheDocument();
+    expect(screen.getByText('Queues')).toBeInTheDocument();
+    expect(screen.getByText('Rome')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Rome')).not.toBeInTheDocument();
+    expect(screen.queryByText('Date')).not.toBeInTheDocument();
+    expect(screen.getByText('Good')).toBeInTheDocument();
+    expect(screen.getByText('Sunny')).toBeInTheDocument();
     expect(screen.getByText('food')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Add tag')).not.toBeInTheDocument();
   });
@@ -919,7 +1032,7 @@ describe('MJourneyEntrySheet read-only', () => {
     expect(screen.getByText('Give this moment a name...')).toBeInTheDocument();
     expect(screen.queryByText('Pros & Cons')).not.toBeInTheDocument();
     expect(screen.queryByText('Tags')).not.toBeInTheDocument();
-    expect(screen.getByText('Mood')).toBeInTheDocument();
+    expect(screen.queryByText('Mood')).not.toBeInTheDocument();
   });
 
   it('FE-MOB-JENTRY-030: closes a read-only sheet without a discard prompt', async () => {
@@ -927,11 +1040,65 @@ describe('MJourneyEntrySheet read-only', () => {
     const user = userEvent.setup();
     const { onClose } = mountSheet(buildEntry({ id: 5, title: 'Rome' }), { readOnly: true });
 
-    await user.click(screen.getAllByRole('button', { name: 'Cancel' })[1]);
+    await user.click(screen.getByRole('button', { name: 'Close' }));
 
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
     confirmSpy.mockRestore();
+  });
+});
+
+// FE-MOB-JENTRY-060 to FE-MOB-JENTRY-062: an editor reading an entry (#3007), sorting its photos (#2851).
+
+describe('MJourneyEntrySheet reading view', () => {
+  it('FE-MOB-JENTRY-060: reads as the entry, with its date and time on top and the way into the editor', async () => {
+    const onEdit = vi.fn();
+    const user = userEvent.setup();
+    mountSheet(
+      buildEntry({
+        id: 5,
+        title: 'Roman holiday',
+        entry_date: '2026-04-16',
+        entry_time: '10:30',
+        location_name: 'Rome',
+        mood: 'good',
+        stats_excluded: false,
+        location_lat: 41.9,
+        location_lng: 12.5,
+      }),
+      { readOnly: true, onEdit }
+    );
+
+    expect(screen.getByText(/10:30/)).toBeInTheDocument();
+    expect(screen.queryByText('Date')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Leave out of the route' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Draft' })).not.toBeInTheDocument();
+    expect(screen.getByText('Good')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Neutral' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Weather')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-MOB-JENTRY-062: the photos of a saved entry can be dragged into order, a reader cannot move them (#2851)', () => {
+    const entry = buildEntry({ id: 5, photos: [buildPhoto(100), buildPhoto(101)] });
+    // The sheet is portalled to the body, so the rendered container holds none of it.
+    const { unmount } = mountSheet(entry);
+    expect(document.querySelector('[data-touch-drag]')).not.toBeNull();
+    expect(document.querySelectorAll('[draggable="true"]').length).toBeGreaterThanOrEqual(2);
+    unmount();
+
+    mountSheet(entry, { readOnly: true });
+    expect(document.querySelector('[data-touch-drag]')).toBeNull();
+  });
+
+  it('FE-MOB-JENTRY-061: a viewer sees only saved metadata and no edit action', () => {
+    mountSheet(buildEntry({ id: 5, mood: 'good' }), { readOnly: true });
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Neutral' })).not.toBeInTheDocument();
+    expect(screen.getByText('Good')).toBeInTheDocument();
   });
 });
 
@@ -941,9 +1108,14 @@ describe('MJourneyEntrySheet read-only', () => {
 describe('MJourneyEntrySheet route switch', () => {
   it('FE-MOB-JENTRY-051: offers to leave a located entry out of the route and saves it', async () => {
     const user = userEvent.setup();
-    const { onSave } = mountSheet(buildEntry({
-      id: 5, location_name: 'Keflavík', location_lat: 63.98, location_lng: -22.6,
-    }));
+    const { onSave } = mountSheet(
+      buildEntry({
+        id: 5,
+        location_name: 'Keflavík',
+        location_lat: 63.98,
+        location_lng: -22.6,
+      })
+    );
 
     const toggle = screen.getByRole('switch', { name: 'Leave out of the route' });
     expect(toggle).toHaveAttribute('aria-checked', 'false');
@@ -972,12 +1144,11 @@ describe('MJourneyEntrySheet route switch', () => {
     expect(onSave.mock.calls[0][0].stats_excluded).toBeUndefined();
   });
 
-  it('FE-MOB-JENTRY-054: shows a left-out entry\'s switch to a viewer, locked', () => {
+  it('FE-MOB-JENTRY-054: shows the route exclusion as a status to a viewer', () => {
     mountSheet(buildEntry({ id: 5, stats_excluded: true }), { readOnly: true });
 
-    const toggle = screen.getByRole('switch', { name: 'Leave out of the route' });
-    expect(toggle).toHaveAttribute('aria-checked', 'true');
-    expect(toggle).toBeDisabled();
+    expect(screen.getByText('Leave out of the route')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Leave out of the route' })).not.toBeInTheDocument();
   });
 });
 
@@ -996,10 +1167,7 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
   it('FE-MOB-JENTRY-032: skips the location lookup when the entry already has coordinates', () => {
     const getCurrentPosition = vi.fn();
     Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } });
-    mountSheet(
-      buildEntry({ location_lat: 41.9, location_lng: 12.5, location_name: 'Rome' }),
-      { quickCapture: true },
-    );
+    mountSheet(buildEntry({ location_lat: 41.9, location_lng: 12.5, location_name: 'Rome' }), { quickCapture: true });
 
     expect(getCurrentPosition).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue('Rome')).toBeInTheDocument();
@@ -1010,12 +1178,16 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
       configurable: true,
       value: {
         getCurrentPosition: vi.fn((s: PositionCallback) =>
-          s({ coords: { latitude: 1.35, longitude: 103.8 } } as GeolocationPosition)),
+          s({ coords: { latitude: 1.35, longitude: 103.8 } } as GeolocationPosition)
+        ),
       },
     });
     vi.spyOn(mapsApi, 'reverse').mockRejectedValue(new Error('nominatim down'));
     vi.spyOn(weatherApi, 'getCurrent').mockResolvedValue({
-      temp: 31, main: 'Clear', description: 'clear sky', type: 'current',
+      temp: 31,
+      main: 'Clear',
+      description: 'clear sky',
+      type: 'current',
     });
     mountSheet(buildEntry(), { quickCapture: true });
 
@@ -1027,7 +1199,11 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
     let success: PositionCallback | undefined;
     Object.defineProperty(navigator, 'geolocation', {
       configurable: true,
-      value: { getCurrentPosition: vi.fn((s: PositionCallback) => { success = s }) },
+      value: {
+        getCurrentPosition: vi.fn((s: PositionCallback) => {
+          success = s;
+        }),
+      },
     });
     const reverse = vi.spyOn(mapsApi, 'reverse');
     const { unmount } = mountSheet(buildEntry(), { quickCapture: true });
@@ -1053,12 +1229,17 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
       },
     });
     vi.spyOn(mapsApi, 'reverse').mockImplementation(
-      () => new Promise(resolve => {
-        resolvers.push(resolve as (v: { name: string; address: string }) => void);
-      })
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve as (v: { name: string; address: string }) => void);
+        })
     );
     vi.spyOn(weatherApi, 'getCurrent').mockResolvedValue({
-      temp: 0, main: '', description: '', type: 'current', error: 'unavailable',
+      temp: 0,
+      main: '',
+      description: '',
+      type: 'current',
+      error: 'unavailable',
     });
 
     const base = buildEntry();
@@ -1101,7 +1282,8 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
       configurable: true,
       value: {
         getCurrentPosition: vi.fn((s: PositionCallback) =>
-          s({ coords: { latitude: 41.9, longitude: 12.5 } } as GeolocationPosition)),
+          s({ coords: { latitude: 41.9, longitude: 12.5 } } as GeolocationPosition)
+        ),
       },
     });
     vi.spyOn(mapsApi, 'reverse').mockResolvedValue({ name: 'Colosseum', address: 'Rome, Italy' });
@@ -1119,35 +1301,38 @@ describe('MJourneyEntrySheet quick capture edge cases', () => {
       value: {
         getCurrentPosition: vi.fn((_s: PositionCallback, e: PositionErrorCallback) =>
           e({
-            code: 1, message: 'denied',
-            PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3,
-          } as GeolocationPositionError)),
+            code: 1,
+            message: 'denied',
+            PERMISSION_DENIED: 1,
+            POSITION_UNAVAILABLE: 2,
+            TIMEOUT: 3,
+          } as GeolocationPositionError)
+        ),
       },
     });
     mountSheet(buildEntry());
 
     fireEvent.click(screen.getByRole('button', { name: 'Use my current location' }));
 
-    expect(await screen.findByText('Location access was denied. Allow it in your browser settings and try again.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Location access was denied. Allow it in your browser settings and try again.')
+    ).toBeInTheDocument();
   });
 });
 
 // FE-MOB-JENTRY-041 to FE-MOB-JENTRY-047 — external photo providers in the phone
 // editor (#1808), mirroring the desktop EntryEditor mechanics.
 
-const immichAddon = { id: 'immich', name: 'Immich', type: 'photo_provider', icon: 'camera', enabled: true };
-
-function seedAddons(addons: Array<Record<string, unknown>>) {
-  useAddonStore.setState({ addons: addons as never, loaded: true });
-}
+const immich = [{ id: 'immich', name: 'Immich' }];
 
 function useConnectedImmich() {
   server.use(
-    http.get('/api/integrations/memories/immich/status', () => HttpResponse.json({ connected: true })),
-    http.post('/api/integrations/memories/immich/search', () => HttpResponse.json({
-      assets: [{ id: 'asset-1', takenAt: '2026-03-15T09:00:00.000Z', mediaType: 'image' }],
-      hasMore: false,
-    })),
+    http.post('/api/integrations/memories/immich/search', () =>
+      HttpResponse.json({
+        assets: [{ id: 'asset-1', takenAt: '2026-03-15T09:00:00.000Z', mediaType: 'image' }],
+        hasMore: false,
+      })
+    )
   );
 }
 
@@ -1159,79 +1344,96 @@ describe('MJourneyEntrySheet external photos', () => {
 
   afterEach(() => {
     delete window.__addToast;
-    useAddonStore.setState({ addons: [], loaded: false });
   });
 
-  it('FE-MOB-JENTRY-041: hides the button while no provider is connected', async () => {
-    let probes = 0;
-    seedAddons([immichAddon]);
-    server.use(http.get('/api/integrations/memories/immich/status', () => {
-      probes += 1;
-      return HttpResponse.json({ connected: false });
-    }));
+  it('FE-MOB-JENTRY-041: hides the button while no provider is connected', () => {
     mountSheet(buildEntry({ id: 5 }));
-
-    await waitFor(() => expect(probes).toBe(1));
     expect(screen.queryByRole('button', { name: 'External photos' })).not.toBeInTheDocument();
   });
 
-  it('FE-MOB-JENTRY-042: opens the embedded picker for a connected provider', async () => {
-    seedAddons([immichAddon, { id: 'budget', name: 'Budget', type: 'feature', icon: 'wallet', enabled: true }]);
+  it('FE-MOB-JENTRY-2908: a connected provider is there on the first render, without a probe of its own', () => {
+    let probes = 0;
+    server.use(
+      http.get('/api/integrations/memories/immich/status', () => {
+        probes += 1;
+        return HttpResponse.json({ connected: true });
+      })
+    );
+    mountSheet(buildEntry({ id: 5 }), { photoProviders: immich });
+
+    const external = screen.getByRole('button', { name: 'External photos' });
+    // The icons keep their width when a third button shares the row.
+    expect(external.querySelector('svg')).toHaveClass('shrink-0');
+    expect(screen.getByRole('button', { name: 'From Gallery' }).querySelector('svg')).toHaveClass('shrink-0');
+    expect(probes).toBe(0);
+  });
+
+  it('FE-MOB-JENTRY-042: opens a full-screen photo picker for a connected provider', async () => {
     useConnectedImmich();
     const user = userEvent.setup();
-    mountSheet(buildEntry({ id: 5, location_lat: 41.9, location_lng: 12.5, location_name: 'Rome' }));
+    mountSheet(buildEntry({ id: 5, location_lat: 41.9, location_lng: 12.5, location_name: 'Rome' }), {
+      photoProviders: immich,
+    });
+    await user.type(screen.getByPlaceholderText('Give this moment a name...'), 'Draft title');
 
     await user.click(await screen.findByRole('button', { name: 'External photos' }));
 
-    expect(await screen.findByTestId('journey-provider-picker-embedded')).toBeInTheDocument();
-    expect(screen.getByText('Nearby photos first · Rome')).toBeInTheDocument();
+    const picker = await screen.findByRole('dialog', { name: 'Immich' });
+    expect(picker).toHaveClass('h-full');
+    expect(screen.getAllByRole('button', { name: 'Cancel' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(picker).toHaveTextContent('Nearby photos first Rome');
     // A single provider needs no chip row.
     expect(screen.queryByTestId('journey-external-provider-immich')).not.toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Immich' })).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('Draft title')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeVisible();
   });
 
   it('FE-MOB-JENTRY-043: stays out of the quick capture sheet', async () => {
-    seedAddons([immichAddon]);
     useConnectedImmich();
     Object.defineProperty(navigator, 'geolocation', { configurable: true, value: undefined });
-    mountSheet(buildEntry(), { quickCapture: true });
+    mountSheet(buildEntry(), { quickCapture: true, photoProviders: immich });
 
     expect(await screen.findByRole('button', { name: 'Gallery' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'External photos' })).not.toBeInTheDocument();
   });
 
   it('FE-MOB-JENTRY-044: queues a picked photo and sends it after the save', async () => {
-    seedAddons([immichAddon]);
     useConnectedImmich();
     const user = userEvent.setup();
-    const { onSave, onAddProviderPhotos, onDone } = mountSheet(buildEntry({ id: 5 }));
+    const { onSave, onAddProviderPhotos, onDone } = mountSheet(buildEntry({ id: 5 }), { photoProviders: immich });
 
     await user.click(await screen.findByRole('button', { name: 'External photos' }));
     await user.click(await screen.findByAltText(''));
     await user.click(screen.getByRole('button', { name: 'Add (1)' }));
 
-    const queued = await screen.findByRole('button', { name: /1 queued · Clear/ });
+    const queued = await screen.findByRole('button', { name: /1 queued Clear/ });
     expect(queued).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(onAddProviderPhotos).toHaveBeenCalledWith(
-      42,
-      expect.objectContaining({ provider: 'immich', assetIds: ['asset-1'] }),
-    ));
+    await waitFor(() =>
+      expect(onAddProviderPhotos).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({ provider: 'immich', assetIds: ['asset-1'] })
+      )
+    );
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
   it('FE-MOB-JENTRY-045: drops the queue again from the panel header', async () => {
-    seedAddons([immichAddon]);
     useConnectedImmich();
     const user = userEvent.setup();
-    const { onAddProviderPhotos } = mountSheet(buildEntry({ id: 5 }));
+    const { onAddProviderPhotos } = mountSheet(buildEntry({ id: 5 }), { photoProviders: immich });
 
     await user.click(await screen.findByRole('button', { name: 'External photos' }));
     await user.click(await screen.findByAltText(''));
     await user.click(screen.getByRole('button', { name: 'Add (1)' }));
-    await user.click(await screen.findByRole('button', { name: /1 queued · Clear/ }));
+    await user.click(await screen.findByRole('button', { name: /1 queued Clear/ }));
 
     expect(screen.queryByRole('button', { name: /queued/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -1239,11 +1441,10 @@ describe('MJourneyEntrySheet external photos', () => {
   });
 
   it('FE-MOB-JENTRY-046: a failed provider add keeps the queue and does not create a second entry', async () => {
-    seedAddons([immichAddon]);
     useConnectedImmich();
     const user = userEvent.setup();
     // A brand new entry: the first save creates it, the provider write then fails.
-    const { onSave, onAddProviderPhotos, onDone } = mountSheet(buildEntry());
+    const { onSave, onAddProviderPhotos, onDone } = mountSheet(buildEntry(), { photoProviders: immich });
     onAddProviderPhotos.mockRejectedValueOnce(new Error('immich down'));
 
     await user.click(await screen.findByRole('button', { name: 'External photos' }));
@@ -1267,10 +1468,9 @@ describe('MJourneyEntrySheet external photos', () => {
   });
 
   it('FE-MOB-JENTRY-047: a skeleton with only provider photos is promoted to an entry', async () => {
-    seedAddons([immichAddon]);
     useConnectedImmich();
     const user = userEvent.setup();
-    const { onSave } = mountSheet(buildEntry({ id: 9, type: 'skeleton', title: 'Venice' }));
+    const { onSave } = mountSheet(buildEntry({ id: 9, type: 'skeleton', title: 'Venice' }), { photoProviders: immich });
 
     await user.click(await screen.findByRole('button', { name: 'External photos' }));
     await user.click(await screen.findByAltText(''));
@@ -1279,5 +1479,57 @@ describe('MJourneyEntrySheet external photos', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toMatchObject({ type: 'entry' });
+  });
+});
+
+// FE-MOB-JENTRY-055 to FE-MOB-JENTRY-056: the phone half of the desktop editor's
+// play badge for a clip that came up without a poster (#2341).
+
+describe('MJourneyEntrySheet clips', () => {
+  it('FE-MOB-JENTRY-055: a linked clip without a poster is a play badge, not a request for its thumbnail', () => {
+    const clip = { ...buildPhoto(100), media_type: 'video', provider: 'local', thumbnail_path: null };
+    mountSheet(buildEntry({ id: 5, photos: [clip] }));
+
+    expect(document.querySelector('img[src="/api/photos/100/thumbnail"]')).not.toBeInTheDocument();
+    expect(document.querySelector('.h-16 svg.lucide-play')).toBeInTheDocument();
+  });
+
+  it('FE-MOB-JENTRY-056: the gallery picker draws the same badge, and a clip with a poster its poster', async () => {
+    const user = userEvent.setup();
+    const bare = { ...buildGalleryPhoto(200), media_type: 'video', provider: 'local', thumbnail_path: null };
+    const withPoster = {
+      ...buildGalleryPhoto(201),
+      media_type: 'video',
+      provider: 'local',
+      thumbnail_path: 'journey/poster.jpg',
+    };
+    mountSheet(buildEntry(), { galleryPhotos: [bare, withPoster] });
+
+    await user.click(screen.getByRole('button', { name: 'From Gallery' }));
+
+    expect(document.querySelector('img[src="/api/photos/200/thumbnail"]')).not.toBeInTheDocument();
+    expect(document.querySelector('img[src="/api/photos/201/thumbnail"]')).toBeInTheDocument();
+    expect(document.querySelectorAll('svg.lucide-play')).toHaveLength(1);
+  });
+});
+
+// FE-MOB-JENTRY-057: the phone half of the location field that snapped back (#2615).
+
+describe('MJourneyEntrySheet location field', () => {
+  it('FE-MOB-JENTRY-057: emptying the location keeps the field empty, drops the pin and saves no place', async () => {
+    const user = userEvent.setup();
+    const { onSave } = mountSheet(buildEntry({ id: 5, location_name: 'Rome', location_lat: 41.9, location_lng: 12.5 }));
+    const input = screen.getByPlaceholderText('Search location...');
+    expect(input).toHaveValue('Rome');
+    expect(document.querySelector('svg.lucide-map-pin')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Rom' } });
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input).toHaveValue('');
+    expect(document.querySelector('svg.lucide-map-pin')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ location_name: null, location_lat: null, location_lng: null });
   });
 });

@@ -1,10 +1,7 @@
-export const DEFAULT_MAP_LAT = 0;
-export const DEFAULT_MAP_LNG = 0;
-export const DEFAULT_MAP_ZOOM = 2;
-export const DEFAULT_MAP_CENTER: [number, number] = [DEFAULT_MAP_LAT, DEFAULT_MAP_LNG];
-
-/** Keyless raster fallback when the optional vector basemap cannot initialize. */
-export const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const DEFAULT_MAP_LAT = 0
+export const DEFAULT_MAP_LNG = 0
+export const DEFAULT_MAP_ZOOM = 2
+export const DEFAULT_MAP_CENTER: [number, number] = [DEFAULT_MAP_LAT, DEFAULT_MAP_LNG]
 
 /**
  * Zoom ceiling for a Leaflet map, set on the map rather than on its base layer.
@@ -20,10 +17,54 @@ export const MAP_MAX_ZOOM = 19
 
 // Tokenless satellite base layer (ESRI World Imagery) — works without an API key.
 export const SATELLITE_TILE_URL =
-  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 export const SATELLITE_TILE_ATTRIBUTION =
-  'Imagery &copy; <a href="https://www.esri.com">Esri</a>, Maxar, Earthstar Geographics';
-export const SATELLITE_TILE_MAXZOOM = 19;
+  'Imagery &copy; <a href="https://www.esri.com">Esri</a>, Maxar, Earthstar Geographics'
+export const SATELLITE_TILE_MAXZOOM = 19
+
+// Key-free hiking basemap used only by the Tours planner's per-view switcher.
+export const OPENTOPOMAP_TILE_URL = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png'
+export const OPENTOPOMAP_TILE_ATTRIBUTION =
+  'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
+export const OPENTOPOMAP_TILE_MAXZOOM = 17
+
+/**
+ * MAP-01: OpenHikingMap, the hiking base map the Tours planner offers while the admin allows it.
+ * Served by openmaps.fr under its tile usage policy (openmaps.fr/tile-usage-policy.html): free
+ * for non-commercial projects up to 500,000 tiles a month, tiles loaded only as they are viewed
+ * (no prefetch, no offline copy), with a Referer, and its credit and donation link visible on the
+ * map. Checked on 19.10.2026: zoom 0 to 18, CORS open, the server's own Cache-Control.
+ */
+export const OPENHIKINGMAP_TILE_URL = 'https://tile.openmaps.fr/openhikingmap/{z}/{x}/{y}.png'
+export const OPENHIKINGMAP_TILE_ATTRIBUTION =
+  '&copy; <a href="https://wiki.openstreetmap.org/wiki/OpenHikingMap">OpenHikingMap</a> | &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> | <a href="https://openmaps.fr/donate">❤️ Donation</a>'
+export const OPENHIKINGMAP_TILE_MAXZOOM = 18
+
+/**
+ * BIK-06: CyclOSM, the cycling base map the Tours planner offers a bike tour while the admin
+ * allows it. Served by OpenStreetMap France on three shards, free for moderate use with a
+ * Referer under its usage policy; loaded only as viewed, like OpenHikingMap. Checked on
+ * 19.10.2026: zoom 0 to 20, CORS open, a day's Cache-Control.
+ */
+export const CYCLOSM_TILE_URL = 'https://{s}.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png'
+export const CYCLOSM_TILE_ATTRIBUTION =
+  '&copy; <a href="https://www.cyclosm.org">CyclOSM</a> | &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+export const CYCLOSM_TILE_MAXZOOM = 20
+
+/**
+ * The basemap for a browser that will not give MapLibre a WebGL context (#2288).
+ *
+ * OpenFreeMap serves vector tiles only, so the app default needs a GL canvas, and
+ * with WebGL off there is nothing to draw it on. Of the keyless raster sources
+ * TREK already points at, this is the only street map: the ESRI layer above is
+ * imagery, and the CARTO templates below have carried an "API KEY REQUIRED"
+ * watermark since 26.08.2026. It is preset one in the Map settings tab, so this
+ * aims no new traffic at OSM's servers, and the volume is bounded by how few
+ * browsers refuse a context in the first place. Attribution is required and comes
+ * from attributionForTile(), which already reads this host as OpenStreetMap.
+ */
+export const RASTER_FALLBACK_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+export const RASTER_FALLBACK_MAX_ZOOM = 19
 
 // OpenFreeMap, the default basemap since CARTO began watermarking keyless tiles
 // on 26.08.2026 and moved its key behind a request by mail. No key, no
@@ -32,12 +73,39 @@ export const SATELLITE_TILE_MAXZOOM = 19;
 // These are MapLibre STYLE documents, not {z}/{x}/{y} templates: OpenFreeMap
 // serves vector tiles only. Leaflet draws them through VectorBasemap. Positron
 // is the same design CARTO's light basemap was, so the maps look like they did.
-export const OFM_POSITRON = 'https://tiles.openfreemap.org/styles/positron';
-export const OFM_DARK = 'https://tiles.openfreemap.org/styles/dark';
+export const OFM_POSITRON = 'https://tiles.openfreemap.org/styles/positron'
+export const OFM_DARK = 'https://tiles.openfreemap.org/styles/dark'
 export const OFM_ATTRIBUTION =
-  '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
 
-const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+
+/**
+ * Amap (高德) raster basemaps.
+ *
+ * The reason to offer these at all: OpenStreetMap and OpenFreeMap are thin
+ * inside mainland China, and every foreign tile CDN is slow or unreachable from
+ * a Chinese network. These are the tiles a Chinese user expects to see.
+ *
+ * `style=7` is the road map, `style=6` is satellite imagery. `lang=zh_cn`
+ * because these are the labels the tiles exist for; an install that wants
+ * English labels is better served by OpenFreeMap.
+ *
+ * A single host rather than the `webrd0{1..4}` shard family Amap also serves:
+ * `{s}` in a Leaflet template is substituted from `subdomains`, which defaults
+ * to a/b/c and would produce `webrd0a`. Every consumer of a stored template
+ * would have to pass digits instead, and over HTTP/2 the sharding buys nothing.
+ *
+ * IMPORTANT: these tiles are drawn in GCJ-02, not WGS-84. Everything else in
+ * TREK — every marker, route and bounding box — is WGS-84, and dropping one
+ * datum on top of the other puts markers a few hundred metres off the street
+ * they belong to. isGcj02Basemap() in utils/tileUrl.ts spots these URLs and the
+ * map switches to the shifted CRS in components/Map/gcj02Crs.ts. Anything added
+ * here that serves GCJ-02 tiles must be recognised by that predicate too.
+ */
+export const AMAP_ROAD = 'https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}'
+export const AMAP_SATELLITE = 'https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}'
+export const AMAP_ATTRIBUTION = '&copy; <a href="https://amap.com">高德地图</a>'
 
 /**
  * Attribution for whatever basemap a map ended up with. OpenFreeMap asks for a
@@ -46,17 +114,18 @@ const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright
  * call site.
  */
 export function attributionForTile(url: string | null | undefined): string {
-  if (!url) return OSM_ATTRIBUTION;
-  if (url.includes('openfreemap.org')) return OFM_ATTRIBUTION;
-  if (url.includes('arcgisonline.com')) return SATELLITE_TILE_ATTRIBUTION;
-  return OSM_ATTRIBUTION;
+  if (!url) return OSM_ATTRIBUTION
+  if (url.includes('openfreemap.org')) return OFM_ATTRIBUTION
+  if (url.includes('arcgisonline.com')) return SATELLITE_TILE_ATTRIBUTION
+  if (url.includes('autonavi.com')) return AMAP_ATTRIBUTION
+  return OSM_ATTRIBUTION
 }
 
 // CARTO basemaps. Keyless tiles carry an "API KEY REQUIRED" watermark since
 // 26.08.2026, so these are always passed through withTileApiKey() (#2054).
 // Kept as an opt-in for operators who hold a key; nothing defaults to them.
-export const CARTO_LIGHT = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-export const CARTO_DARK = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-export const CARTO_LIGHT_NOLABELS = 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png';
-export const CARTO_DARK_NOLABELS = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png';
-export const CARTO_VOYAGER = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+export const CARTO_LIGHT = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'
+export const CARTO_DARK = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+export const CARTO_LIGHT_NOLABELS = 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png'
+export const CARTO_DARK_NOLABELS = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png'
+export const CARTO_VOYAGER = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'

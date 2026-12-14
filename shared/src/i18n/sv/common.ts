@@ -1,6 +1,7 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Skapa',
   'common.datepicker.prevMonth': 'Föregående månad',
   'common.datepicker.nextMonth': 'Nästa månad',
   'common.datepicker.prevYear': 'Föregående år',
@@ -19,6 +20,7 @@ const common: TranslationStrings = {
   'common.cancel': 'Avbryt',
   'common.clear': 'Rensa',
   'common.delete': 'Ta bort',
+  'common.remove': 'Ta bort',
   'common.preview': 'Förhandsvisning',
   'common.edit': 'Redigera',
   'common.add': 'Lägg till',
@@ -47,21 +49,24 @@ const common: TranslationStrings = {
   'common.rename': 'Döp om',
   'common.discardChanges': 'Ångra ändringar',
   'common.discard': 'Ångra',
+  'common.unsavedTitle': 'Slänga ändringarna?',
+  'common.unsavedMessage': 'Det du har fyllt i här är inte sparat än.',
+  'common.keepEditing': 'Fortsätt redigera',
   'common.name': 'Namn',
+  'common.title': 'Titel',
   'common.email': 'E-post',
   'common.password': 'Lösenord',
   'common.saving': 'Sparar...',
   'common.justNow': 'just nu',
   'common.hoursAgo': '{count}h sedan',
+  'common.hoursAgo.one': '{count}h sedan',
   'common.daysAgo': '{count}d sedan',
+  'common.daysAgo.one': '{count}d sedan',
   'common.saved': 'Sparad',
   'common.update': 'Uppdatera',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Ändra',
   'common.uploading': 'Laddar upp…',
   'common.backToPlanning': 'Tillbaka till planering',
-  'common.reset': 'Återställ',
   'common.expand': 'Expandera',
   'common.collapse': 'Dölj',
   'common.copy': 'Kopiera',
@@ -76,5 +81,10 @@ const common: TranslationStrings = {
   'common.errorUpdateBody':
     'TREK uppdaterades medan den här fliken var öppen. Ladda om för att hämta den nya versionen.',
   'common.errorPluginTitle': 'Det här tillägget kunde inte visas',
+  'common.needsConnection': 'Det här kräver en anslutning. Försök igen när TREK är online igen.',
+  'common.errorDetails': 'Detaljer',
+  'common.share': 'Dela',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

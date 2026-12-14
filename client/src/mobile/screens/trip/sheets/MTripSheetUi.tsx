@@ -7,6 +7,7 @@ import { formatTime } from '../../../../utils/formatters'
 
 /** Inner row/card surface used inside glass sheets. */
 export const INNER_CLS = 'border border-[color:var(--m-inbr)] bg-[color:var(--m-inner)]'
+export const DETAIL_SECTION_TITLE = 'text-body font-semibold text-m-ink'
 
 /** Eyebrow section label: Geist 10px/700 letter-spacing .09em, faint. */
 export function Eyebrow({ children, className = '' }: { children: ReactNode; className?: string }) {
@@ -17,8 +18,28 @@ export function Eyebrow({ children, className = '' }: { children: ReactNode; cla
   )
 }
 
+/** The filled action with a label. Never icon-only: its padding leaves an icon no room in a circle, use SHEET_ROUND_PRIMARY. */
+export const SHEET_PRIMARY =
+  'flex h-[42px] flex-none items-center gap-1.5 rounded-full bg-m-act px-4 text-[length:calc(13px*var(--fs-scale-body,1))] font-semibold text-m-actfg disabled:opacity-40'
+/** The round, filled icon button next to a picker or field: invite, add. */
+export const SHEET_ROUND_PRIMARY =
+  'flex h-[42px] w-[42px] flex-none items-center justify-center rounded-full bg-m-act text-m-actfg disabled:opacity-40'
+/** The quiet action with a label: add, invite, end. Full width in a section. */
+export const SHEET_SECONDARY =
+  'flex h-[42px] items-center justify-center gap-1.5 rounded-full border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-4 text-[length:calc(13px*var(--fs-scale-body,1))] font-semibold text-m-ink disabled:opacity-40'
+/** A destructive action with a label: the quiet button's shape, the danger colour on its text. */
+export const SHEET_DANGER =
+  'flex h-[42px] items-center justify-center gap-1.5 rounded-full border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-4 text-[length:calc(13px*var(--fs-scale-body,1))] font-semibold text-[color:var(--m-st-danger)] disabled:opacity-40'
+/** The quiet round icon action of a row: remove, rename, make owner. */
+export const SHEET_ROUND =
+  'flex h-[42px] w-[42px] flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted disabled:opacity-40'
+/** A small badge inside a row (owner, you). */
+export const SHEET_PILL =
+  'flex h-[22px] flex-none items-center gap-[3px] rounded-full px-[8px] font-geist text-[length:calc(9.5px*var(--fs-scale-caption,1))] font-bold uppercase tracking-[.06em]'
+
 interface TileHeaderProps {
-  icon: ReactNode
+  /** Left out for a plain picker; every other sheet shows its icon tile. */
+  icon?: ReactNode
   title: ReactNode
   sub?: ReactNode
   /** Let a sentence-length subtitle wrap instead of truncating it to one line. */
@@ -39,9 +60,11 @@ interface TileHeaderProps {
 export function TileHeader({ icon, title, sub, subWrap = false, onClose, closeLabel }: TileHeaderProps) {
   return (
     <div className="flex items-center gap-3">
-      <div className="flex h-10 w-10 flex-none items-center justify-center rounded-[13px] bg-[color:var(--m-ic)]">
-        {icon}
-      </div>
+      {icon && (
+        <div className="flex h-10 w-10 flex-none items-center justify-center rounded-[13px] bg-[color:var(--m-ic)]">
+          {icon}
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-[6px] text-[1.0625rem] font-bold leading-tight">{title}</div>
         {sub && (
@@ -60,21 +83,31 @@ export function TileHeader({ icon, title, sub, subWrap = false, onClose, closeLa
 interface StatBoxProps {
   value: ReactNode
   label: ReactNode
+  /** A line above the value, such as the calendar date a time falls on. */
+  caption?: ReactNode
   blurred?: boolean
   onClick?: () => void
+  /** Colours the label, so a check-in or check-out time carries its own state. */
+  labelTone?: 'confirmed' | 'danger'
+}
+
+const LABEL_TONE: Record<NonNullable<StatBoxProps['labelTone']>, string> = {
+  confirmed: 'font-bold uppercase tracking-[.05em] text-[color:var(--m-st-confirmed)]',
+  danger: 'font-bold uppercase tracking-[.05em] text-[color:var(--m-st-danger)]',
 }
 
 /** Small stat box (check-in / times / code): value 700 tabular over a faint Geist label. */
-export function StatBox({ value, label, blurred = false, onClick }: StatBoxProps) {
+export function StatBox({ value, label, caption, blurred = false, onClick, labelTone }: StatBoxProps) {
   const box = 'min-w-0 flex-1 rounded-[10px] bg-[color:var(--m-ic)] px-[9px] py-[7px] text-center'
   const inner = (
     <>
+      {caption && <div className="truncate font-geist text-caption leading-tight text-m-muted">{caption}</div>}
       <div
         className={`truncate text-[0.8125rem] font-bold tabular-nums leading-tight ${blurred ? 'blur-[4px] select-none' : ''}`}
       >
         {value}
       </div>
-      <div className="truncate font-geist text-[0.5625rem] text-m-faint">{label}</div>
+      <div className={`truncate font-geist text-[0.5625rem] ${labelTone ? LABEL_TONE[labelTone] : 'text-m-faint'}`}>{label}</div>
     </>
   )
   // A tappable stat is a real button — value and label give it its name. Without
@@ -92,23 +125,29 @@ interface ActionCircleProps {
   label: string
   primary?: boolean
   danger?: boolean
+  /** A toggle (shown on the map): announced as pressed and filled while on. */
+  pressed?: boolean
   className?: string
   children: ReactNode
   /** For callers that anchor a popup to the button. React 19 passes it through. */
   ref?: Ref<HTMLButtonElement>
 }
 
-/** 38px round action button of the inspector footer rows. */
-export function ActionCircle({ onClick, label, primary = false, danger = false, className = '', children, ref }: ActionCircleProps) {
+/**
+ * 40px round action button of the sheets' action rows. The rows hold icons
+ * only, so a phone never wraps them; the name is the label and the tooltip.
+ */
+export function ActionCircle({ onClick, label, primary = false, danger = false, pressed, className = '', children, ref }: ActionCircleProps) {
   return (
     <button
       ref={ref}
       type="button"
       onClick={onClick}
       aria-label={label}
+      aria-pressed={pressed}
       title={label}
-      className={`flex h-[38px] w-[38px] flex-none items-center justify-center rounded-full ${
-        primary
+      className={`flex h-10 w-10 flex-none items-center justify-center rounded-full ${
+        primary || pressed
           ? 'bg-m-act text-m-actfg'
           : `border border-[color:var(--m-gbr)] bg-[color:var(--m-ic)] ${danger ? 'text-[color:var(--m-st-danger)]' : 'text-m-ink'}`
       } ${className}`}

@@ -2,26 +2,34 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MReservationSheet from '../../../../src/mobile/screens/trip/sheets/MReservationSheet'
 import { useAddonStore } from '../../../../src/store/addonStore'
 import { useTripStore } from '../../../../src/store/tripStore'
+import { useAuthStore } from '../../../../src/store/authStore'
+import { server } from '../../../helpers/msw/server'
+import { http, HttpResponse } from 'msw'
+import { buildBudgetItem, buildUser } from '../../../helpers/factories'
+import { useSettingsStore } from '../../../../src/store/settingsStore'
+import { isBlurred } from '../../../helpers/bookingCodeBlur'
 import type { Accommodation, Assignment, Day, Place, Reservation, TripMember } from '../../../../src/types'
 import { buildPlanner } from '../../../helpers/mobileTrip'
+import { plannerSave } from '../../../helpers/bookingSave'
 import { resetAllStores } from '../../../helpers/store'
-import { fireEvent, render, screen, waitFor } from '../../../helpers/render'
+import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
 
-// FE-MOB-RESSH-001 to FE-MOB-RESSH-051
+// FE-MOB-RESSH-001 to FE-MOB-RESSH-070 (plus 037b)
 
 // Date/time/select pickers have their own suites — here they only have to be
 // addressable, so they render as plain controls.
 vi.mock('../../../../src/components/shared/CustomSelect', () => ({
-  default: ({ value, onChange, options = [], placeholder }: {
+  default: ({ value, onChange, options = [], placeholder, ariaLabel }: {
     value: string | number
     onChange: (v: string | number) => void
     options?: { value: string | number; label: string }[]
     placeholder?: string
+    ariaLabel?: string
   }) => (
     <select
-      data-testid="cselect"
+      data-testid={ariaLabel === 'reservations.bookingType' ? 'booking-type' : 'cselect'}
       data-value={String(value ?? '')}
-      aria-label={placeholder}
+      aria-label={ariaLabel ?? placeholder}
       value={options.some(o => String(o.value) === String(value)) ? String(value) : ''}
       onChange={e => {
         const hit = options.find(o => String(o.value) === e.target.value)
@@ -112,7 +120,7 @@ function makePlanner(overrides: Record<string, unknown> = {}) {
     selectedDayId: 12,
     showReservationModal: true,
     canUploadFiles: true,
-    handleSaveReservation: vi.fn(async () => ({ id: 99 })),
+    handleSaveReservation: plannerSave({ id: 99 }).save,
     ...overrides,
   } as never)
 }
@@ -170,7 +178,7 @@ describe('MReservationSheet', () => {
     setup()
     expect(screen.getByRole('dialog', { name: 'reservations.newTitle' })).toBeInTheDocument()
     expect(titleField()).toHaveValue('')
-    expect(screen.getByRole('button', { name: 'reservations.type.other' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('combobox', { name: 'reservations.bookingType' })).toHaveValue('other')
     expect(submitBtn()).toHaveTextContent('common.add')
     expect(submitBtn()).toBeDisabled()
   })
@@ -210,12 +218,11 @@ describe('MReservationSheet', () => {
       reservation_time: null, reservation_end_time: null,
       location: '', confirmation_number: '', notes: '', url: '',
       assignment_id: null, accommodation_id: null, place_id: null,
-      create_assignment: false,
       metadata: {}, endpoints: [], needs_review: false,
     })
   })
 
-  it('FE-MOB-RESSH-059: editing a booking keeps the stop it was linked to (#2216)', async () => {
+  it('FE-MOB-RESSH-054: editing a booking keeps the stop it was linked to (#2216)', async () => {
     const linked = { ...DINNER, id: 71, assignment_id: 11, title: 'Zoo tickets' } as unknown as Reservation
     const planner = makePlanner({ editingReservation: linked, assignments: { 12: [ASSIGNMENT] } })
     setup(planner)
@@ -229,7 +236,7 @@ describe('MReservationSheet', () => {
     expect(savedPayload(planner)).not.toHaveProperty('endpoints')
   })
 
-  it('FE-MOB-RESSH-060: the picker shows the plan and can unlink the booking (#2216)', async () => {
+  it('FE-MOB-RESSH-055: the picker shows the plan and can unlink the booking (#2216)', async () => {
     const linked = { ...DINNER, id: 71, assignment_id: 11 } as unknown as Reservation
     const planner = makePlanner({ editingReservation: linked, assignments: { 12: [ASSIGNMENT] } })
     setup(planner)
@@ -244,7 +251,7 @@ describe('MReservationSheet', () => {
     expect(savedPayload(planner).assignment_id).toBeNull()
   })
 
-  it('FE-MOB-RESSH-061: a booking created for a stop still saves that stop', async () => {
+  it('FE-MOB-RESSH-056: a booking created for a stop still saves that stop', async () => {
     const planner = makePlanner({ bookingForAssignmentId: 11, assignments: { 12: [ASSIGNMENT] } })
     setup(planner)
     type(titleField(), 'Zoo tickets')
@@ -256,25 +263,86 @@ describe('MReservationSheet', () => {
     expect(savedPayload(planner).endpoints).toEqual([])
   })
 
-  it('FE-MOB-RESSH-062: the files already on the booking are listed, not just this session\'s picks (#2217)', () => {
+  it('FE-MOB-RESSH-057: the files already on the booking are listed, not just this session\'s picks (#2217)', () => {
     const linked = { ...DINNER, id: 71 } as unknown as Reservation
     const files = [
       { id: 4, trip_id: 5, reservation_id: 71, original_name: 'voucher.pdf', url: '/uploads/voucher.pdf', deleted_at: null },
       { id: 5, trip_id: 5, reservation_id: 99, original_name: 'other.pdf', url: '/uploads/other.pdf', deleted_at: null },
       { id: 6, trip_id: 5, linked_reservation_ids: [71], original_name: 'linked.pdf', url: '/uploads/linked.pdf', deleted_at: null },
     ]
-    setup(makePlanner({ editingReservation: linked, files }))
+    // The sheet reads the trip's files from the store (useReservationFiles), like the desktop dialog.
+    useTripStore.setState({ files: files as never })
+    setup(makePlanner({ editingReservation: linked }))
 
     expect(screen.getByText('voucher.pdf')).toBeInTheDocument()
     expect(screen.getByText('linked.pdf')).toBeInTheDocument()
     expect(screen.queryByText('other.pdf')).not.toBeInTheDocument()
   })
 
+  it('FE-MOB-RESSH-064: a saved booking can take a file the trip already has (#2084)', async () => {
+    const linked = { ...DINNER, id: 72 } as unknown as Reservation
+    const files = [
+      { id: 8, trip_id: 5, reservation_id: 72, original_name: 'menu.pdf', url: '/uploads/menu.pdf', deleted_at: null },
+      { id: 9, trip_id: 5, original_name: 'city-map.pdf', url: '/uploads/city-map.pdf', deleted_at: null },
+    ]
+    useAuthStore.setState({ user: buildUser({ id: 1 }) })
+    useTripStore.setState({ trip: { id: 5, user_id: 1 } as never, files: files as never })
+    let body: unknown = null
+    server.use(
+      http.post('/api/trips/5/files/9/link', async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json({ success: true })
+      }),
+      http.get('/api/trips/5/files', () => HttpResponse.json({ files })),
+    )
+    setup(makePlanner({ editingReservation: linked }))
+
+    // Only the other file is offered; the menu is already on the booking.
+    expect(screen.queryByText('city-map.pdf')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'files.link' }))
+    fireEvent.click(screen.getByText('city-map.pdf'))
+    await waitFor(() => expect(body).toEqual({ reservation_id: 72 }))
+    // A successful link folds the list away.
+    await waitFor(() => expect(screen.queryByText('city-map.pdf')).not.toBeInTheDocument())
+  })
+
+  it('FE-MOB-RESSH-065: without upload permission a booking still lists its files, just without the picker', () => {
+    const linked = { ...DINNER, id: 73 } as unknown as Reservation
+    useTripStore.setState({
+      files: [{ id: 10, trip_id: 5, reservation_id: 73, original_name: 'pass.pdf', url: '/uploads/pass.pdf', deleted_at: null }] as never,
+    })
+    setup(makePlanner({ editingReservation: linked, canUploadFiles: false }))
+    expect(screen.getByText('pass.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'files.attach' })).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-RESSH-066: without upload permission and without files the file block stays away', () => {
+    setup(makePlanner({ editingReservation: DINNER, canUploadFiles: false }))
+    expect(screen.queryByText('files.title')).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-RESSH-067: the booking lists its linked expenses and opens one for editing', () => {
+    const deposit = buildBudgetItem({ id: 80, trip_id: 5, name: 'Deposit', total_price: 50, reservation_id: 55 })
+    useTripStore.setState({ trip: { id: 5, currency: 'EUR' } as never, budgetItems: [deposit] })
+    const { onOpenExpense } = setup(makePlanner({ editingReservation: DINNER }))
+    expect(screen.getByText('Linked expenses')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Deposit'))
+    expect(onOpenExpense).toHaveBeenCalledWith({ editItem: deposit })
+  })
+
+  it('FE-MOB-RESSH-068: a saved booking offers the unlinked expenses of the trip', () => {
+    const loose = buildBudgetItem({ id: 81, trip_id: 5, name: 'Tram tickets', total_price: 9 })
+    useTripStore.setState({ trip: { id: 5, currency: 'EUR' } as never, budgetItems: [loose] })
+    setup(makePlanner({ editingReservation: DINNER }))
+    fireEvent.click(screen.getByRole('button', { name: 'Link' }))
+    expect(screen.getByText('Tram tickets')).toBeInTheDocument()
+  })
+
   it('FE-MOB-RESSH-007: the type chips switch the form between event and hotel layout', () => {
     setup()
     expect(screen.getByLabelText('reservations.meta.pickPlace')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
-    expect(screen.getByRole('button', { name: 'reservations.type.hotel' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
+    expect(screen.getByRole('combobox', { name: 'reservations.bookingType' })).toHaveValue('hotel')
     expect(screen.getByLabelText('reservations.meta.pickHotel')).toBeInTheDocument()
     expect(screen.queryByLabelText('reservations.meta.pickPlace')).not.toBeInTheDocument()
     expect(screen.queryAllByTestId('cdate')).toHaveLength(0)
@@ -283,7 +351,7 @@ describe('MReservationSheet', () => {
   it('FE-MOB-RESSH-008: status, code, link and notes all reach the payload', async () => {
     const { planner } = setup()
     type(titleField(), 'Opera')
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.confirmed' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'reservations.confirmed' }))
     type(screen.getByPlaceholderText('reservations.confirmationPlaceholder'), 'OP-7')
     type(screen.getByPlaceholderText('reservations.urlPlaceholder'), 'https://opera.test')
     type(screen.getByPlaceholderText('reservations.notesPlaceholder'), 'balcony')
@@ -309,20 +377,6 @@ describe('MReservationSheet', () => {
     setup()
     pick(screen.getByLabelText('reservations.meta.pickPlace') as HTMLSelectElement, 101)
     expect(titleField()).toHaveValue('Hotel Sacher')
-    expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('Philharmonikerstrasse 4')
-  })
-
-  it('FE-MOB-RESSH-010b: linking a day assignment also links its place and date', () => {
-    setup(makePlanner({
-      assignments: {
-        11: [{ id: 201, day_id: 11, place_id: 101, order_index: 0, place: PLACES[0] }],
-      },
-    }))
-
-    pick(screen.getByLabelText('reservations.pickAssignment') as HTMLSelectElement, 201)
-
-    expect(screen.getByLabelText('reservations.meta.pickPlace')).toHaveAttribute('data-value', '101')
-    expect(dates()[0]).toHaveValue('2026-05-01')
     expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('Philharmonikerstrasse 4')
   })
 
@@ -411,7 +465,7 @@ describe('MReservationSheet', () => {
     type(dates()[0], '2026-05-02')
     type(times()[0], '19:30')
     type(dates()[1], '2026-05-01')
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.createExpense' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create expense' }))
 
     await waitFor(() => expect(planner.toast.error).toHaveBeenCalledWith('reservations.validation.endBeforeStart'))
     expect(planner.handleSaveReservation).not.toHaveBeenCalled()
@@ -440,7 +494,7 @@ describe('MReservationSheet', () => {
     expect(screen.getByRole('dialog', { name: 'reservations.editTitle' })).toBeInTheDocument()
     expect(submitBtn()).toHaveTextContent('common.update')
     expect(titleField()).toHaveValue('Dinner')
-    expect(screen.getByRole('button', { name: 'reservations.type.restaurant' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('combobox', { name: 'reservations.bookingType' })).toHaveValue('restaurant')
     expect(dates()[0]).toHaveValue('2026-05-02')
     expect(times()[0]).toHaveValue('19:30')
     expect(dates()[1]).toHaveValue('2026-05-02')
@@ -466,7 +520,7 @@ describe('MReservationSheet', () => {
       } as unknown as Reservation,
     }))
     expect(titleField()).toHaveValue('Museum')
-    expect(screen.getByRole('button', { name: 'reservations.type.other' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('combobox', { name: 'reservations.bookingType' })).toHaveValue('other')
     expect(dates()[0]).toHaveValue('')
     expect(times()[1]).toHaveValue('')
   })
@@ -482,6 +536,20 @@ describe('MReservationSheet', () => {
     expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('Philharmonikerstrasse 4')
   })
 
+  it('FE-MOB-RESSH-062: an imported track is not offered as the place of a stay', () => {
+    const track = { id: 103, name: 'Donauradweg', address: null, route_geometry: '[[48.2,16.3],[48.3,16.4]]' }
+    setup(makePlanner({ places: [...PLACES, track], editingReservation: HOTEL }))
+    const hotelOptions = [...screen.getByLabelText('reservations.meta.pickHotel').querySelectorAll('option')].map(o => o.textContent)
+    expect(hotelOptions).toContain('Hotel Sacher')
+    expect(hotelOptions).not.toContain('Donauradweg')
+  })
+
+  it('FE-MOB-RESSH-063: a stay already at a track keeps that track selected', () => {
+    const track = { id: 103, name: 'Donauradweg', address: null, route_geometry: '[[48.2,16.3],[48.3,16.4]]' }
+    setup(makePlanner({ places: [...PLACES, track], tripAccommodations: [{ ...ACCOMMODATIONS[0], place_id: 103 }], editingReservation: HOTEL }))
+    expect(screen.getByLabelText('reservations.meta.pickHotel')).toHaveAttribute('data-value', '103')
+  })
+
   it('FE-MOB-RESSH-023: a hotel without an accommodation falls back to the booking location', () => {
     setup(makePlanner({ editingReservation: { ...HOTEL, accommodation_id: null } }))
     expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('fallback address')
@@ -492,7 +560,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-024: a hotel with a linked place and a day range creates the accommodation', async () => {
     const { planner } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     type(titleField(), 'Sacher')
     pick(screen.getByLabelText('reservations.meta.pickHotel') as HTMLSelectElement, 101)
     pick(selects()[1], 12)
@@ -519,7 +587,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-025: a hotel without a linked place proposes a venue from title and address', async () => {
     const { planner } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     type(titleField(), 'Ibis')
     type(screen.getByPlaceholderText('reservations.locationPlaceholder'), 'Somewhere 5')
     pick(selects()[1], 12)
@@ -537,7 +605,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-026: a hotel without any day range creates no accommodation', async () => {
     const { planner } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     type(titleField(), 'Ibis')
     fireEvent.click(submitBtn())
 
@@ -547,7 +615,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-027: picking a hotel place adopts its name and address', () => {
     setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     pick(screen.getByLabelText('reservations.meta.pickHotel') as HTMLSelectElement, 101)
     expect(titleField()).toHaveValue('Hotel Sacher')
     expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('Philharmonikerstrasse 4')
@@ -555,7 +623,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-028: an earlier end day pulls the start day back with it', () => {
     setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     pick(selects()[1], 13)
     expect(selects()[2]).toHaveAttribute('data-value', '13')
     pick(selects()[2], 11)
@@ -628,11 +696,11 @@ describe('MReservationSheet', () => {
     expect(setTravelers).not.toHaveBeenCalled()
   })
 
-  it('FE-MOB-RESSH-035: removing a traveler falls back to the edited booking id', async () => {
+  it('FE-MOB-RESSH-035: removing a traveler writes the empty list to the edited booking', async () => {
     const planner = makePlanner({
       tripMembers: MEMBERS,
       editingReservation: DINNER,
-      handleSaveReservation: vi.fn(async () => undefined),
+      handleSaveReservation: plannerSave(DINNER).save,
     })
     setup(planner)
     fireEvent.click(screen.getByText('Ana'))
@@ -658,13 +726,73 @@ describe('MReservationSheet', () => {
     expect((fd.get('file') as File).name).toBe('a.pdf')
   })
 
-  it('FE-MOB-RESSH-037: files are not re-uploaded when an existing booking is edited', async () => {
-    const { planner } = setup(makePlanner({ editingReservation: DINNER }))
+  it('FE-MOB-RESSH-037: files attached while editing a booking are uploaded against it (#2534)', async () => {
+    const { planner } = setup(makePlanner({ editingReservation: DINNER, handleSaveReservation: plannerSave(DINNER).save }))
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.pdf'), new File(['b'], 'b.pdf')] } })
+    fireEvent.click(submitBtn())
+
+    await waitFor(() => expect(planner.tripActions.addFile).toHaveBeenCalledTimes(2))
+    const [tripId, fd] = vi.mocked(planner.tripActions.addFile).mock.calls[1] as [number, FormData]
+    expect(tripId).toBe(5)
+    expect(fd.get('reservation_id')).toBe('55')
+    expect(fd.get('description')).toBe('Dinner')
+    expect((fd.get('file') as File).name).toBe('b.pdf')
+  })
+
+  it('FE-MOB-RESSH-037b: a failed edit keeps the attached files off the server', async () => {
+    const { planner } = setup(makePlanner({ editingReservation: DINNER, handleSaveReservation: vi.fn(async () => undefined) }))
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['a'], 'a.pdf')] } })
     fireEvent.click(submitBtn())
     await waitFor(() => expect(planner.handleSaveReservation).toHaveBeenCalled())
     expect(planner.tripActions.addFile).not.toHaveBeenCalled()
+  })
+
+  it('FE-MOB-RESSH-069: a failed upload keeps the sheet and the files left, and the retry updates the same booking (#2883)', async () => {
+    const { save, failures } = plannerSave({ id: 99 })
+    const planner = makePlanner({ importReviewActive: true, handleSaveReservation: save })
+    vi.mocked(planner.tripActions.addFile)
+      .mockResolvedValueOnce(undefined as never)
+      .mockRejectedValueOnce(new Error('413'))
+      .mockResolvedValue(undefined as never)
+    setup(planner)
+    type(titleField(), 'Flight docs')
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['a'], 'ok.pdf'), new File(['b'], 'fail.pdf')] } })
+    fireEvent.click(submitBtn())
+
+    await waitFor(() => expect(failures).toHaveLength(1))
+    expect(planner.advanceImportReview).not.toHaveBeenCalled()
+    expect(screen.queryByText('ok.pdf')).not.toBeInTheDocument()
+    expect(screen.getByText('fail.pdf')).toBeInTheDocument()
+    expect(save.mock.calls[0][1]?.saved).toBeUndefined()
+
+    fireEvent.click(submitBtn())
+    await waitFor(() => expect(planner.advanceImportReview).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[1][1]?.saved).toEqual({ id: 99 })
+    expect(planner.tripActions.addFile).toHaveBeenCalledTimes(3)
+    const [, fd] = vi.mocked(planner.tripActions.addFile).mock.calls[2] as [number, FormData]
+    expect((fd.get('file') as File).name).toBe('fail.pdf')
+    expect(fd.get('reservation_id')).toBe('99')
+  })
+
+  it('FE-MOB-RESSH-070: the next booking of an import review is added, not written over the one saved before it', async () => {
+    // The review keeps the sheet open and only swaps the draft, so the open flag never changes.
+    const { save } = plannerSave({ id: 99 })
+    const review = { importReviewActive: true, handleSaveReservation: save }
+    const first = makePlanner({ ...review, reservationPrefill: { title: 'First tour', type: 'tour', metadata: null } })
+    const { rerender, onOpenExpense } = setup(first)
+    fireEvent.click(submitBtn())
+    await waitFor(() => expect(first.advanceImportReview).toHaveBeenCalledTimes(1))
+
+    const second = makePlanner({ ...review, reservationPrefill: { title: 'Second tour', type: 'tour', metadata: null } })
+    rerender(<MReservationSheet planner={second} onOpenExpense={onOpenExpense} />)
+    expect(titleField()).toHaveValue('Second tour')
+    fireEvent.click(submitBtn())
+    await waitFor(() => expect(second.advanceImportReview).toHaveBeenCalledTimes(1))
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][1]?.saved).toBeUndefined()
   })
 
   it('FE-MOB-RESSH-038: without upload permission the attachment block is gone', () => {
@@ -674,9 +802,9 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-039: the costs shortcut saves first and then opens the expense form', async () => {
     const { planner, onOpenExpense } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.restaurant' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'restaurant' } })
     type(titleField(), 'Dinner')
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.createExpense' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create expense' }))
 
     await waitFor(() => expect(onOpenExpense).toHaveBeenCalled())
     expect(planner.handleSaveReservation).toHaveBeenCalledTimes(1)
@@ -696,7 +824,7 @@ describe('MReservationSheet', () => {
   it('FE-MOB-RESSH-041: without the budget addon there is no costs section', () => {
     useAddonStore.setState({ addons: [], loaded: true })
     setup()
-    expect(screen.queryByRole('button', { name: 'reservations.createExpense' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create expense' })).not.toBeInTheDocument()
   })
 
   it('FE-MOB-RESSH-042: a failing save surfaces the error message and unlocks the form', async () => {
@@ -767,7 +895,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-049: a hotel with only an end day and no address stays a name-only venue', async () => {
     const { planner } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     type(titleField(), 'Ibis')
     pick(selects()[2], 13)
     fireEvent.click(submitBtn())
@@ -786,7 +914,7 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-050: a later start day inside the range leaves the end day alone', () => {
     setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     pick(selects()[2], 13)
     pick(selects()[1], 12)
     expect(selects()[1]).toHaveAttribute('data-value', '12')
@@ -816,70 +944,52 @@ describe('MReservationSheet', () => {
 
   it('FE-MOB-RESSH-051: a hotel place without an address keeps the typed one', () => {
     setup()
-    fireEvent.click(screen.getByRole('button', { name: 'reservations.type.hotel' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'reservations.bookingType' }), { target: { value: 'hotel' } })
     type(screen.getByPlaceholderText('reservations.locationPlaceholder'), 'Manual 3')
     pick(screen.getByLabelText('reservations.meta.pickHotel') as HTMLSelectElement, 102)
     expect(titleField()).toHaveValue('Cafe Central')
     expect(screen.getByPlaceholderText('reservations.locationPlaceholder')).toHaveValue('Manual 3')
   })
 
-  // ── Also-add-to-day offer (fork; docs/FORK_CUSTOMIZATIONS.md) ──────────────
+  // ── Blur booking codes in the edit sheet (#2457) ───────────────────────────
 
-  const offerBtn = () => screen.queryByRole('button', { name: /^reservations\.alsoAddToDay:/ })
+  describe('blur booking codes (#2457)', () => {
+    /** Both sources the phone reads the preference from: the settings store and planner.settings. */
+    function plannerWithBlur(on: boolean, overrides: Record<string, unknown> = {}) {
+      useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, blur_booking_codes: on } })
+      return makePlanner({
+        settings: { time_format: '24h', date_format: 'DD.MM.YYYY', default_currency: 'EUR', distance_unit: 'km', blur_booking_codes: on },
+        ...overrides,
+      })
+    }
+    const codeField = () => screen.getByPlaceholderText('reservations.confirmationPlaceholder') as HTMLInputElement
 
-  it('FE-MOB-RESSH-054: offers the day stop for a linked place and sends the flag', async () => {
-    const { planner } = setup()
-    type(titleField(), 'Tennis')
-    type(dates()[0], '2026-05-02')
-    pick(screen.getByLabelText('reservations.meta.pickPlace') as HTMLSelectElement, 102)
+    it('FE-MOB-RESSH-058: the booking code field is blurred while the setting is on', () => {
+      setup(plannerWithBlur(true, { editingReservation: DINNER }))
+      expect(codeField()).toHaveValue('C1')
+      expect(isBlurred(codeField())).toBe(true)
+    })
 
-    const offer = offerBtn()
-    expect(offer).toBeInTheDocument()
-    expect(offer).toHaveAttribute('aria-pressed', 'true')
+    it('FE-MOB-RESSH-059: focusing the field reveals the code for editing, leaving it hides it again', () => {
+      setup(plannerWithBlur(true, { editingReservation: DINNER }))
+      const field = codeField()
+      expect(isBlurred(field)).toBe(true)
+      act(() => field.focus())
+      expect(isBlurred(field)).toBe(false)
+      act(() => field.blur())
+      expect(isBlurred(field)).toBe(true)
+    })
 
-    fireEvent.click(submitBtn())
-    await waitFor(() => expect(planner.handleSaveReservation).toHaveBeenCalled())
-    expect(savedPayload(planner)).toMatchObject({ place_id: 102, create_assignment: true })
-  })
+    it('FE-MOB-RESSH-060: with the setting off the code stays plain', () => {
+      setup(plannerWithBlur(false, { editingReservation: DINNER }))
+      expect(isBlurred(codeField())).toBe(false)
+    })
 
-  it('FE-MOB-RESSH-055: declining the offer sends the flag off', async () => {
-    const { planner } = setup()
-    type(titleField(), 'Tennis')
-    type(dates()[0], '2026-05-02')
-    pick(screen.getByLabelText('reservations.meta.pickPlace') as HTMLSelectElement, 102)
-    fireEvent.click(offerBtn()!)
-    expect(offerBtn()).toHaveAttribute('aria-pressed', 'false')
-
-    fireEvent.click(submitBtn())
-    await waitFor(() => expect(planner.handleSaveReservation).toHaveBeenCalled())
-    expect(savedPayload(planner)).toMatchObject({ create_assignment: false })
-  })
-
-  it('FE-MOB-RESSH-056: no offer when the place is already a stop on that day', () => {
-    setup(makePlanner({ assignments: { 12: [{ id: 900, order_index: 0, place: { id: 102, name: 'Cafe Central' } }] } }))
-    type(titleField(), 'Tennis')
-    type(dates()[0], '2026-05-02')
-    pick(screen.getByLabelText('reservations.meta.pickPlace') as HTMLSelectElement, 102)
-    expect(offerBtn()).not.toBeInTheDocument()
-  })
-
-  it('FE-MOB-RESSH-057: no offer when the booking date matches no trip day', () => {
-    setup()
-    type(titleField(), 'Tennis')
-    type(dates()[0], '2026-06-20')
-    pick(screen.getByLabelText('reservations.meta.pickPlace') as HTMLSelectElement, 102)
-    expect(offerBtn()).not.toBeInTheDocument()
-  })
-
-  it('FE-MOB-RESSH-058: editing a place-linked booking can repair a missing day stop', async () => {
-    const { planner } = setup(makePlanner({ editingReservation: DINNER }))
-    expect(offerBtn()).toHaveAttribute('aria-pressed', 'true')
-
-    fireEvent.click(submitBtn())
-    await waitFor(() => expect(planner.handleSaveReservation).toHaveBeenCalled())
-    const payload = savedPayload(planner)
-    expect(payload).toMatchObject({ place_id: 102, create_assignment: true, metadata: {} })
-    expect(payload).not.toHaveProperty('assignment_id')
-    expect(payload).not.toHaveProperty('endpoints')
+    it('FE-MOB-RESSH-061: a blurred code still saves unchanged', async () => {
+      const { planner } = setup(plannerWithBlur(true, { editingReservation: DINNER }))
+      fireEvent.click(submitBtn())
+      await waitFor(() => expect(planner.handleSaveReservation).toHaveBeenCalled())
+      expect(savedPayload(planner).confirmation_number).toBe('C1')
+    })
   })
 })

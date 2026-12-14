@@ -8,6 +8,11 @@ import type { PlaceRatingVote } from '@trek/shared'
 
 const STAR_FILL = '#facc15'
 
+/** One filled star in the rating colour, as a filter option's icon. */
+export function FilledStar({ size = 13 }: { size?: number }) {
+  return <Star size={size} color={STAR_FILL} fill={STAR_FILL} />
+}
+
 interface StarsProps {
   /** Value the stars visualize (average for display, own vote while hovering). */
   value: number
@@ -29,7 +34,7 @@ export function Stars({ value, size = 15, onRate, myRating = null, ariaLabel }: 
       role={onRate ? 'radiogroup' : undefined}
       aria-label={ariaLabel}
       style={{ display: 'inline-flex', gap: 2, cursor: onRate ? 'pointer' : 'default' }}
-      onMouseLeave={() => setHover(null)}
+      onPointerLeave={() => setHover(null)}
     >
       {[1, 2, 3, 4, 5].map(i => {
         // Fractional fill for averages: full below, empty above, clipped between.
@@ -52,7 +57,11 @@ export function Stars({ value, size = 15, onRate, myRating = null, ariaLabel }: 
             role="radio"
             aria-checked={myRating === i}
             aria-label={`${i}`}
-            onMouseEnter={() => setHover(i)}
+            // A preview for a pointer that hovers (a mouse, a trackpad, a pen held
+            // above the screen). A finger has no hover: the enter it fires on a
+            // tap has no leave after it, so the preview stuck and an unrated
+            // place showed five full stars beside "Not rated yet".
+            onPointerEnter={e => { if (e.pointerType !== 'touch') setHover(i) }}
             onFocus={() => setHover(i)}
             onBlur={() => setHover(null)}
             onClick={() => onRate(myRating === i ? null : i)}
@@ -73,6 +82,7 @@ interface PlaceRatingProps {
   size?: number
   /** Hide the voter avatar strip (compact mobile rows). */
   compact?: boolean
+  hideEmptyLabel?: boolean
 }
 
 /**
@@ -81,7 +91,7 @@ interface PlaceRatingProps {
  * voter avatars. Hovering reveals a custom tooltip listing every voter with
  * their stars.
  */
-export default function PlaceRating({ ratings, ratingAvg, onRate, size = 16, compact = false }: PlaceRatingProps) {
+export default function PlaceRating({ ratings, ratingAvg, onRate, size = 16, compact = false, hideEmptyLabel = false }: PlaceRatingProps) {
   const { t } = useTranslation()
   const currentUserId = useAuthStore(s => s.user?.id)
   const [tip, setTip] = useState<{ top: number; left: number } | null>(null)
@@ -105,19 +115,19 @@ export default function PlaceRating({ ratings, ratingAvg, onRate, size = 16, com
         <span style={{ fontSize: 'calc(12px * var(--fs-scale-body, 1))', fontWeight: 600, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
           {(Math.round(avg * 10) / 10).toLocaleString()} <span style={{ fontWeight: 400, color: 'var(--text-faint)' }}>({ratings.length})</span>
         </span>
-      ) : (
+      ) : !hideEmptyLabel && (
         <span style={{ fontSize: 'calc(11px * var(--fs-scale-caption, 1))', color: 'var(--text-faint)' }}>{t('places.notRated')}</span>
       )}
 
       {/* Who voted — avatar strip. */}
       {!compact && ratings.length > 0 && (
-        <span style={{ display: 'inline-flex', marginLeft: 'auto' }}>
+        <span style={{ display: 'inline-flex', marginInlineStart: 'auto' }}>
           {ratings.slice(0, 6).map((r, i) => (
             <span key={r.user_id} className="bg-surface-tertiary text-content-muted" style={{
               width: 18, height: 18, borderRadius: '50%', overflow: 'hidden', flexShrink: 0,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               fontSize: 'calc(8px * var(--fs-scale-caption, 1))', fontWeight: 700,
-              marginLeft: i ? -5 : 0, border: '1.5px solid var(--bg-elevated, #fff)',
+              marginInlineStart: i ? -5 : 0, border: '1.5px solid var(--bg-elevated, #fff)',
             }}>
               {r.avatar ? <img src={avatarSrc(r.avatar)!} alt={r.username || ''} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : r.username?.[0]?.toUpperCase()}
             </span>

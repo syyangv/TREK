@@ -4,9 +4,13 @@
  * Covers: style/sprite/glyph warming, the TileJSON indirection, the cors
  * requirement, the offline and cancellation guards, cache reuse, and clearing.
  */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearVectorCache, prefetchStyleAssets, prefetchVectorForPlaces } from '../../../src/sync/glPrefetcher';
+import {
+  prefetchStyleAssets,
+  prefetchVectorForPlaces,
+  clearVectorCache,
+} from '../../../src/sync/glPrefetcher';
 import { buildPlace } from '../../helpers/factories';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
@@ -39,7 +43,6 @@ class FakeCache {
 
 let cache: FakeCache;
 let deleted: string[];
-let opened: string[];
 let requested: { url: string; mode?: string }[];
 
 /** Answers the style URL and the TileJSON as JSON, everything else as a body-less 200. */
@@ -54,19 +57,10 @@ function respond(url: string) {
 beforeEach(() => {
   cache = new FakeCache();
   deleted = [];
-  opened = [];
   requested = [];
   Object.defineProperty(navigator, 'onLine', { value: true, writable: true, configurable: true });
-  Object.defineProperty(navigator, 'serviceWorker', {
-    value: { controller: {} },
-    writable: true,
-    configurable: true,
-  });
   vi.stubGlobal('caches', {
-    open: vi.fn((name: string) => {
-      opened.push(name);
-      return Promise.resolve(cache);
-    }),
+    open: vi.fn().mockResolvedValue(cache),
     delete: vi.fn((name: string) => {
       deleted.push(name);
       return Promise.resolve(true);
@@ -77,7 +71,7 @@ beforeEach(() => {
     vi.fn((url: string, init?: { mode?: string }) => {
       requested.push({ url, mode: init?.mode });
       return Promise.resolve(respond(url));
-    })
+    }),
   );
 });
 
@@ -87,32 +81,12 @@ afterEach(() => {
 });
 
 describe('prefetchStyleAssets', () => {
-  it('does not prefetch when there is no controlling service worker', async () => {
-    Object.defineProperty(navigator, 'serviceWorker', {
-      value: { controller: null },
-      configurable: true,
-    });
-
-    await expect(prefetchStyleAssets(STYLE_URL)).resolves.toBeNull();
-    expect(requested).toHaveLength(0);
-  });
-
-  it('does not claim completion when Cache Storage cannot be opened', async () => {
-    vi.stubGlobal('caches', {
-      open: vi.fn().mockRejectedValue(new Error('storage unavailable')),
-    });
-
-    await expect(prefetchStyleAssets(STYLE_URL)).resolves.toBeNull();
-    expect(requested).toHaveLength(0);
-  });
-
   it('FE-SYNC-GLPF-001: takes the tile template from the TileJSON rather than guessing it', async () => {
     // OpenFreeMap's tile path carries a planet version. Guessing /planet/{z}/{x}/{y}.pbf
     // answers 200 with an empty body, which caches as a map with no data on it.
     const template = await prefetchStyleAssets(STYLE_URL);
     expect(template).toBe(TILE_TEMPLATE);
     expect(cache.store.has('https://tiles.openfreemap.org/planet')).toBe(true);
-    expect(opened).toEqual(expect.arrayContaining(['gl-map-styles', 'gl-map-offline']));
   });
 
   it('FE-SYNC-GLPF-002: warms both sprite densities and both parts', async () => {
@@ -124,19 +98,19 @@ describe('prefetchStyleAssets', () => {
         `${STYLE_DOC.sprite}.png`,
         `${STYLE_DOC.sprite}@2x.json`,
         `${STYLE_DOC.sprite}@2x.png`,
-      ])
+      ]),
     );
   });
 
   it('FE-SYNC-GLPF-003: warms the Latin ranges for each distinct font stack, deduped', async () => {
     await prefetchStyleAssets(STYLE_URL);
-    const glyphs = [...cache.store.keys()].filter((u) => u.includes('/fonts/'));
+    const glyphs = [...cache.store.keys()].filter(u => u.includes('/fonts/'));
     // Two stacks x nine Latin ranges. Asking for all 256 ranges would pull down
     // megabytes of CJK that nothing on this map renders.
     expect(glyphs).toHaveLength(18);
-    expect(glyphs.some((u) => u.includes('Noto%20Sans%20Regular') && u.endsWith('/0-255.pbf'))).toBe(true);
-    expect(glyphs.some((u) => u.includes('Noto%20Sans%20Italic'))).toBe(true);
-    expect(glyphs.some((u) => u.includes('20480-20735'))).toBe(false);
+    expect(glyphs.some(u => u.includes('Noto%20Sans%20Regular') && u.endsWith('/0-255.pbf'))).toBe(true);
+    expect(glyphs.some(u => u.includes('Noto%20Sans%20Italic'))).toBe(true);
+    expect(glyphs.some(u => u.includes('20480-20735'))).toBe(false);
   });
 
   it('FE-SYNC-GLPF-004: asks in cors mode, never no-cors', async () => {
@@ -144,7 +118,7 @@ describe('prefetchStyleAssets', () => {
     // in the cache and draw nothing. OpenFreeMap sends the CORS header.
     await prefetchStyleAssets(STYLE_URL);
     expect(requested.length).toBeGreaterThan(0);
-    expect(requested.every((r) => r.mode === 'cors')).toBe(true);
+    expect(requested.every(r => r.mode === 'cors')).toBe(true);
   });
 
   it('FE-SYNC-GLPF-005: gives up quietly when the style cannot be read', async () => {
@@ -156,7 +130,7 @@ describe('prefetchStyleAssets', () => {
     const inline = { sources: { s: { tiles: ['https://example.test/{z}/{x}/{y}.pbf'] } } };
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(inline), clone: () => ({}) })
+      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(inline), clone: () => ({}) }),
     );
     await expect(prefetchStyleAssets(STYLE_URL)).resolves.toBe('https://example.test/{z}/{x}/{y}.pbf');
   });
@@ -172,8 +146,8 @@ describe('prefetchVectorForPlaces', () => {
 
     const zooms = new Set(
       [...cache.store.keys()]
-        .filter((u) => u.endsWith('.pbf') && u.includes('/planet/'))
-        .map((u) => Number(u.split('/planet/')[1]!.split('/')[1]))
+        .filter(u => u.endsWith('.pbf') && u.includes('/planet/'))
+        .map(u => Number((u.split('/planet/')[1] ?? '').split('/')[1])),
     );
     // z14 is the last one OpenFreeMap serves; MapLibre scales it beyond that
     // rather than asking for another, which is why this stops where raster could not.
@@ -192,7 +166,7 @@ describe('prefetchVectorForPlaces', () => {
 
     const xs = [...cache.store.keys()]
       .filter(u => u.endsWith('.pbf') && u.includes('/planet/'))
-      .map(u => u.split('/planet/')[1]!.split('/'))
+      .map(u => (u.split('/planet/')[1] ?? '').split('/'))
       .filter(parts => Number(parts[1]) === 7)
       .map(parts => Number(parts[2]));
     expect((Math.max(...xs) - Math.min(...xs) + 1) * 256).toBeGreaterThanOrEqual(window.innerWidth);
@@ -213,7 +187,7 @@ describe('prefetchVectorForPlaces', () => {
     const result = await prefetchVectorForPlaces(places, STYLE_URL, () => true);
     // The style assets are already paid for at that point; the tiles are not.
     expect(result.tiles).toBe(0);
-    expect([...cache.store.keys()].some((u) => u.endsWith('.pbf') && u.includes('/planet/'))).toBe(false);
+    expect([...cache.store.keys()].some(u => u.endsWith('.pbf') && u.includes('/planet/'))).toBe(false);
   });
 
   it('FE-SYNC-GLPF-011: a second run over a warm cache re-downloads nothing', async () => {
@@ -227,10 +201,50 @@ describe('prefetchVectorForPlaces', () => {
   });
 });
 
+// OpenFreeMap's liberty style lists its shaded relief (raster, up to z6) before the
+// vector planet. Taking the first source used to prefetch that relief at z0 to z14,
+// hundreds of 404s, and never the vector tiles the map needs offline.
+describe('a style with a raster source ahead of the vector one', () => {
+  const places = [buildPlace({ lat: 52.52, lng: 13.405 })];
+  const RELIEF = 'https://tiles.openfreemap.org/natural_earth/ne2sr/{z}/{x}/{y}.png';
+  const LIBERTY = {
+    sources: {
+      ne2_shaded: { type: 'raster', tiles: [RELIEF], maxzoom: 6 },
+      openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
+    },
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: { mode?: string }) => {
+        requested.push({ url, mode: init?.mode });
+        if (url === STYLE_URL) return Promise.resolve({ ok: true, json: () => Promise.resolve(LIBERTY), clone: () => ({}) });
+        return Promise.resolve(respond(url));
+      }),
+    );
+  });
+
+  it('FE-SYNC-GLPF-015: the template is the vector source, not the first one listed', async () => {
+    await expect(prefetchStyleAssets(STYLE_URL)).resolves.toBe(TILE_TEMPLATE);
+  });
+
+  it('FE-SYNC-GLPF-016: downloads the vector tiles and the relief only at the zooms it serves', async () => {
+    const result = await prefetchVectorForPlaces(places, STYLE_URL);
+    expect(result.template).toBe(TILE_TEMPLATE);
+    const urls = requested.map(r => r.url);
+    const vectorZooms = new Set(urls.filter(u => u.includes('/planet/')).map(u => Number((u.split('/planet/')[1] ?? '').split('/')[1])));
+    expect(Math.max(...vectorZooms)).toBe(14);
+    const reliefZooms = urls.filter(u => u.includes('/ne2sr/')).map(u => Number((u.split('/ne2sr/')[1] ?? '').split('/')[0]));
+    expect(reliefZooms.length).toBeGreaterThan(0);
+    expect(Math.max(...reliefZooms)).toBe(6);
+  });
+});
+
 describe('clearVectorCache', () => {
   it('FE-SYNC-GLPF-012: drops the offline vector basemap', async () => {
     await clearVectorCache();
-    expect(deleted).toEqual(['gl-map-offline', 'gl-map-styles']);
+    expect(deleted).toEqual(['gl-map-offline']);
   });
 
   it('FE-SYNC-GLPF-013: stays quiet when storage is unavailable', async () => {

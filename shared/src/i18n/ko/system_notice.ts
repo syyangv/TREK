@@ -49,45 +49,48 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': '커뮤니티와 함께 만들어 갑니다',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Ko-fi에서 후원하기',
+  'system_notice.thank_you_support.cta_patreon': 'Patreon에서 매달 후원하기',
   'system_notice.pager.prev': '이전 공지',
   'system_notice.pager.next': '다음 공지',
   'system_notice.pager.counter': '{current} / {total}',
   'system_notice.pager.goto': '{n}번 공지로 이동',
   'system_notice.pager.position': '공지 {current}/{total}',
-  'system_notice.release_400.eyebrow': '업데이트 완료',
-  'system_notice.release_400.tag': '릴리스',
-  'system_notice.release_400.headline': 'TREK 역사상 가장 큰 릴리스입니다.',
-  'system_notice.release_400.intro':
-    'TREK에 휴대폰과 책이 생겼습니다. 열아홉 명이 함께 만들었고, 보고된 버그 약 150개가 함께 정리되었습니다.',
-  'system_notice.release_400.feature_mobile_title': 'TREK, 모바일로',
-  'system_notice.release_400.feature_mobile_body':
-    '768px 아래는 이제 그 자체로 하나의 인터페이스입니다 — 글라스 독, 전용 시트, 전용 여행 플래너. 휴대폰에서 TREK을 열어보세요.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'Journey의 PDF가 사진 책 디자이너가 되었습니다. 부탁하면 책을 배치해 주고, 그다음엔 물러나 있습니다.',
-  'system_notice.release_400.feature_vacay_title': 'Vacay, 나머지까지',
-  'system_notice.release_400.feature_vacay_body':
-    '반차, 보상 휴가와 유연 근무일, 달력에 올라온 학교 방학 — 그리고 1월에 시작하지 않아도 되는 휴가 연도.',
-  'system_notice.release_400.feature_places_title': '장소는 스스로 채우고, 파일은 밖으로',
-  'system_notice.release_400.feature_places_body':
-    '장소를 저장하기 전에 사진과 설명이 알아서 채워집니다. 그리고 업로드한 파일은 더 이상 TREK이 도는 디스크에 있지 않아도 됩니다.',
-  'system_notice.release_400.footnote':
-    '그리고 이건 그중 네 가지입니다. 4.0.0에는 Collections와 Atlas부터 그 아래 서버 전체까지 수백 가지 변경이 더 담겨 있습니다.',
-  'system_notice.release_400.note_eyebrow': '개발자의 한마디',
-  'system_notice.release_400.note_title': 'TREK을 사용해 주셔서 감사합니다.',
-  'system_notice.release_400.note_body':
-    'TREK은 제 여행을 위해 여가 시간에 만든 작은 도구로 시작했습니다. 지금도 그렇습니다. 저녁, 주말, 그리고 풀타임 직장 옆의 시간들.\n\n한동안은 저 혼자였습니다. 이제는 아닙니다 — 열아홉 명이 이번 릴리스를 함께 내보냈고, 수천 명이 별과 이슈, 번역과 풀 리퀘스트를 들고 찾아와 주셨습니다. 그 모든 것에 감사합니다.',
-  'system_notice.release_400.promise_label': '약속',
-  'system_notice.release_400.promise_text':
-    'TREK의 오픈 소스 쪽은 영원히 무료입니다. 유료 등급도, 구독도, 숨겨진 조건도 없습니다. 약속드릴게요.',
-  'system_notice.release_400.note_body_after':
-    '4.0.0에는 늦은 밤 몇 주가 들어갔습니다 — 휴대폰 화면, 책 디자이너, 서버 마이그레이션, 대부분 자정과 새벽 두 시 사이에 썼습니다. 불평은 아닙니다. 이걸 만드는 게 좋습니다. 다만 이 정도 규모의 릴리스가 여가 프로젝트에서 어떻게 나오는지에 대한 솔직한 답입니다.',
-  'system_notice.release_400.note_closing': '함께해 주셔서 감사합니다.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    '이걸 계속 굴러가게 하는 건 후원입니다 — 서버와 도메인, 그리고 이런 릴리스가 되는 늦은 밤들. TREK이 여러분에게 가치가 있다면, 커피 한 잔이 이어가는 가장 직접적인 방법입니다.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Ko-fi에서 후원하기',
+  'system_notice.release_notes.eyebrow': '업데이트 완료',
+  'system_notice.release_notes.headline': '나의 장소, 나의 세계, 나의 이야기.',
+  'system_notice.release_notes.intro':
+    '컬렉션은 내 장소가 되었고, 여행 기록은 지구본 위에서 돌아가며, 여정은 이제 독자를 만날 수 있습니다.',
+  'system_notice.release_notes.features_label': '이번 릴리스의 주역',
+  'system_notice.release_notes.features_aside': '이게 전부는 아닙니다',
+  'system_notice.release_notes.feature_places_title': '모든 장소를 하나의 라이브러리에',
+  'system_notice.release_notes.feature_places_body':
+    '모든 여행과 목록의 장소를 메모, 방문 기록, 사진과 함께. 중복 장소는 병합하고 되돌릴 수도 있습니다.',
+  'system_notice.release_notes.feature_atlas_title': '3D 지구본 위의 내 Atlas',
+  'system_notice.release_notes.feature_atlas_body':
+    '예약에서 가져온 항공 경로, 지역, 배지, 그리고 지금까지 다녀온 곳의 타임라인.',
+  'system_notice.release_notes.feature_journey_title': '독자를 위한 여정',
+  'system_notice.release_notes.feature_journey_body':
+    '비밀번호와 만료일을 설정할 수 있는 공개 링크, 조회수, 게스트 댓글.',
+  'system_notice.release_notes.footnote':
+    '그 밖에 MapLibre 지도, PostgreSQL 19, 휴대폰과 데스크톱에서 새로워진 앱, 19건의 보안 수정이 있습니다.',
+  'system_notice.release_notes.notes_label': '릴리스 노트',
+  'system_notice.release_notes.note_eyebrow': '개발자의 한마디',
+  'system_notice.release_notes.note_title': '여러분이 있어서 TREK을 계속 만듭니다.',
+  'system_notice.release_notes.note_body':
+    'TREK은 퇴근 후에 제 여행을 위해 만든 작은 도구로 시작했습니다. 지금 여러분이 쓰는 거의 모든 기능은 늦은 밤, 주말, 기차 안에서, 정규직 일과 함께 만들어졌고, 과연 누가 열어 보기나 할까 자주 생각했습니다.',
+  'system_notice.release_notes.promise_label': '약속',
+  'system_notice.release_notes.promise_lead': 'TREK은 영원히 무료입니다.',
+  'system_notice.release_notes.promise_text':
+    '모든 기능, 모든 업데이트를 모두에게. 유료 등급도, 구독도, 숨겨진 조건도 없습니다.',
+  'system_notice.release_notes.note_body_after':
+    '그러다 여러분이 수천 명이나 와 주셨습니다. 별, 버그 리포트, 번역, 만난 적 없는 분들의 풀 리퀘스트까지. 여전히 현실 같지 않습니다.',
+  'system_notice.release_notes.note_closing': '함께해 주셔서 감사합니다. Maurice',
+  'system_notice.release_notes.support_label': '여러분 덕분입니다',
+  'system_notice.release_notes.support_lead': 'TREK은 후원 덕분에 존재합니다.',
+  'system_notice.release_notes.support_text':
+    '후원은 서버 비용이 되고, 제가 계속 개발할 시간을 만들어 줍니다. 커피 한 잔만으로도 TREK을 모두에게 무료로 지키는 데 큰 도움이 됩니다.',
+  'system_notice.release_notes.cta_bmc': 'Buy me a coffee',
+  'system_notice.release_notes.cta_kofi': 'Ko-fi에서 후원하기',
+  'system_notice.release_notes.cta_patreon': 'Patreon에서 매달 후원하기',
+  'system_notice.release_notes.apps_title': '이제 휴대폰에서도 TREK을',
 };
 export default system_notice;

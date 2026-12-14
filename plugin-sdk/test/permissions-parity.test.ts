@@ -46,20 +46,20 @@ describe.skipIf(!inMonorepo)('parity with the host', () => {
   });
 
   it('the vendored egress-policy helpers are byte-identical to the server\'s', () => {
-    const ours = fs.readFileSync(path.resolve(here, '../src/egress-policy.ts'), 'utf8');
-    const theirs = fs.readFileSync(serverEgress, 'utf8');
+    const ours = fs.readFileSync(path.resolve(here, '../src/generated/egress-policy.ts'), 'utf8').replace(/\r\n/g, '\n');
+    const theirs = fs.readFileSync(serverEgress, 'utf8').replace(/\r\n/g, '\n');
+    expect(ours).toBe(theirs);
+  });
+});
 
-    // Compare the pure helpers only — our file additionally carries installEgressGuard
-    // (the server's lives in plugin-host-entry.ts, where it is coupled to the child).
-    const fns = ['isBlockedIp', 'expandV6', 'makeHostAllow', 'dgramSendTarget', 'dgramConnectTarget', 'unwrapConnectArgs', 'classifyConnect'];
-    const body = (src: string, name: string): string => {
-      const start = src.indexOf(`function ${name}(`);
-      expect(start, `${name} not found`).toBeGreaterThan(-1);
-      // From the signature to the closing brace at column 0 — these are all top-level fns.
-      const end = src.indexOf('\n}', start);
-      return src.slice(start, end).replace(/\s+/g, ' ').trim();
-    };
-    for (const fn of fns) expect(body(ours, fn), `${fn} has drifted from the server`).toBe(body(theirs, fn));
+const serverDataContract = path.resolve(here, '../../server/src/db/engine/plugin-data-contract.ts');
+
+describe.skipIf(!fs.existsSync(serverDataContract))('parity with the host plugin database', () => {
+  it("the vendored ctx.db contract is byte-identical to the server's", () => {
+    // dev and the mock host hold ctx.db to the host's caps and refuse a call with the host's
+    // own words, NUL included; a drift would let a plugin pass here and fail in TREK.
+    const ours = fs.readFileSync(path.resolve(here, '../src/plugin-data-contract.ts'), 'utf8');
+    expect(ours.replace(/\r\n/g, '\n')).toBe(fs.readFileSync(serverDataContract, 'utf8').replace(/\r\n/g, '\n'));
   });
 });
 
@@ -99,13 +99,15 @@ describe.skipIf(!inMonorepo)('core event catalog', () => {
 });
 
 describe.skipIf(!inMonorepo)('settings-field attribute parity', () => {
-  it("SETTING_FIELD_KEYS matches the host's install/manifest.ts", () => {
+  it("SETTING_FIELD_KEYS matches the host's protocol/manifest-rules.ts", () => {
     // The `manifest.settings-known-keys` check warns on an attribute the host would
     // silently drop, so the list must be the host's — compared whole, both ways round.
-    const theirsFile = path.resolve(here, '../../server/src/nest/plugins/install/manifest.ts');
+    // It is generated into host-facts.ts now (check:plugin-facts); this reads the source
+    // as well so a standalone run of this suite catches a stale artefact.
+    const theirsFile = path.resolve(here, '../../server/src/nest/plugins/protocol/manifest-rules.ts');
     const src = fs.readFileSync(theirsFile, 'utf8');
     const block = src.match(/export const SETTING_FIELD_KEYS = \[([\s\S]*?)\] as const/);
-    expect(block, 'SETTING_FIELD_KEYS not found in install/manifest.ts').toBeTruthy();
+    expect(block, 'SETTING_FIELD_KEYS not found in protocol/manifest-rules.ts').toBeTruthy();
     const theirs = [...block![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
     expect([...SETTING_FIELD_KEYS]).toEqual(theirs);
   });

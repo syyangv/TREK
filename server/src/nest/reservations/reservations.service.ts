@@ -1,269 +1,245 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
-import { DatabaseService, type TripAccess } from '../database/database.service';
-import type { TrekWsPayload, TrekWsTripEventName } from '@trek/shared';
-import { RealtimeService } from '../realtime/realtime.service';
-import { PermissionsService } from '../permissions/permissions.service';
-import { ReservationsReadRepository, toTraveler } from './reservations-read.repository';
-import { keepMirroredPrice } from './reservation-metadata';
+import { ADDON_IDS } from '../../addons';
+import { BudgetItems } from '../../db/entities/BudgetItems.entity';
+import { DayAccommodations } from '../../db/entities/DayAccommodations.entity';
+import { DayAssignments } from '../../db/entities/DayAssignments.entity';
+import { Days } from '../../db/entities/Days.entity';
+import { Places } from '../../db/entities/Places.entity';
+import { ReservationDayPositions } from '../../db/entities/ReservationDayPositions.entity';
+import { ReservationEndpoints as ReservationEndpointsEntity } from '../../db/entities/ReservationEndpoints.entity';
+import { ReservationTravelers as ReservationTravelersEntity } from '../../db/entities/ReservationTravelers.entity';
+import { Reservations } from '../../db/entities/Reservations.entity';
+import { TripMembers } from '../../db/entities/TripMembers.entity';
+import { Trips } from '../../db/entities/Trips.entity';
+import { Users } from '../../db/entities/Users.entity';
+import { RESERVATION_METADATA } from '../../db/json-columns';
+import type { BudgetItemsRepository } from '../../db/repositories/BudgetItems.repository';
+import type { DayAccommodationsRepository } from '../../db/repositories/DayAccommodations.repository';
+import type { DayAssignmentsRepository } from '../../db/repositories/DayAssignments.repository';
+import type { DaysRepository } from '../../db/repositories/Days.repository';
+import type { PlacesRepository } from '../../db/repositories/Places.repository';
+import type { ReservationDayPositionsRepository } from '../../db/repositories/ReservationDayPositions.repository';
+import type {
+  ReservationEndpointsRepository,
+  ReservationEndpointRow,
+} from '../../db/repositories/ReservationEndpoints.repository';
+import type { ReservationTravelersRepository } from '../../db/repositories/ReservationTravelers.repository';
+import type { ReservationsRepository } from '../../db/repositories/Reservations.repository';
+import type { TripMembersRepository } from '../../db/repositories/TripMembers.repository';
+import type { TripAccess, TripsRepository } from '../../db/repositories/Trips.repository';
+import type { UsersRepository } from '../../db/repositories/Users.repository';
 import type { Reservation, User } from '../../types';
-import { BudgetService } from '../budget/budget.service';
-import { typeToCostCategory } from '@trek/shared';
-import { NotificationsService } from '../notifications/notifications.service';
+import { decodeJson } from '../../utils/json-column';
+import {
+  AccommodationsService,
+  noStayMirror,
+  type AccommodationMirror,
+} from '../accommodations/accommodations.service';
+import { AddonsService } from '../addons/addons.service';
 import { AssignmentsService } from '../assignments/assignments.service';
+import { BudgetService } from '../budget/budget.service';
+import { toRowId, legacyBoundIntegerText } from '../common/row-id';
+import { appClock } from '../common/timezoneService';
+import { UnitOfWork } from '../database/unit-of-work';
 import { GoogleCalendarService } from '../integrations/google-calendar/google-calendar.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { PermissionsService } from '../permissions/permissions.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import type {
+  AccommodationTimesMeta,
+  BudgetEntry,
+  CreateAccommodation,
+  CreateReservationData,
+  DatedBudgetEntry,
+  EndpointInput,
+  ReservationEndpoint,
+  UpdateReservationData,
+} from './reservation-inputs';
+import { keepMirroredPrice } from './reservation-metadata';
+import { originColumns } from './reservation-origin.contract';
+import type { ReservationRow, ReservationTraveler } from './reservation-rows';
+import { ReservationsReadService, toTraveler } from './reservations-read.service';
+import { endpointRows, groupDayPositions, groupEndpointsByReservation } from './reservations.helpers';
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import type { TrekWsPayload, TrekWsTripEventName } from '@trek/shared';
+import { isDerivedCostCategory, typeToCostCategory } from '@trek/shared';
+
+export type {
+  CreateAccommodation,
+  CreateReservationData,
+  EndpointInput,
+  ReservationEndpoint,
+  UpdateReservationData,
+} from './reservation-inputs';
+
+export type { ReservationRow, ReservationTraveler } from './reservation-rows';
 
 type Trip = TripAccess;
-type BudgetEntry = { total_price?: number; category?: string } | undefined;
+/** A day stop as the booking link reads it: the canonical place/day pair an assignment supplies. */
 type ReservationAssignmentLink = { id: number; day_id: number; place_id: number };
 
-export interface ReservationEndpoint {
-  id?: number;
-  reservation_id?: number;
-  role: 'from' | 'to' | 'stop';
-  sequence: number;
-  name: string;
-  code: string | null;
-  lat: number;
-  lng: number;
-  timezone: string | null;
-  local_time: string | null;
-  local_date: string | null;
-}
+/** The day stop a fork-created/repaired booking is bound to (its full row, for the WS event). */
+export type CreatedReservationAssignment =
+  ReturnType<AssignmentsService['createAssignment']> extends Promise<infer R> ? R : null;
 
-export type EndpointInput = Omit<ReservationEndpoint, 'id' | 'reservation_id' | 'sequence'> & { sequence?: number };
-
-// --- Travelers (#1517): trip members / named guests assigned to a booking -----
-
-export interface ReservationTraveler {
-  user_id: number;
-  username: string;
-  avatar: string | null;
-  avatar_url?: string | null;
-  is_guest?: number | null;
-}
-
-/** A reservation row as the joined list/get queries return it (open record —
- *  the legacy queries selected `r.*` and callers pass the row through; the
- *  named fields are the columns consumers read in a typed position). */
-export type ReservationRow = Record<string, unknown> & {
-  id: number;
-  trip_id: number;
-  title: string;
-  status: string;
-  type: string;
-  metadata?: string | null;
-  accommodation_id?: number | string | null;
-  day_positions?: Record<number, number> | null;
-  endpoints?: ReservationEndpoint[];
-  travelers?: ReservationTraveler[];
-};
-
-interface CreateAccommodation {
-  place_id?: number;
-  start_day_id?: number;
-  end_day_id?: number;
-  check_in?: string;
-  check_out?: string;
-  confirmation?: string;
-}
-
-export interface CreateReservationData {
-  title: string;
-  reservation_time?: string;
-  reservation_end_time?: string;
-  location?: string;
-  confirmation_number?: string;
-  notes?: string;
-  url?: string;
-  day_id?: number;
-  end_day_id?: number;
-  place_id?: number | null;
-  assignment_id?: number | null;
-  status?: string;
-  type?: string;
-  accommodation_id?: number;
-  metadata?: unknown;
-  create_accommodation?: CreateAccommodation;
-  /**
-   * Fork addition. When true, a non-hotel booking that links a trip place but
-   * no day stop also gets the stop: the day is the one already derived from the
-   * booking's own date and the place is the validated `place_id`, so this adds
-   * no new reference the caller could point elsewhere. See
-   * docs/UPSTREAM_ISSUES.md for the behavior this repairs.
-   */
-  create_assignment?: boolean;
-  endpoints?: EndpointInput[];
-  needs_review?: boolean;
-}
-
-export type CreatedReservationAssignment = ReturnType<AssignmentsService['createAssignment']>;
-
-export interface CreateReservationResult {
-  reservation: ReservationRow;
-  accommodationCreated: boolean;
-  assignmentCreated: CreatedReservationAssignment;
-}
-
-export interface UpdateReservationResult {
-  reservation: ReservationRow;
-  accommodationChanged: boolean;
-  assignmentCreated: CreatedReservationAssignment;
-}
-
-export interface UpdateReservationData {
-  title?: string;
-  reservation_time?: string;
-  reservation_end_time?: string;
-  location?: string;
-  confirmation_number?: string;
-  notes?: string;
-  url?: string;
-  day_id?: number;
-  end_day_id?: number | null;
-  place_id?: number | null;
-  assignment_id?: number | null;
-  status?: string;
-  type?: string;
-  accommodation_id?: number;
-  metadata?: unknown;
-  create_accommodation?: CreateAccommodation;
-  /** Create/reuse a day stop for a linked non-hotel place when possible. */
-  create_assignment?: boolean;
-  endpoints?: EndpointInput[];
-  needs_review?: boolean;
-}
+/** What a booking write did to its linked costs, for the caller to send once the write has committed. */
+export type CostEvent =
+  | { event: 'budget:created'; payload: TrekWsPayload<'budget:created'> }
+  | { event: 'budget:updated'; payload: TrekWsPayload<'budget:updated'> }
+  | { event: 'budget:deleted'; payload: TrekWsPayload<'budget:deleted'> };
 
 /**
- * True when `reservation_time` actually carries a date and not just a bare
- * `HH:MM`. Both shapes reach this column — the booking form writes the
- * datetime-local `YYYY-MM-DDTHH:MM`, while day-anchored rows (the demo seed
- * among them) hold only a time — and comparing the two against an ISO
- * timestamp as strings silently sorts `'20:00'` above `'2026-…'` while
- * dropping `'08:30'` below it, which is how half a trip's bookings vanished
- * from the dashboard widget (#1934).
- */
-const DATED = "r.reservation_time GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'";
-
-type AccommodationTimesMeta = {
-  check_in_time?: string | null;
-  check_in_end_time?: string | null;
-  check_out_time?: string | null;
-};
-
-/**
- * Reservations domain service — owns the reservation SQL (moved 1:1 from the
- * legacy services/reservationService.ts: identical statements, the `||`
- * falsy-coercion defaults, the COALESCE update semantics and the post-write
- * re-selects; the multi-statement writes gained db.transaction() wrappers in
- * the post-fold quirk-fix commit, and the accommodation metadata sync now
- * keys off the resolved accommodation id so auto-created accommodations get
- * their check-in/out times too). Trip access,
- * the 'reservation_edit' permission and the WebSocket broadcast keep their
- * legacy call paths. The legacy route's budget side effects (auto-create /
- * update / delete a linked budget item) and the booking notification are
- * encapsulated here so the controller stays thin — behaviour is 1:1.
- * Every consumer injects this class now. reservations.bridge.ts existed for
- * the legacy tripService, airtrail import/sync and the transit/transports MCP
- * registrars, all of which have folded in; the plugin RPC host reaches it
- * through ReservationsRpc.
+ * Reservations domain service: the reservation SQL with the legacy `||`
+ * defaults and COALESCE update semantics, every multi-statement write in one
+ * transaction, the linked-cost side effects and the booking notification, so
+ * REST, MCP and the plugin RPC (ReservationsRpc) stay thin.
  */
 @Injectable()
 export class ReservationsService {
-  private readonly logger = new Logger(ReservationsService.name);
-
   constructor(
-    private readonly db: DatabaseService,
     private readonly permissions: PermissionsService,
     private readonly budget: BudgetService,
     private readonly realtime: RealtimeService,
     private readonly notifications: NotificationsService,
-    private readonly reads: ReservationsReadRepository,
+    private readonly reads: ReservationsReadService,
+    private readonly accommodations: AccommodationsService,
+    private readonly uow: UnitOfWork,
+    @InjectRepository(Reservations) private readonly reservationsRepo: ReservationsRepository,
+    @InjectRepository(ReservationEndpointsEntity) private readonly endpointsRepo: ReservationEndpointsRepository,
+    @InjectRepository(ReservationTravelersEntity) private readonly travelersRepo: ReservationTravelersRepository,
+    @InjectRepository(ReservationDayPositions) private readonly dayPositionsRepo: ReservationDayPositionsRepository,
+    @InjectRepository(DayAccommodations) private readonly dayAccommodationsRepo: DayAccommodationsRepository,
+    @InjectRepository(Days) private readonly daysRepo: DaysRepository,
+    @InjectRepository(Places) private readonly placesRepo: PlacesRepository,
+    @InjectRepository(DayAssignments) private readonly dayAssignmentsRepo: DayAssignmentsRepository,
+    @InjectRepository(TripMembers) private readonly tripMembersRepo: TripMembersRepository,
+    @InjectRepository(Users) private readonly usersRepo: UsersRepository,
+    @InjectRepository(Trips) private readonly tripsRepo: TripsRepository,
+    @InjectRepository(BudgetItems) private readonly budgetItemsRepo: BudgetItemsRepository,
+    private readonly addons: AddonsService,
     private readonly assignments: AssignmentsService,
     @Optional() private readonly googleCalendar?: GoogleCalendarService,
   ) {}
 
-  verifyTripAccess(tripId: string | number, userId: number) {
-    return this.db.canAccessTrip(tripId, userId);
+  private readonly logger = new Logger(ReservationsService.name);
+
+  async verifyTripAccess(tripId: string | number, userId: number) {
+    return await this.tripsRepo.findAccessible(tripId, userId);
   }
 
-  canEdit(trip: Trip, user: User): boolean {
-    return this.permissions.checkPermission('reservation_edit', user.role, trip.user_id, user.id, trip.user_id !== user.id);
+  /** Fork-only: the extra day stop a booking may schedule is a day-plan write (day_edit). */
+  async canEditDay(trip: Trip, user: User): Promise<boolean> {
+    return await this.permissions.checkPermission(
+      'day_edit',
+      user.role,
+      trip.user_id,
+      user.id,
+      trip.user_id !== user.id,
+    );
   }
 
-  canEditDay(trip: Trip, user: User): boolean {
-    return this.permissions.checkPermission('day_edit', user.role, trip.user_id, user.id, trip.user_id !== user.id);
+  /**
+   * `tripId` reaches every read/write below only downstream of
+   * `TripAccessGuard` (REST) or an equivalent MCP/RPC check, which already
+   * resolved it to a real trip with its own `Number()` coercion — this
+   * mirrors that same coercion for repository calls whose typed filters
+   * require a genuine `number` (program rule 23). `Number.isFinite`, not a
+   * bare `Number(...)`: MikroORM inlines every bound parameter into the SQL
+   * text (rule 22), so a stray `NaN` would render as the bare token `NaN`
+   * and throw at prepare time (rule 15) rather than simply matching no
+   * rows — `-1` never matches a real (positive, autoincrement) trip id, so
+   * an already-impossible tripId here degrades to "no rows", never a 500.
+   */
+  private rowIdNum(value: string | number): number {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : -1;
   }
 
-  broadcast<E extends TrekWsTripEventName>(tripId: string, event: E, payload: TrekWsPayload<E>, socketId: string | undefined): void {
+  async canEdit(trip: Trip, user: User): Promise<boolean> {
+    return this.permissions.checkPermission(
+      'reservation_edit',
+      user.role,
+      trip.user_id,
+      user.id,
+      trip.user_id !== user.id,
+    );
+  }
+
+  broadcast<E extends TrekWsTripEventName>(
+    tripId: string,
+    event: E,
+    payload: TrekWsPayload<E>,
+    socketId: string | undefined,
+  ): void {
     this.realtime.broadcast(tripId, event, payload, socketId);
   }
 
-  reconcileAssignments(tripId: string | number, socketId?: string): void {
-    this.assignments.reconcile(tripId, socketId);
+  /**
+   * Announce the day stop a hotel booking wrote, the way the accommodations
+   * routes announce theirs.
+   *
+   * Here rather than at each surface: eleven call sites reach create/update/
+   * remove, all but the hotel ones carry an empty mirror, and the fan-out is the
+   * one part that must not exist in eleven copies. Outside the transaction, so a
+   * write that rolls back announces nothing.
+   *
+   * No socket id to skip: the stop is news to the sender too. Every other
+   * booking event on this surface is echo-suppressed because the client already
+   * drew what it sent, and it never sent this.
+   */
+  async announceStayMirror(tripId: string | number, mirror: AccommodationMirror): Promise<void> {
+    await this.accommodations.announceMirror(tripId, mirror, (event, payload) =>
+      this.realtime.broadcast(tripId, event, payload),
+    );
   }
 
   /** Fire-and-forget booking-change notification, mirroring the legacy dynamic import. */
-  notifyBookingChange(tripId: string | number, actorId: number, booking: string, type: string): void {
+  async notifyBookingChange(tripId: string | number, actorId: number, booking: string, type: string): Promise<void> {
     // Injected, not a lazy import of the old notifications bridge. The laziness bought
     // nothing the module graph does not already give — NotificationsModule
     // reaches nothing in this direction — and it hid the edge while handing the
     // send a second NotificationsService built outside the container.
     try {
-      const actor = this.db.get<{ email: string }>('SELECT email FROM users WHERE id = ?', actorId);
+      const actor = await this.usersRepo.findUsernameEmail(actorId);
       if (!actor) return;
-      const trip = this.db.get<{ title: string }>('SELECT title FROM trips WHERE id = ?', tripId);
-      this.notifications.send({
-        event: 'booking_change',
-        actorId,
-        scope: 'trip',
-        targetId: Number(tripId),
-        params: {
-          trip: trip?.title || 'Untitled',
-          actor: actor.email,
-          booking,
-          type: type || 'booking',
-          tripId: String(tripId),
-        },
-      }).catch(() => {});
+      const tripTitle = await this.tripsRepo.getTitle(tripId);
+      this.notifications
+        .send({
+          event: 'booking_change',
+          actorId,
+          scope: 'trip',
+          targetId: Number(tripId),
+          params: {
+            trip: tripTitle || 'Untitled',
+            actor: actor.username,
+            booking,
+            type: type || 'booking',
+            tripId: String(tripId),
+          },
+        })
+        .catch(() => {});
     } catch {
       // Notifications must never make the booking write fail.
     }
   }
 
-  loadEndpointsByTrip(tripId: string | number): Map<number, ReservationEndpoint[]> {
-    const rows = this.db.all<ReservationEndpoint>(`
-    SELECT e.* FROM reservation_endpoints e
-    JOIN reservations r ON e.reservation_id = r.id
-    WHERE r.trip_id = ?
-    ORDER BY e.reservation_id, e.sequence
-  `, tripId);
-    const map = new Map<number, ReservationEndpoint[]>();
-    for (const r of rows) {
-      const list = map.get(r.reservation_id!) ?? [];
-      list.push(r);
-      map.set(r.reservation_id!, list);
-    }
-    return map;
+  async loadEndpointsByTrip(tripId: string | number): Promise<Map<number, ReservationEndpoint[]>> {
+    const rows: ReservationEndpointRow[] = await this.endpointsRepo.listForTrip(this.rowIdNum(tripId));
+    return groupEndpointsByReservation(rows);
   }
 
-  /** Users assignable on a trip: its members (guests included) plus the owner. */
-  private assignableUserIds(tripId: string | number): Set<number> {
-    const members = this.db.all<{ user_id: number }>('SELECT user_id FROM trip_members WHERE trip_id = ?', tripId);
-    const ids = new Set(members.map(m => m.user_id));
-    const owner = this.db.get<{ user_id: number }>('SELECT user_id FROM trips WHERE id = ?', tripId);
-    if (owner) ids.add(owner.user_id);
-    return ids;
+  /**
+   * Users assignable on a trip: its members (guests included) plus the
+   * owner. RS4+RS5 — `TripMembersRepository.rosterUserIds` (the same two
+   * reads, merged through the same `Set`, per the inventory's §18.9 ruling
+   * that the two are provably identical).
+   */
+  private async assignableUserIds(tripId: string | number): Promise<Set<number>> {
+    return this.tripMembersRepo.rosterUserIds(tripId);
   }
 
-  loadTravelersByTrip(tripId: string | number): Map<number, ReservationTraveler[]> {
-    const rows = this.db.all<ReservationTraveler & { reservation_id: number }>(`
-    SELECT rt.reservation_id, rt.user_id, COALESCE(u.display_name, u.username) AS username, u.avatar, u.is_guest
-    FROM reservation_travelers rt
-    JOIN reservations r ON rt.reservation_id = r.id
-    JOIN users u ON rt.user_id = u.id
-    WHERE r.trip_id = ?
-    ORDER BY rt.reservation_id
-  `, tripId);
+  async loadTravelersByTrip(tripId: string | number): Promise<Map<number, ReservationTraveler[]>> {
+    const rows = await this.travelersRepo.listForTrip(this.rowIdNum(tripId));
     const map = new Map<number, ReservationTraveler[]>();
     for (const row of rows) {
       const list = map.get(row.reservation_id) ?? [];
@@ -273,7 +249,7 @@ export class ReservationsService {
     return map;
   }
 
-  loadTravelers(reservationId: number | string): ReservationTraveler[] {
+  async loadTravelers(reservationId: number | string): Promise<ReservationTraveler[]> {
     return this.reads.loadTravelers(reservationId);
   }
 
@@ -282,23 +258,29 @@ export class ReservationsService {
    * accepted — ids that aren't on the trip are silently dropped so a stale client
    * can't leak a cross-trip user. #1517.
    */
-  setReservationTravelers(reservationId: number | string, tripId: string | number, userIds: number[]): void {
-    const allowed = this.assignableUserIds(tripId);
-    const ids = [...new Set(userIds)].filter(uid => allowed.has(uid));
-    this.db.transaction(() => {
-      this.db.run('DELETE FROM reservation_travelers WHERE reservation_id = ?', reservationId);
-      if (ids.length > 0) {
-        const insert = this.db.prepare('INSERT OR IGNORE INTO reservation_travelers (reservation_id, user_id) VALUES (?, ?)');
-        for (const uid of ids) insert.run(reservationId, uid);
-      }
+  async setReservationTravelers(
+    reservationId: number | string,
+    tripId: string | number,
+    userIds: number[],
+  ): Promise<void> {
+    // RS7: the roster is computed BEFORE the transaction opens (unchanged).
+    const allowed = await this.assignableUserIds(tripId);
+    const ids = [...new Set(userIds)].filter((uid) => allowed.has(uid));
+    const reservationIdNum = this.rowIdNum(reservationId);
+    await this.uow.transactional(async () => {
+      await this.travelersRepo.deleteForReservation(reservationIdNum);
+      await this.travelersRepo.insertIgnore(reservationIdNum, ids);
     });
   }
 
   /** Assign trip members / named guests to a reservation (#1517). Null when off-trip. */
-  setTravelers(id: string, tripId: string, userIds: number[]) {
-    if (!this.getReservation(id, tripId)) return null;
-    this.setReservationTravelers(id, tripId, userIds);
-    return { travelers: this.loadTravelers(id), reservation: this.getReservationWithJoins(Number(id)) };
+  async setTravelers(id: string, tripId: string, userIds: number[]) {
+    if (!(await this.getReservation(id, tripId))) return null;
+    await this.setReservationTravelers(id, tripId, userIds);
+    return {
+      travelers: await this.loadTravelers(id),
+      reservation: await this.getReservationWithJoins(Number(id), tripId),
+    };
   }
 
   // Resolve the day row whose date matches the date portion of an ISO-ish
@@ -306,88 +288,23 @@ export class ReservationsService {
   // `reservation_time` / `reservation_end_time` so non-transport bookings
   // (tours, restaurants, events, ...) end up on the right day in the UI,
   // which now filters by day_id instead of reservation_time.
-  private resolveDayIdFromTime(
+  private async resolveDayIdFromTime(
     tripId: string | number,
     time: string | null | undefined,
     clampToNearest = true,
-  ): number | null {
+  ): Promise<number | null> {
     if (!time) return null;
     const datePart = time.slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return null;
-    const exact = this.db.get<{ id: number }>('SELECT id FROM days WHERE trip_id = ? AND date = ? LIMIT 1', tripId, datePart);
+    const exact = await this.daysRepo.findByTripAndDate(this.rowIdNum(tripId), datePart);
     if (exact) return exact.id;
     // Fallback: clamp to the nearest day in the trip so an imported booking whose
     // exact date has no day row (or sits just outside the span) still lands on a day.
     // Skipped by callers (e.g. resyncReservationDays) that must leave a booking whose
     // date now falls outside the range untouched instead of snapping it to an edge day.
     if (!clampToNearest) return null;
-    const nearest = this.db.get<{ id: number }>(
-      'SELECT id FROM days WHERE trip_id = ? ORDER BY ABS(JULIANDAY(date) - JULIANDAY(?)) ASC, date ASC LIMIT 1',
-      tripId, datePart
-    );
-    return nearest?.id ?? null;
-  }
-
-  /**
-   * Resolve an assignment through its day so a reservation can never borrow a
-   * stop from another trip. The assignment is the canonical source for both
-   * the linked place and the itinerary day.
-   */
-  private getReservationAssignment(
-    tripId: string | number,
-    assignmentId: unknown,
-  ): ReservationAssignmentLink | null {
-    if (assignmentId == null || assignmentId === '') return null;
-    return this.db.get<ReservationAssignmentLink>(
-      `SELECT da.id, da.day_id, da.place_id
-         FROM day_assignments da
-         JOIN days d ON d.id = da.day_id
-        WHERE da.id = ? AND d.trip_id = ?`,
-      assignmentId,
-      tripId,
-    ) ?? null;
-  }
-
-  private findReservationAssignmentForPlace(
-    tripId: string | number,
-    dayId: number | null,
-    placeId: number | null,
-  ): ReservationAssignmentLink | null {
-    if (dayId == null || placeId == null) return null;
-    return this.db.get<ReservationAssignmentLink>(
-      `SELECT da.id, da.day_id, da.place_id
-         FROM day_assignments da
-         JOIN days d ON d.id = da.day_id
-        WHERE da.day_id = ? AND da.place_id = ? AND d.trip_id = ?
-        ORDER BY da.id ASC
-        LIMIT 1`,
-      dayId,
-      placeId,
-      tripId,
-    ) ?? null;
-  }
-
-  /** Reuse the exact same-day stop, or create it when the caller opted in. */
-  private ensureReservationAssignment(
-    tripId: string | number,
-    dayId: number | null,
-    placeId: number | null,
-    create: boolean,
-  ): { link: ReservationAssignmentLink | null; created: CreatedReservationAssignment } {
-    const existing = this.findReservationAssignmentForPlace(tripId, dayId, placeId);
-    if (existing) return { link: existing, created: null };
-    if (!create || dayId == null || placeId == null
-      || !this.assignments.dayExists(dayId, tripId)
-      || !this.assignments.placeExists(placeId, tripId)) {
-      return { link: null, created: null };
-    }
-
-    const created = this.assignments.createAssignment(dayId, placeId);
-    if (!created?.id) return { link: null, created: null };
-    return {
-      link: { id: Number(created.id), day_id: dayId, place_id: placeId },
-      created,
-    };
+    const nearestId = await this.reservationsRepo.findNearestDayId(this.rowIdNum(tripId), datePart);
+    return nearestId ?? null;
   }
 
   // After a trip's date range changes, generateDays positionally re-dates the day rows
@@ -398,32 +315,24 @@ export class ReservationsService {
   // the new range is left untouched. Hotels linked to a day_accommodation are excluded here —
   // resyncAccommodationDays re-anchors the accommodation span and its linked reservation;
   // unlinked dated hotels (e.g. imported ones) re-anchor like any other booking.
-  resyncReservationDays(tripId: string | number): void {
-    const rows = this.db.all<{
-      id: number; reservation_time: string | null; reservation_end_time: string | null;
-      day_id: number | null; end_day_id: number | null;
-    }>(
-      `SELECT id, reservation_time, reservation_end_time, day_id, end_day_id
-       FROM reservations
-      WHERE trip_id = ? AND (type != 'hotel' OR accommodation_id IS NULL) AND reservation_time IS NOT NULL`,
-      tripId
-    );
-    const update = this.db.prepare('UPDATE reservations SET day_id = ?, end_day_id = ? WHERE id = ?');
-    this.db.transaction(() => {
+  async resyncReservationDays(tripId: string | number): Promise<void> {
+    // RS12 — read BEFORE the transaction (inside TripsService.updateTrip's outer tx), unchanged.
+    const rows = await this.reservationsRepo.listResyncCandidates(this.rowIdNum(tripId));
+    await this.uow.transactional(async () => {
       for (const r of rows) {
-        const newDayId = this.resolveDayIdFromTime(tripId, r.reservation_time, false);
+        const newDayId = await this.resolveDayIdFromTime(tripId, r.reservation_time, false);
         if (newDayId == null) continue;
         const newEndDayId = r.reservation_end_time
-          ? (this.resolveDayIdFromTime(tripId, r.reservation_end_time, false) ?? r.end_day_id)
+          ? ((await this.resolveDayIdFromTime(tripId, r.reservation_end_time, false)) ?? r.end_day_id)
           : r.end_day_id;
         if (newDayId !== r.day_id || newEndDayId !== r.end_day_id) {
-          update.run(newDayId, newEndDayId, r.id);
+          await this.reservationsRepo.setDays(r.id, newDayId, newEndDayId);
         }
       }
     });
   }
 
-  private saveEndpoints(reservationId: number, endpoints: EndpointInput[]): void {
+  private async saveEndpoints(reservationId: number, endpoints: EndpointInput[]): Promise<void> {
     // Run the transaction through DatabaseService (which re-derives the
     // statement from the injected connection on each call). The bridge
     // instance is built over the reinitialize-proof `db` Proxy, so a
@@ -431,53 +340,32 @@ export class ReservationsService {
     // connection can't leave this holding a dead handle — the legacy module
     // bound its transaction lazily per call for the same reason ("The
     // database connection is not open").
-    this.db.transaction(() => {
-      this.db.run('DELETE FROM reservation_endpoints WHERE reservation_id = ?', reservationId);
-      const insert = this.db.prepare(`
-      INSERT INTO reservation_endpoints (reservation_id, role, sequence, name, code, lat, lng, timezone, local_time, local_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-      // lat/lng are NOT NULL: an imported transport whose pick-up/return (or station/
-      // stop) couldn't be geocoded reaches here with null coords. Skip those rows rather
-      // than let the INSERT throw and fail the entire booking save — the dates still live
-      // on reservation_time/reservation_end_time, so the booking lands on its day either way.
-      endpoints
-        .filter((e) => e.lat != null && e.lng != null)
-        .forEach((e, i) => {
-          insert.run(reservationId, e.role, e.sequence ?? i, e.name, e.code ?? null, e.lat, e.lng, e.timezone ?? null, e.local_time ?? null, e.local_date ?? null);
-        });
+    await this.uow.transactional(async () => {
+      await this.endpointsRepo.deleteForReservation(reservationId);
+      for (const row of endpointRows(reservationId, endpoints)) {
+        await this.endpointsRepo.insertEndpoint(row);
+      }
     });
   }
 
-  list(tripId: string | number) {
-    const reservations = this.db.all<ReservationRow>(`
-    SELECT r.*, d.day_number, p.name as place_name, r.assignment_id,
-      ap.place_id as accommodation_place_id, acc_p.name as accommodation_name,
-      ap.start_day_id as accommodation_start_day_id, ap.end_day_id as accommodation_end_day_id
-    FROM reservations r
-    LEFT JOIN days d ON r.day_id = d.id
-    LEFT JOIN places p ON r.place_id = p.id
-    LEFT JOIN day_accommodations ap ON r.accommodation_id = ap.id
-    LEFT JOIN places acc_p ON ap.place_id = acc_p.id
-    WHERE r.trip_id = ?
-    ORDER BY r.reservation_time ASC, r.created_at ASC
-  `, tripId);
+  async list(tripId: string | number) {
+    // RS18. `ReservationRow`'s `status`/`type` are declared non-nullable
+    // (every write path here always supplies a value — `status || 'pending'`
+    // / `type || 'other'`, RS28/RS41) even though the physical columns are
+    // nullable; the repository's honest `ReservationJoinRow` type keeps them
+    // `string | null`. Neither the legacy raw row nor this one coerces a
+    // genuine NULL at read time — spreading into a fresh object literal
+    // (assignable to `ReservationRow`'s index signature the same way a
+    // literal always is) changes only the compile-time claim, never a
+    // runtime value, so a row a write path here never produces (a
+    // hand-edited NULL) still reads back as `null` on the wire.
+    const reservations: ReservationRow[] = (await this.reservationsRepo.listForTrip(tripId)).map((r) => ({ ...r }));
 
-    const dayPositions = this.db.all<{ reservation_id: number; day_id: number; position: number }>(`
-    SELECT rdp.reservation_id, rdp.day_id, rdp.position
-    FROM reservation_day_positions rdp
-    JOIN reservations r ON rdp.reservation_id = r.id
-    WHERE r.trip_id = ?
-  `, tripId);
+    const dayPositions = await this.dayPositionsRepo.listForTrip(this.rowIdNum(tripId));
+    const posMap = groupDayPositions(dayPositions);
 
-    const posMap = new Map<number, Record<number, number>>();
-    for (const dp of dayPositions) {
-      if (!posMap.has(dp.reservation_id)) posMap.set(dp.reservation_id, {});
-      posMap.get(dp.reservation_id)![dp.day_id] = dp.position;
-    }
-
-    const endpointsMap = this.loadEndpointsByTrip(tripId);
-    const travelersMap = this.loadTravelersByTrip(tripId);
+    const endpointsMap = await this.loadEndpointsByTrip(tripId);
+    const travelersMap = await this.loadTravelersByTrip(tripId);
 
     for (const r of reservations) {
       r.day_positions = posMap.get(r.id) || null;
@@ -510,90 +398,22 @@ export class ReservationsService {
    * panel's auto-created booking, stamps the start day into reservation_time
    * once and never restamps it, so moving the stay left the widget showing the
    * old date. Both halves of the report come from reading a hotel's date off
-   * fields hotels do not use.
+   * fields hotels do not use. Planned transit journeys (type 'transit') are routing, not bookings.
+   *
+   * RS20 — Task 4 (calendar + listUpcoming + the visibility predicate
+   * consumers). Ruling (ii): ONE fully typed Kysely statement, in
+   * `ReservationsRepository.listUpcomingForUser` — see that method's own
+   * docstring for the CTE/`UNION ALL`/GLOB/CAST shape.
    */
-  listUpcoming(userId: number, limit = 6) {
-    const today = new Date().toISOString().slice(0, 10);
-    const now = new Date().toISOString();
-
-    const reservations = this.db.all<Record<string, unknown>>(`
-    WITH visible_trips AS (
-      SELECT t.id, t.title, t.cover_image
-      FROM trips t
-      LEFT JOIN trip_members tm ON tm.trip_id = t.id AND tm.user_id = ?
-      WHERE (t.user_id = ? OR tm.user_id IS NOT NULL) AND t.is_archived = 0
-    ),
-    -- One row per candidate with its date and time already separated, so the
-    -- filter and the sort below never have to guess what reservation_time holds.
-    entries AS (
-      SELECT r.id, r.trip_id, r.title, r.type, r.status, r.location,
-             r.reservation_time, r.confirmation_number,
-             tr.title as trip_title, tr.cover_image as trip_cover,
-             d.date as day_date, p.name as place_name, p.image_url as place_image,
-             CASE WHEN ${DATED} THEN substr(r.reservation_time, 1, 10) ELSE d.date END as at_date,
-             CASE WHEN ${DATED} THEN substr(r.reservation_time, 12) ELSE r.reservation_time END as at_time
-      FROM reservations r
-      JOIN visible_trips tr ON tr.id = r.trip_id
-      LEFT JOIN days d ON r.day_id = d.id
-      LEFT JOIN places p ON r.place_id = p.id
-      WHERE r.status != 'cancelled'
-        AND COALESCE(r.type, '') != 'hotel'
-
-      UNION ALL
-
-      -- Check-in and check-out as their own moments (#1934). The stay itself is
-      -- still left out: it covers a range, and a week in one hotel would hold a
-      -- slot in a six-entry widget for the whole week. Arriving and leaving are
-      -- points in time, which is exactly what this widget is for, and they are
-      -- the two the traveller needs reminding of.
-      SELECT a.id, a.trip_id,
-             COALESCE(p.name, (SELECT res.title FROM reservations res
-                                WHERE CAST(res.accommodation_id AS INTEGER) = a.id
-                                  AND res.status != 'cancelled'
-                                ORDER BY res.id LIMIT 1), tr.title) as title,
-             'checkin' as type, 'confirmed' as status, NULL as location,
-             CASE WHEN a.check_in IS NOT NULL THEN d.date || 'T' || a.check_in END as reservation_time,
-             a.confirmation as confirmation_number,
-             tr.title as trip_title, tr.cover_image as trip_cover,
-             d.date as day_date, p.name as place_name, p.image_url as place_image,
-             d.date as at_date, a.check_in as at_time
-      FROM day_accommodations a
-      JOIN visible_trips tr ON tr.id = a.trip_id
-      JOIN days d ON d.id = a.start_day_id
-      LEFT JOIN places p ON p.id = a.place_id
-
-      UNION ALL
-
-      SELECT a.id, a.trip_id,
-             COALESCE(p.name, (SELECT res.title FROM reservations res
-                                WHERE CAST(res.accommodation_id AS INTEGER) = a.id
-                                  AND res.status != 'cancelled'
-                                ORDER BY res.id LIMIT 1), tr.title) as title,
-             'checkout' as type, 'confirmed' as status, NULL as location,
-             CASE WHEN a.check_out IS NOT NULL THEN d.date || 'T' || a.check_out END as reservation_time,
-             a.confirmation as confirmation_number,
-             tr.title as trip_title, tr.cover_image as trip_cover,
-             d.date as day_date, p.name as place_name, p.image_url as place_image,
-             d.date as at_date, a.check_out as at_time
-      FROM day_accommodations a
-      JOIN visible_trips tr ON tr.id = a.trip_id
-      JOIN days d ON d.id = a.end_day_id
-      LEFT JOIN places p ON p.id = a.place_id
-    )
-    SELECT id, trip_id, title, type, status, location, reservation_time,
-           confirmation_number, trip_title, trip_cover, day_date, place_name, place_image
-    FROM entries
-    WHERE at_date IS NOT NULL
-      AND (at_date > ? OR (at_date = ? AND COALESCE(at_time, '23:59') >= ?))
-    ORDER BY at_date ASC, COALESCE(at_time, '00:00') ASC, id ASC
-    LIMIT ?
-  `, userId, userId, today, today, now.slice(11, 16), limit);
-
-    return reservations;
+  async listUpcoming(userId: number, limit = 6) {
+    // Reservation dates and times are wall-clock values, so "now" is the
+    // instance's local clock rather than UTC.
+    const { date, time } = appClock();
+    return await this.reservationsRepo.listUpcomingForUser(userId, date, time, limit);
   }
 
-  getReservationWithJoins(id: string | number) {
-    return this.reads.getReservationWithJoins(id);
+  async getReservationWithJoins(id: string | number, tripId: string | number) {
+    return this.reads.getReservationWithJoins(id, tripId);
   }
 
   /**
@@ -607,7 +427,10 @@ export class ReservationsService {
    *
    * Returns the offending field names, empty when the body is clean.
    */
-  referencesOutsideTrip(tripId: string | number, data: CreateReservationData | UpdateReservationData): string[] {
+  async referencesOutsideTrip(
+    tripId: string | number,
+    data: CreateReservationData | UpdateReservationData,
+  ): Promise<string[]> {
     const offenders: string[] = [];
     // An id that resolves to nothing is not an offender. accommodation_id in
     // particular carries no foreign key, so shortening a trip's date range
@@ -616,70 +439,450 @@ export class ReservationsService {
     // and refusing the whole write instead would make such a booking
     // permanently uneditable. Only a row that exists in a DIFFERENT trip is one
     // the caller must not have reached for.
-    const elsewhere = (table: 'days' | 'places' | 'day_accommodations', id: unknown) => {
-      const row = this.db.get<{ trip_id: number }>(`SELECT trip_id FROM ${table} WHERE id = ?`, id);
-      return !!row && String(row.trip_id) !== String(tripId);
+    //
+    // RS21 — a CLOSED union of table names dispatched to typed repository
+    // calls (never an interpolated identifier): `DaysRepository.findById`,
+    // the inherited `PlacesRepository.findOne` and
+    // `DayAccommodationsRepository.getTripId`. R1: this was a SYNCHRONOUS
+    // closure used as a boolean in the legacy code — now genuinely async, so
+    // every call site below `await`s it; the async-closure mutation harness
+    // (`tests/integration/async-closure-truthiness-guards.test.ts`,
+    // RS21-001/RS21-002) proves a dropped `await` goes red.
+    //
+    // The body is not schema-checked, so an id can be any string: one `toRowId`
+    // refuses resolves to nothing, as on SQLite, where `'0x1'` or `'abc'` matches
+    // no integer id. Postgres would refuse the cast (14, 15) or read the hex
+    // (16 on): a 500 on one engine and a real row on another.
+    const elsewhere = async (table: 'days' | 'places' | 'day_accommodations', value: unknown): Promise<boolean> => {
+      const id = toRowId(value);
+      if (id === null) return false;
+      let rowTripId: number | undefined;
+      if (table === 'days') {
+        rowTripId = (await this.daysRepo.findById(id))?.trip_id;
+      } else if (table === 'places') {
+        rowTripId = (await this.placesRepo.findOne({ id }))?.trip_id;
+      } else {
+        rowTripId = await this.dayAccommodationsRepo.getTripId(id);
+      }
+      return rowTripId !== undefined && String(rowTripId) !== String(tripId);
     };
 
-    const check = (field: string, offending: boolean) => { if (offending) offenders.push(field); };
+    const check = (field: string, offending: boolean) => {
+      if (offending) offenders.push(field);
+    };
 
-    if (data.day_id != null) check('day_id', elsewhere('days', data.day_id));
-    if (data.end_day_id != null) check('end_day_id', elsewhere('days', data.end_day_id));
-    if (data.place_id != null) check('place_id', elsewhere('places', data.place_id));
-    if (data.accommodation_id != null) check('accommodation_id', elsewhere('day_accommodations', data.accommodation_id));
+    if (data.day_id != null) check('day_id', await elsewhere('days', data.day_id));
+    if (data.end_day_id != null) check('end_day_id', await elsewhere('days', data.end_day_id));
+    if (data.place_id != null) check('place_id', await elsewhere('places', data.place_id));
+    if (data.accommodation_id != null)
+      check('accommodation_id', await elsewhere('day_accommodations', data.accommodation_id));
     if (data.assignment_id != null) {
       // An assignment belongs to a trip through its day, so the join is the
-      // lookup — same shape as the MCP tool's getAssignmentForTrip.
-      const row = this.db.get<{ trip_id: number }>(
-        'SELECT d.trip_id FROM day_assignments da JOIN days d ON da.day_id = d.id WHERE da.id = ?',
-        data.assignment_id,
-      );
-      check('assignment_id', !!row && String(row.trip_id) !== String(tripId));
+      // lookup — same shape as the MCP tool's getAssignmentForTrip. RS22.
+      const assignmentId = toRowId(data.assignment_id);
+      const rowTripId =
+        assignmentId === null ? undefined : await this.reservationsRepo.getAssignmentTripId(assignmentId);
+      check('assignment_id', rowTripId !== undefined && String(rowTripId) !== String(tripId));
     }
 
     const acc = data.create_accommodation;
     if (acc) {
-      if (acc.place_id != null) check('create_accommodation.place_id', elsewhere('places', acc.place_id));
-      if (acc.start_day_id != null) check('create_accommodation.start_day_id', elsewhere('days', acc.start_day_id));
-      if (acc.end_day_id != null) check('create_accommodation.end_day_id', elsewhere('days', acc.end_day_id));
+      if (acc.place_id != null) check('create_accommodation.place_id', await elsewhere('places', acc.place_id));
+      if (acc.start_day_id != null)
+        check('create_accommodation.start_day_id', await elsewhere('days', acc.start_day_id));
+      if (acc.end_day_id != null) check('create_accommodation.end_day_id', await elsewhere('days', acc.end_day_id));
     }
 
     return offenders;
   }
 
-  /** The accommodation insert, the reservation insert, the endpoint save and
-   *  the metadata sync are one logical write — all-or-nothing. */
-  create(tripId: string | number, data: CreateReservationData): CreateReservationResult {
-    const result = this.db.transaction(() => this.createInTx(tripId, data));
-    if (this.googleCalendar) {
-      void this.googleCalendar.syncReservation(result.reservation, tripId).catch((err) => {
-        this.logger.warn(`Google Calendar sync failed for reservation ${result.reservation.id}: ${err?.message || err}`);
-      });
+  /**
+   * Name every id in the body that resolves to nothing on this trip.
+   *
+   * A second guard rather than a stricter referencesOutsideTrip: that one
+   * answers "does this id belong to someone else", and a row that exists
+   * nowhere cannot. accommodation_id depends on that answer staying no, or a
+   * booking whose stay was cascaded away could never be saved again (#522).
+   * The fields here are the ones carrying a real foreign key, where an id that
+   * resolves to nothing is not a gap but a constraint failure, and SQLite
+   * raising it reaches the caller as a bare 500 (#2355). accommodation_id is
+   * absent by design; do not complete the list.
+   *
+   * Only a truthy id is looked up. The write paths below coerce 0 and '' to
+   * NULL before they reach SQL, so naming one here would turn a body that
+   * stores a null today into a 400.
+   *
+   * Returns the offending field names, empty when the body is clean. An id
+   * that belongs to another trip is named here too — the REST controller asks
+   * the older guard first, so that case keeps its own answer.
+   */
+  async unresolvedReferences(
+    tripId: string | number,
+    data: CreateReservationData | UpdateReservationData,
+  ): Promise<string[]> {
+    const offenders: string[] = [];
+    // RS23 — a CLOSED union ('days' | 'places') dispatched to the existing
+    // typed `existsInTrip` methods. R1: this closure has NO typed
+    // intermediate the way `check()` gives `elsewhere` above — `tsc` does
+    // NOT catch a dropped `await` here (Task 0's finding), so every call
+    // site below is `await`ed deliberately and the async-closure mutation
+    // harness (RS23-001) is the only net.
+    // An id `toRowId` refuses resolves to nothing, as in referencesOutsideTrip.
+    const onTrip = async (table: 'days' | 'places', value: unknown): Promise<boolean> => {
+      const id = toRowId(value);
+      if (id === null) return false;
+      const tripIdNum = this.rowIdNum(tripId);
+      return table === 'days' ? this.daysRepo.existsInTrip(id, tripIdNum) : this.placesRepo.existsInTrip(id, tripIdNum);
+    };
+
+    if (data.day_id && !(await onTrip('days', data.day_id))) offenders.push('day_id');
+    if (data.end_day_id && !(await onTrip('days', data.end_day_id))) offenders.push('end_day_id');
+    if (data.place_id && !(await onTrip('places', data.place_id))) offenders.push('place_id');
+    if (data.assignment_id) {
+      // An assignment belongs to a trip through its day, the same join the
+      // other guard walks. RS24.
+      const assignmentId = toRowId(data.assignment_id);
+      const row = assignmentId === null ? undefined : await this.dayAssignmentsRepo.findInTrip(assignmentId, tripId);
+      if (!row) offenders.push('assignment_id');
     }
-    return result;
+
+    // Only a hotel booking writes the stay row, so only there do these ids
+    // reach SQL. Any other body carries them as dead weight today, and a 400
+    // on a write that currently succeeds is not what this guard is for.
+    if (data.create_accommodation && data.type === 'hotel') {
+      const acc = data.create_accommodation;
+      const ref = (field: 'place_id' | 'start_day_id' | 'end_day_id'): number | undefined => {
+        if (!acc[field]) return undefined;
+        const id = toRowId(acc[field]);
+        if (id === null) offenders.push(`create_accommodation.${field}`);
+        return id ?? undefined;
+      };
+      const errors = await this.accommodations.validateAccommodationRefs(
+        tripId,
+        ref('place_id'),
+        ref('start_day_id'),
+        ref('end_day_id'),
+      );
+      for (const { field } of errors) offenders.push(`create_accommodation.${field}`);
+    }
+
+    return offenders;
   }
 
-  private createInTx(tripId: string | number, data: CreateReservationData): CreateReservationResult {
+  /**
+   * Is there still a row behind this id? Existence only — which trip it sits
+   * on is the guards' question, and they answer it before the write. RS25 —
+   * a CLOSED union dispatched to each entity's own inherited `findOne`
+   * (never an interpolated identifier); no new method on `Days`/`Places`/
+   * `DayAssignments` repositories.
+   */
+  private async referenceExists(table: 'days' | 'places' | 'day_assignments', id: number): Promise<boolean> {
+    if (table === 'days') return (await this.daysRepo.findOne({ id })) !== null;
+    if (table === 'places') return (await this.placesRepo.findOne({ id })) !== null;
+    return (await this.dayAssignmentsRepo.findOne({ id })) !== null;
+  }
+
+  /**
+   * An id whose row is gone reads as no id at all.
+   *
+   * day_id, end_day_id, place_id and assignment_id are declared ON DELETE SET
+   * NULL, so a reference that resolves to nothing is precisely the state the
+   * cascade leaves behind, and clearing it is what the column already promises.
+   * Binding it instead is the foreign-key error that arrives as a bare 500
+   * (#2355), and an update rebinds whatever the row already held, so a guard
+   * on the body alone never reaches it.
+   */
+  private async resolvedOrNull(
+    table: 'days' | 'places' | 'day_assignments',
+    id: number | null,
+  ): Promise<number | null> {
+    return id != null && (await this.referenceExists(table, id)) ? id : null;
+  }
+
+  /**
+   * day_accommodations.start_day_id and end_day_id are NOT NULL, so there is
+   * nothing to heal an unresolvable one to and it can only be refused. The
+   * write surfaces name the field long before this; this is the floor under
+   * the importers and the plugin host, and it refuses rather than skipping so
+   * an edit is never dropped in silence.
+   *
+   * Both days are already known to be set where this is called. A place is
+   * not: the booking form writes stays that never had one.
+   *
+   * BadRequestException rather than a domain error class, because the filter
+   * already knows what to do with it: a caller that reaches this over HTTP gets
+   * the same 400 { error } the controller's own guard sends, and not the 500 an
+   * unplaceable class would collapse to (#2355). Its message survives, so the
+   * importer that logs and moves on still names the field.
+   */
+  private async requireResolvableStay(acc: CreateAccommodation): Promise<void> {
+    const missing: string[] = [];
+    if (acc.place_id && !(await this.referenceExists('places', acc.place_id))) missing.push('place_id');
+    // Both days are already known to be set where this is called (the
+    // docstring above) — every caller guards on `start_day_id && end_day_id`
+    // before calling, so the non-null assertion here names a real invariant,
+    // not a widened type.
+    if (!(await this.referenceExists('days', acc.start_day_id!))) missing.push('start_day_id');
+    if (!(await this.referenceExists('days', acc.end_day_id!))) missing.push('end_day_id');
+    if (missing.length > 0) {
+      throw new BadRequestException(
+        `Unknown reference: ${missing.map((field) => `create_accommodation.${field}`).join(', ')}`,
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Fork-only: the booking ↔ day-stop link
+  // -------------------------------------------------------------------------
+
+  /** The day stop an id names, scoped to the trip; null when it is stale or someone else's. */
+  private async getReservationAssignment(
+    tripId: string | number,
+    assignmentId: unknown,
+  ): Promise<ReservationAssignmentLink | null> {
+    if (assignmentId == null || assignmentId === '') return null;
+    const id = toRowId(assignmentId);
+    if (id === null) return null;
+    const row = await this.dayAssignmentsRepo.findInTrip(id, this.rowIdNum(tripId));
+    if (!row) return null;
+    return { id: row.id, day_id: row.day_id, place_id: row.place_id };
+  }
+
+  /**
+   * Fork-only: mirror a booking write to Google Calendar. Non-blocking and
+   * fail-closed — a Google outage is logged and never fails or rolls back the
+   * local SQLite mutation.
+   */
+  private syncToGoogleCalendar(
+    reservation: { id: number | string; metadata?: unknown },
+    tripId: string | number,
+  ): void {
+    if (!this.googleCalendar) return;
+    void this.googleCalendar.syncReservation(reservation, tripId).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Google Calendar sync failed for reservation ${reservation.id}: ${message}`);
+    });
+  }
+
+  /**
+   * Fork-only: the booking forms can create a day stop as a side effect, so a
+   * caller that received one announces it and reconciles the day's plan the way
+   * every other assignment write does.
+   */
+  reconcileAssignments(tripId: string | number, socketId?: string): void {
+    void this.assignments.reconcile(tripId, socketId).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`assignment reconcile failed for trip ${tripId}: ${message}`);
+    });
+  }
+
+  /** A same-day stop already standing for this place — reused rather than duplicated. */
+  private async findReservationAssignmentForPlace(
+    tripId: string | number,
+    dayId: number | null,
+    placeId: number | null,
+  ): Promise<ReservationAssignmentLink | null> {
+    if (dayId == null || placeId == null) return null;
+    const rows = await this.dayAssignmentsRepo.listForDay(dayId);
+    const match = rows.filter((row) => row.place_id === placeId).sort((a, b) => a.id - b.id)[0];
+    return match ? { id: match.id, day_id: dayId, place_id: placeId } : null;
+  }
+
+  /**
+   * Reuse an existing same-day stop, or create one when the caller asked for it.
+   * `create` is the dialog's checkbox: omitting it keeps the reuse-only behavior
+   * every existing caller had, so an old client never silently changes a plan.
+   */
+  private async ensureReservationAssignment(
+    tripId: string | number,
+    dayId: number | null,
+    placeId: number | null,
+    create: boolean,
+  ): Promise<{ link: ReservationAssignmentLink | null; created: CreatedReservationAssignment }> {
+    const existing = await this.findReservationAssignmentForPlace(tripId, dayId, placeId);
+    if (existing) return { link: existing, created: null };
+    if (
+      !create ||
+      dayId == null ||
+      placeId == null ||
+      !(await this.assignments.dayExists(dayId, tripId)) ||
+      !(await this.assignments.placeExists(placeId, tripId))
+    ) {
+      return { link: null, created: null };
+    }
+
+    const created = await this.assignments.createAssignment(dayId, placeId);
+    if (!created?.id) return { link: null, created: null };
+    return {
+      link: { id: Number(created.id), day_id: dayId, place_id: placeId },
+      created,
+    };
+  }
+
+  /** The accommodation insert, the reservation insert, the endpoint save and
+   *  the metadata sync are one logical write — all-or-nothing. */
+  async create(
+    tripId: string | number,
+    data: CreateReservationData,
+  ): Promise<{
+    reservation: ReservationRow;
+    accommodationCreated: boolean;
+    assignmentCreated: CreatedReservationAssignment;
+  }> {
+    const { stayMirror, ...written } = await this.uow.transactional(() => this.createInTx(tripId, data));
+    await this.announceStayMirror(tripId, stayMirror);
+    this.syncToGoogleCalendar(written.reservation, tripId);
+    return written;
+  }
+
+  /** create and the booking's linked cost as one write; the rate is frozen before (withFrozenRate, network I/O). */
+  async createWithCost(tripId: string, data: CreateReservationData, entry: BudgetEntry) {
+    const { stayMirror, costEvents, ...written } = await this.uow.transactional(() =>
+      this.createWithCostInTx(tripId, data, entry),
+    );
+    await this.announceStayMirror(tripId, stayMirror);
+    this.syncToGoogleCalendar(written.reservation, tripId);
+    return { ...written, costEvents };
+  }
+
+  /** createWithCost's writes, for a caller whose transaction holds more (an imported venue). It announces after. */
+  async createWithCostInTx(tripId: string, data: CreateReservationData, entry: BudgetEntry) {
+    const costEvents: CostEvent[] = [];
+    const done = await this.createInTx(tripId, data);
+    if (await this.costsOn(tripId))
+      await this.syncBudgetOnCreate(
+        tripId,
+        done.reservation.id,
+        data.title,
+        data.type,
+        await this.dated(entry, done.reservation),
+        undefined,
+        costEvents,
+      );
+    return { ...done, costEvents };
+  }
+
+  /** update and the linked cost it moves, as one write, the way createWithCost is. */
+  async updateWithCost(
+    id: string,
+    tripId: string,
+    data: UpdateReservationData,
+    current: Reservation,
+    entry: BudgetEntry,
+  ) {
+    const costEvents: CostEvent[] = [];
+    const { stayMirror, ...written } = await this.uow.transactional(async () => {
+      const done = await this.updateInTx(id, tripId, data, current);
+      if (await this.costsOn(tripId))
+        await this.syncBudgetOnUpdate(
+          tripId,
+          id,
+          data.title ?? '',
+          data.type,
+          current.title,
+          current.type ?? undefined,
+          await this.dated(entry, done.reservation),
+          undefined,
+          costEvents,
+        );
+      return done;
+    });
+    await this.announceStayMirror(tripId, stayMirror);
+    this.syncToGoogleCalendar(written.reservation, tripId);
+    return { ...written, costEvents };
+  }
+
+  /** A booking write files no cost while the trip has Costs off; the costs it has stay as they are. */
+  private costsOn(tripId: string): Promise<boolean> {
+    return this.addons.isEnabledForTrip(Number(tripId), ADDON_IDS.BUDGET);
+  }
+
+  /** Sends a booking write's cost events to the trip. */
+  announceCost(tripId: string | number, events: readonly CostEvent[], socketId: string | undefined): void {
+    for (const e of events) this.realtime.broadcast(tripId, e.event, e.payload, socketId);
+  }
+
+  /** Broadcasts now, or collects for a caller whose transaction has not committed yet. */
+  private sendCost(tripId: string, e: CostEvent, socketId: string | undefined, collect?: CostEvent[]): void {
+    if (collect) collect.push(e);
+    else this.announceCost(tripId, [e], socketId);
+  }
+
+  private async createInTx(
+    tripId: string | number,
+    data: CreateReservationData,
+  ): Promise<{
+    reservation: ReservationRow;
+    accommodationCreated: boolean;
+    assignmentCreated: CreatedReservationAssignment;
+    stayMirror: AccommodationMirror;
+  }> {
     const {
-      title, reservation_time, reservation_end_time, location,
-      confirmation_number, notes, url, day_id, end_day_id, place_id, assignment_id,
-      status, type, accommodation_id, metadata, create_accommodation,
-      create_assignment, endpoints, needs_review
+      title,
+      reservation_time,
+      reservation_end_time,
+      location,
+      confirmation_number,
+      notes,
+      url,
+      day_id,
+      end_day_id,
+      place_id,
+      assignment_id,
+      status,
+      type,
+      accommodation_id,
+      metadata,
+      create_accommodation,
+      create_assignment,
+      endpoints,
+      needs_review,
     } = data;
 
     let accommodationCreated = false;
+    let stayMirror = noStayMirror();
 
-    // Auto-create accommodation for hotel reservations
-    let resolvedAccommodationId: number | null = accommodation_id || null;
+    // Auto-create accommodation for hotel reservations.
+    // The stay row is written here rather than through createAccommodation: this
+    // surface has its own field set and its own COALESCE semantics, and folding
+    // the two together would bend one of them out of shape. The day stop is the
+    // part that must not exist twice, so it comes from AccommodationsService.
+    // The payload's accommodation_id is untrusted input and goes through
+    // `toRowId` the way update() reads it: a `'0x1'` or an `'abc'` used to
+    // be stored as `'0x1.0'`, which Postgres cannot cast back for the join.
+    // Like there, a stay that is not on this trip is dropped.
+    let resolvedAccommodationId = await this.dayAccommodationsRepo.idOnTrip(toRowId(accommodation_id), Number(tripId));
     if (type === 'hotel' && !resolvedAccommodationId && create_accommodation) {
-      const { place_id: accPlaceId, start_day_id, end_day_id, check_in, check_out, confirmation: accConf } = create_accommodation;
+      const {
+        place_id: accPlaceId,
+        start_day_id,
+        end_day_id,
+        check_in,
+        check_out,
+        confirmation: accConf,
+      } = create_accommodation;
       if (start_day_id && end_day_id) {
-        const accResult = this.db.run(
-          'INSERT INTO day_accommodations (trip_id, place_id, start_day_id, end_day_id, check_in, check_out, confirmation) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          tripId, accPlaceId || null, start_day_id, end_day_id, check_in || null, check_out || null, accConf || confirmation_number || null
-        );
-        resolvedAccommodationId = Number(accResult.lastInsertRowid);
+        await this.requireResolvableStay(create_accommodation);
+        resolvedAccommodationId = await this.dayAccommodationsRepo.insertBookingStay({
+          trip_id: tripId,
+          place_id: accPlaceId || null,
+          start_day_id,
+          end_day_id,
+          check_in: check_in || null,
+          check_out: check_out || null,
+          confirmation: accConf || confirmation_number || null,
+        });
         accommodationCreated = true;
+        // Same night, same day header, so the same stop the road trip draws for a
+        // night entered under Days. Without it the hotel booked on this form is the
+        // one place the drive does not know about, which is the duplicate entry this
+        // whole change exists to remove.
+        stayMirror = await this.accommodations.attachStayStop(
+          resolvedAccommodationId,
+          accPlaceId || null,
+          start_day_id,
+          check_in,
+        );
       }
     }
 
@@ -689,32 +892,34 @@ export class ReservationsService {
     const resolvedType = type || 'other';
     let resolvedDayId: number | null = day_id ?? null;
     if (resolvedDayId == null && resolvedType !== 'hotel' && reservation_time) {
-      resolvedDayId = this.resolveDayIdFromTime(tripId, reservation_time);
+      resolvedDayId = await this.resolveDayIdFromTime(tripId, reservation_time);
     }
     let resolvedEndDayId: number | null = end_day_id ?? null;
     if (resolvedEndDayId == null && resolvedType !== 'hotel' && reservation_end_time) {
-      resolvedEndDayId = this.resolveDayIdFromTime(tripId, reservation_end_time);
+      resolvedEndDayId = await this.resolveDayIdFromTime(tripId, reservation_end_time);
     }
 
-    // An assignment is the canonical link: it supplies both the place and the
-    // itinerary day. This protects REST/MCP writers that do not use the booking
-    // forms, and prevents a reservation from pointing at one place while its day
-    // stop points at another.
-    let resolvedPlaceId: number | null = place_id || null;
-    let resolvedAssignmentId: number | null = assignment_id || null;
+    resolvedDayId = await this.resolvedOrNull('days', resolvedDayId);
+    resolvedEndDayId = await this.resolvedOrNull('days', resolvedEndDayId);
+    let resolvedPlaceId = await this.resolvedOrNull('places', place_id || null);
+
+    // Fork invariant: an assignment is the canonical link — it supplies both the
+    // place and the itinerary day, so a reservation never points at one place
+    // while its day stop points at another. A stale id is dropped, not kept.
+    let resolvedAssignmentId: number | null = assignment_id != null ? toRowId(assignment_id) : null;
     let assignmentCreated: CreatedReservationAssignment = null;
-    const selectedAssignment = resolvedType !== 'hotel'
-      ? this.getReservationAssignment(tripId, resolvedAssignmentId)
-      : null;
-    if (resolvedType === 'hotel') resolvedAssignmentId = null;
-    if (resolvedType !== 'hotel' && resolvedAssignmentId != null) {
+    const selectedAssignment =
+      resolvedType !== 'hotel' && resolvedAssignmentId != null
+        ? await this.getReservationAssignment(tripId, resolvedAssignmentId)
+        : null;
+    if (resolvedType === 'hotel') {
+      resolvedAssignmentId = null;
+    } else if (resolvedAssignmentId != null) {
       if (selectedAssignment) {
         resolvedAssignmentId = selectedAssignment.id;
         resolvedPlaceId = selectedAssignment.place_id;
         resolvedDayId = selectedAssignment.day_id;
       } else {
-        // A deleted/stale assignment must not survive the write as a dangling
-        // link. The reservation may still retain its independent place metadata.
         resolvedAssignmentId = null;
       }
     }
@@ -722,11 +927,18 @@ export class ReservationsService {
     // Reuse an existing same-day stop even when the optional create flag is off;
     // only creation remains opt-in for backwards compatibility. When the flag is
     // on, the exact booking date wins over a stale selected-day hint.
-    if (resolvedType !== 'hotel' && resolvedAssignmentId == null && resolvedPlaceId != null && create_assignment !== false) {
+    if (
+      resolvedType !== 'hotel' &&
+      resolvedAssignmentId == null &&
+      resolvedPlaceId != null &&
+      create_assignment !== false
+    ) {
       const assignmentDayId = reservation_time
-        ? this.resolveDayIdFromTime(tripId, reservation_time, false)
-        : (resolvedDayId != null && this.assignments.dayExists(resolvedDayId, tripId) ? resolvedDayId : null);
-      const ensured = this.ensureReservationAssignment(
+        ? await this.resolveDayIdFromTime(tripId, reservation_time, false)
+        : resolvedDayId != null && (await this.assignments.dayExists(resolvedDayId, tripId))
+          ? resolvedDayId
+          : null;
+      const ensured = await this.ensureReservationAssignment(
         tripId,
         assignmentDayId,
         resolvedPlaceId,
@@ -739,31 +951,37 @@ export class ReservationsService {
       assignmentCreated = ensured.created;
     }
 
-    const result = this.db.run(`
-    INSERT INTO reservations (trip_id, day_id, end_day_id, place_id, assignment_id, title, reservation_time, reservation_end_time, location, confirmation_number, notes, url, status, type, accommodation_id, metadata, needs_review)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `,
-      tripId,
-      resolvedDayId,
-      resolvedEndDayId,
-      resolvedPlaceId,
-      resolvedAssignmentId,
+    // RS28. `accommodation_id` bound as the TEXT column's string form (R2 —
+    // the legacy statement bound a plain JS number, which better-sqlite3
+    // binds as SQLite REAL, so the TEXT column stores the `'<id>.0'` shape,
+    // not the plain integer text `String(n)` renders — H1, Plan 3d Task 7
+    // review: this used to be `String(n)`, which stored a DIFFERENT shape
+    // than the legacy and silently broke `restampLinkedReservation`/DY23's
+    // REAL-bound compare. `legacyBoundIntegerText` reproduces the legacy
+    // bytes exactly.
+    const insertedId = await this.reservationsRepo.insertReservation({
+      trip_id: this.rowIdNum(tripId),
+      day_id: resolvedDayId,
+      end_day_id: resolvedEndDayId,
+      place_id: resolvedPlaceId,
+      assignment_id: resolvedAssignmentId,
       title,
-      reservation_time || null,
-      reservation_end_time || null,
-      location || null,
-      confirmation_number || null,
-      notes || null,
-      url || null,
-      status || 'pending',
-      resolvedType,
-      resolvedAccommodationId,
-      metadata ? JSON.stringify(metadata) : null,
-      needs_review ? 1 : 0
-    );
+      reservation_time: reservation_time || null,
+      reservation_end_time: reservation_end_time || null,
+      location: location || null,
+      confirmation_number: confirmation_number || null,
+      notes: notes || null,
+      url: url || null,
+      status: status || 'pending',
+      type: resolvedType,
+      accommodation_id: resolvedAccommodationId == null ? null : legacyBoundIntegerText(resolvedAccommodationId),
+      metadata: metadata ? JSON.stringify(metadata) : null,
+      needs_review: needs_review ? 1 : 0,
+      ...originColumns(data),
+    });
 
     if (endpoints && endpoints.length > 0) {
-      this.saveEndpoints(Number(result.lastInsertRowid), endpoints);
+      await this.saveEndpoints(insertedId, endpoints);
     }
 
     // Sync check-in/out to accommodation if linked. Keyed off the RESOLVED id
@@ -771,27 +989,30 @@ export class ReservationsService {
     // whose accommodation was just auto-created above never received its
     // metadata check-in/out times or confirmation.
     if (resolvedAccommodationId && metadata) {
-      const meta = (typeof metadata === 'string' ? JSON.parse(metadata) : metadata) as AccommodationTimesMeta;
+      const meta = decodeJson(RESERVATION_METADATA, metadata) as AccommodationTimesMeta;
       if (meta.check_in_time || meta.check_in_end_time || meta.check_out_time) {
-        this.db.run(
-          'UPDATE day_accommodations SET check_in = COALESCE(?, check_in), check_in_end = COALESCE(?, check_in_end), check_out = COALESCE(?, check_out) WHERE id = ?',
-          meta.check_in_time || null, meta.check_in_end_time || null, meta.check_out_time || null, resolvedAccommodationId
+        await this.dayAccommodationsRepo.patchTimes(
+          resolvedAccommodationId,
+          meta.check_in_time || null,
+          meta.check_in_end_time || null,
+          meta.check_out_time || null,
         );
       }
       if (confirmation_number) {
-        this.db.run(
-          'UPDATE day_accommodations SET confirmation = COALESCE(?, confirmation) WHERE id = ?',
-          confirmation_number, resolvedAccommodationId
-        );
+        await this.dayAccommodationsRepo.patchConfirmation(resolvedAccommodationId, confirmation_number);
       }
     }
 
     // The row was just inserted, so the re-select can't miss (legacy typed this any).
-    const reservation = this.getReservationWithJoins(Number(result.lastInsertRowid))!;
-    return { reservation, accommodationCreated, assignmentCreated };
+    const reservation = (await this.getReservationWithJoins(insertedId, tripId))!;
+    return { reservation, accommodationCreated, assignmentCreated, stayMirror };
   }
 
-  updatePositions(tripId: string | number, positions: { id: number; day_plan_position?: number }[], dayId?: number | string | null) {
+  async updatePositions(
+    tripId: string | number,
+    positions: { id: number; day_plan_position?: number }[],
+    dayId?: number | string | null,
+  ) {
     if (dayId) {
       // Per-day positions for multi-day reservations, scoped the way the legacy
       // branch below already scopes its update. The table carries no trip_id and
@@ -800,79 +1021,198 @@ export class ReservationsService {
       // agree on it. Doing that in the statement rather than as a pre-check also
       // makes a stale id a quiet no-op instead of a foreign-key error surfacing
       // as a 500.
-      const stmt = this.db.prepare(`
-        INSERT OR REPLACE INTO reservation_day_positions (reservation_id, day_id, position)
-        SELECT r.id, d.id, ?
-          FROM reservations r
-          JOIN days d ON d.trip_id = r.trip_id
-         WHERE r.id = ? AND d.id = ? AND r.trip_id = ?
-      `);
-      this.db.transaction(() => {
+      //
+      // M4, Plan 3d Task 7 review: `dayId` parsed with `toRowId` (rule 21),
+      // not `rowIdNum` — `rowIdNum`'s `Number(...)` fallback let a
+      // hex/exponent `dayId` (`0x1`, `1e1`) coerce to a real day and reach
+      // the join, where the legacy raw-bind statement's affinity never
+      // converts a hex string and so matched no row. A miss here is the same
+      // quiet no-op the join already gives a stale id — no write happens.
+      const dayIdNum = toRowId(dayId);
+      const tripIdNum = this.rowIdNum(tripId);
+      if (dayIdNum === null) return;
+      await this.uow.transactional(async () => {
         for (const item of positions) {
-          // position is NOT NULL while the wire contract leaves the value optional.
-          stmt.run(item.day_plan_position ?? 0, item.id, dayId, tripId);
+          // RS31/RS32. position is NOT NULL while the wire contract leaves the value optional.
+          await this.dayPositionsRepo.upsertScoped(tripIdNum, item.id, dayIdNum, item.day_plan_position ?? 0);
         }
       });
     } else {
       // Legacy: update global position
-      const stmt = this.db.prepare('UPDATE reservations SET day_plan_position = ? WHERE id = ? AND trip_id = ?');
-      this.db.transaction(() => {
+      const tripIdNum = this.rowIdNum(tripId);
+      await this.uow.transactional(async () => {
         for (const item of positions) {
-          stmt.run(item.day_plan_position, item.id, tripId);
+          // RS33/RS34. `?? null`, never `undefined` (R8) — a `nativeUpdate`
+          // partial SKIPS a column whose value is `undefined`, which would
+          // leave the row's old position in place instead of clearing it,
+          // unlike the legacy statement's own bind of `undefined` (which
+          // better-sqlite3 writes as SQL NULL).
+          await this.reservationsRepo.setDayPlanPosition(item.id, tripIdNum, item.day_plan_position ?? null);
         }
       });
     }
   }
 
-  getReservation(id: string | number, tripId: string | number) {
-    return this.db.get<Reservation>('SELECT * FROM reservations WHERE id = ? AND trip_id = ?', id, tripId);
+  async getReservation(id: string | number, tripId: string | number): Promise<Reservation | undefined> {
+    // RS35 — the trip-scoping guard every write path re-reads through. Both
+    // ids parsed ONCE here (rule 21); a miss reads as `undefined`, matching
+    // the legacy raw-bind miss.
+    const idNum = toRowId(id);
+    const tripIdNum = toRowId(tripId);
+    if (idNum === null || tripIdNum === null) return undefined;
+    const row = await this.reservationsRepo.findInTrip(idNum, tripIdNum);
+    if (!row) return undefined;
+    // `status`/`type` are NOT NULL in every row a write path here ever
+    // produces (`status || 'pending'` / `type || 'other'`, RS28/RS41); the
+    // fallback only guards the physical column's own nullability for a row
+    // this service never wrote, the same defensive shape `resolvedType`
+    // already applies at every call site that reads `current.type`.
+    return { ...row, status: row.status ?? 'pending', type: row.type ?? 'other' };
   }
 
   /** The accommodation upsert, the reservation update, the endpoint replace
    *  and the metadata sync are one logical write — all-or-nothing. */
-  update(id: string | number, tripId: string | number, data: UpdateReservationData, current: Reservation): UpdateReservationResult {
-    const result = this.db.transaction(() => this.updateInTx(id, tripId, data, current));
-    if (this.googleCalendar) {
-      void this.googleCalendar.syncReservation(result.reservation, tripId).catch((err) => {
-        this.logger.warn(`Google Calendar sync on update failed for reservation ${id}: ${err?.message || err}`);
-      });
-    }
-    return result;
+  async update(
+    id: string | number,
+    tripId: string | number,
+    data: UpdateReservationData,
+    current: Reservation,
+  ): Promise<{
+    reservation: ReservationRow;
+    accommodationChanged: boolean;
+    assignmentCreated: CreatedReservationAssignment;
+  }> {
+    const { stayMirror, ...written } = await this.uow.transactional(() => this.updateInTx(id, tripId, data, current));
+    await this.announceStayMirror(tripId, stayMirror);
+    this.syncToGoogleCalendar(written.reservation, tripId);
+    return written;
   }
 
-  private updateInTx(id: string | number, tripId: string | number, data: UpdateReservationData, current: Reservation): UpdateReservationResult {
+  private async updateInTx(
+    id: string | number,
+    tripId: string | number,
+    data: UpdateReservationData,
+    current: Reservation,
+  ) {
     const {
-      title, reservation_time, reservation_end_time, location,
-      confirmation_number, notes, url, day_id, end_day_id, place_id, assignment_id,
-      status, type, accommodation_id, metadata, create_accommodation,
-      create_assignment, endpoints, needs_review
+      title,
+      reservation_time,
+      reservation_end_time,
+      location,
+      confirmation_number,
+      notes,
+      url,
+      day_id,
+      end_day_id,
+      place_id,
+      assignment_id,
+      status,
+      type,
+      accommodation_id,
+      metadata,
+      create_accommodation,
+      create_assignment,
+      endpoints,
+      needs_review,
     } = data;
 
     let accommodationChanged = false;
+    let stayMirror = noStayMirror();
 
-    // Update or create accommodation for hotel reservations
-    let resolvedAccId: number | null = accommodation_id !== undefined ? (accommodation_id || null) : (current.accommodation_id ?? null);
+    // Update or create accommodation for hotel reservations.
+    //
+    // `resolvedAccId` deliberately keeps BOTH shapes alive, exactly as the
+    // legacy code's own type lie did at runtime (`Reservation
+    // .accommodation_id` claimed `number` while the raw row underneath was
+    // always the TEXT column's string; `UpdateReservationData.accommodation_id`
+    // carries the same lie for the INCOMING payload — the wire schema is
+    // `z.union([z.number(), z.string()])`, so a string reaches here despite
+    // the declared `number` type): when the payload names `accommodation_id`
+    // it is USER INPUT and goes through `toRowId` (L2, Plan 3d Task 7
+    // review — `Number('0x1')` used to coerce a hex-spelled link and pass
+    // the existence check below where the legacy raw-bind statement's own
+    // affinity never would; `toRowId` returns `null` for any non-canonical
+    // shape, including a `'1.0'`/`' 1'` string — an ACCEPTED rule-15
+    // narrowing here, since a payload value is untrusted input, unlike the
+    // fallback below); when it falls back to `current.accommodation_id` it
+    // is the UNCONVERTED string this reservation already stored (R2 — a
+    // `"14.0"`-shaped value must round-trip byte-identical through a no-op
+    // update, which running it through `toRowId` — or a `Number()`/
+    // `String()` round-trip — would break: `toRowId('14.0')` is `null`,
+    // which would silently drop the link on every edit that doesn't touch
+    // `accommodation_id`; OUR OWN previously-written data is not the input
+    // L2 is about). `accIdForRead(...)` below is the READ-only numeric form
+    // every repository call needs; the final write formats a genuine
+    // `number` through `legacyBoundIntegerText` (H1, Plan 3d Task 7 review —
+    // a bare `String(...)` stored `'<id>'`, not the legacy's REAL-bound
+    // `'<id>.0'`) and passes an already-string value through unchanged, a
+    // no-op.
+    let resolvedAccId: number | string | null =
+      accommodation_id !== undefined
+        ? accommodation_id == null
+          ? null
+          : toRowId(accommodation_id)
+        : (current.accommodation_id ?? null);
+    const accIdForRead = (v: number | string | null): number | null => (v == null ? null : Number(v));
     if (resolvedAccId) {
       // Scoped to the trip on purpose: an id belonging to someone else's trip
       // must read as absent here, not as an accommodation to write through to.
-      const accExists = this.db.get('SELECT id FROM day_accommodations WHERE id = ? AND trip_id = ?', resolvedAccId, tripId);
+      const accExists = await this.dayAccommodationsRepo.existsInTrip(
+        accIdForRead(resolvedAccId)!,
+        this.rowIdNum(tripId),
+      );
       if (!accExists) resolvedAccId = null;
     }
+    const hadStay = Boolean(resolvedAccId);
+    const referenceOrNull = (value: string | null | undefined) =>
+      typeof value === 'string' && !value.trim() ? null : value;
+    let bookingConfirmation = referenceOrNull(confirmation_number);
     if (type === 'hotel' && create_accommodation) {
-      const { place_id: accPlaceId, start_day_id, end_day_id, check_in, check_out, confirmation: accConf } = create_accommodation;
+      const {
+        place_id: accPlaceId,
+        start_day_id,
+        end_day_id,
+        check_in,
+        check_out,
+        confirmation: accConf,
+      } = create_accommodation;
       if (start_day_id && end_day_id) {
+        await this.requireResolvableStay(create_accommodation);
+        const stayConfirmation = bookingConfirmation === undefined ? referenceOrNull(accConf) : bookingConfirmation;
         if (resolvedAccId) {
-          this.db.run(
-            'UPDATE day_accommodations SET place_id = ?, start_day_id = ?, end_day_id = ?, check_in = ?, check_out = ?, confirmation = ? WHERE id = ?',
-            accPlaceId || null, start_day_id, end_day_id, check_in || null, check_out || null, accConf || confirmation_number || null, resolvedAccId
+          const resolvedAccIdNum = accIdForRead(resolvedAccId)!;
+          const priorCheckIn = await this.dayAccommodationsRepo.getCheckIn(resolvedAccIdNum);
+          await this.dayAccommodationsRepo.updateFromBooking(resolvedAccIdNum, {
+            place_id: accPlaceId || null,
+            start_day_id,
+            end_day_id,
+            check_in: check_in || null,
+            check_out: check_out || null,
+            confirmation: stayConfirmation,
+          });
+          // Carry the booking's day stop to the stay's new dates and place.
+          stayMirror = await this.accommodations.moveStayStop(
+            resolvedAccIdNum,
+            accPlaceId || null,
+            start_day_id,
+            check_in,
+            {
+              checkInChanged: (check_in || null) !== (priorCheckIn ?? null),
+            },
           );
         } else if (accPlaceId) {
-          const accResult = this.db.run(
-            'INSERT INTO day_accommodations (trip_id, place_id, start_day_id, end_day_id, check_in, check_out, confirmation) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            tripId, accPlaceId, start_day_id, end_day_id, check_in || null, check_out || null, accConf || confirmation_number || null
-          );
-          resolvedAccId = Number(accResult.lastInsertRowid);
+          resolvedAccId = await this.dayAccommodationsRepo.insertBookingStay({
+            trip_id: tripId,
+            place_id: accPlaceId,
+            start_day_id,
+            end_day_id,
+            check_in: check_in || null,
+            check_out: check_out || null,
+            confirmation: stayConfirmation === undefined ? (current.confirmation_number ?? null) : stayConfirmation,
+          });
+          stayMirror = await this.accommodations.attachStayStop(resolvedAccId, accPlaceId, start_day_id, check_in);
         }
+        if (resolvedAccId) bookingConfirmation = stayConfirmation;
         accommodationChanged = true;
       }
     }
@@ -885,238 +1225,358 @@ export class ReservationsService {
     const nextMetadata = keepMirroredPrice(metadata, current.metadata);
 
     const resolvedType = (type ?? current.type) || 'other';
-    const nextReservationTime = resolvedType === 'hotel'
-      ? null
-      : (reservation_time !== undefined ? (reservation_time || null) : current.reservation_time);
-    const nextReservationEndTime = resolvedType === 'hotel'
-      ? null
-      : (reservation_end_time !== undefined ? (reservation_end_time || null) : current.reservation_end_time);
+    const nextReservationTime =
+      resolvedType === 'hotel'
+        ? null
+        : reservation_time !== undefined
+          ? reservation_time || null
+          : current.reservation_time;
+    const nextReservationEndTime =
+      resolvedType === 'hotel'
+        ? null
+        : reservation_end_time !== undefined
+          ? reservation_end_time || null
+          : current.reservation_end_time;
 
-    // day_id / end_day_id: honour an explicit value from the client,
-    // otherwise derive from the (possibly updated) reservation_time so the
-    // planner renders the booking on the correct day.
-    let nextDayId: number | null;
-    if (day_id != null) {
-      // Explicit day from the client (e.g. moved on the planner).
-      nextDayId = day_id;
-    } else if (resolvedType !== 'hotel' && nextReservationTime) {
-      // No day set but we have a date — pin it to the matching day so the booking
-      // still shows in the Plan (covers bookings saved without a selected day, and
-      // the case where an earlier edit cleared day_id).
-      nextDayId = this.resolveDayIdFromTime(tripId, nextReservationTime);
-    } else if (day_id === undefined) {
-      // Field absent and nothing to derive from — keep whatever it had.
-      nextDayId = current.day_id ?? null;
-    } else {
-      nextDayId = null;
+    // day_id / end_day_id: an explicit value from the client wins (e.g. moved on the
+    // planner), and an explicit null clears. Otherwise a dated time pins the booking to
+    // its day, which also covers one saved without a day or an earlier edit that cleared
+    // it. A time-only value ("12:00") names no day, so an update that leaves the field
+    // out keeps the stored day rather than reading the miss as "clear it".
+    let nextDayId: number | null = day_id ?? null;
+    if (day_id == null && resolvedType !== 'hotel') {
+      nextDayId = await this.resolveDayIdFromTime(tripId, nextReservationTime);
+    }
+    if (nextDayId == null && day_id === undefined) nextDayId = current.day_id ?? null;
+
+    let nextEndDayId: number | null = end_day_id === undefined ? (current.end_day_id ?? null) : end_day_id;
+    if (end_day_id === undefined && reservation_end_time !== undefined && resolvedType !== 'hotel') {
+      // A cleared end time clears the end day; a new one moves it unless it is time-only.
+      nextEndDayId = nextReservationEndTime
+        ? ((await this.resolveDayIdFromTime(tripId, nextReservationEndTime)) ?? nextEndDayId)
+        : null;
     }
 
-    // Keep assignment_id and place_id as one relationship on updates too. An
-    // explicit assignment wins; if an older caller changes only place_id, drop
-    // the stale assignment rather than persisting a contradictory pair.
-    let resolvedPlaceId: number | null = place_id !== undefined
-      ? (place_id || null)
-      : (current.place_id ?? null);
-    let resolvedAssignmentId: number | null = assignment_id !== undefined
-      ? (assignment_id || null)
-      : (current.assignment_id ?? null);
+    nextDayId = await this.resolvedOrNull('days', nextDayId);
+    nextEndDayId = await this.resolvedOrNull('days', nextEndDayId);
+    let nextPlaceId = await this.resolvedOrNull(
+      'places',
+      place_id !== undefined ? place_id || null : (current.place_id ?? null),
+    );
+
+    // Fork invariant: keep assignment_id and place_id as one relationship on
+    // updates too. An explicit assignment wins; if an older caller changes only
+    // place_id, drop the stale assignment rather than persisting a contradictory
+    // pair. Explicit `assignment_id: null` is an unlink and is never reattached.
+    // An inherited id is resolved through the same gate as a supplied one: a row
+    // that vanished must heal to NULL, never survive as a dangling link.
+    let nextAssignmentId: number | null = await this.resolvedOrNull(
+      'day_assignments',
+      assignment_id !== undefined
+        ? assignment_id == null
+          ? null
+          : toRowId(assignment_id)
+        : (current.assignment_id ?? null),
+    );
     const assignmentUnlinkRequested = assignment_id === null;
     let assignmentCreated: CreatedReservationAssignment = null;
-    const currentAssignment = this.getReservationAssignment(tripId, current.assignment_id);
-    const requestedAssignment = this.getReservationAssignment(tripId, resolvedAssignmentId);
-    const resolveStopDayId = () => nextReservationTime
-      ? this.resolveDayIdFromTime(tripId, nextReservationTime, false)
-      : (nextDayId != null && this.assignments.dayExists(nextDayId, tripId) ? nextDayId : null);
+    const currentAssignment =
+      current.assignment_id != null ? await this.getReservationAssignment(tripId, current.assignment_id) : null;
+    const requestedAssignment =
+      nextAssignmentId != null ? await this.getReservationAssignment(tripId, nextAssignmentId) : null;
+    const resolveStopDayId = async (): Promise<number | null> =>
+      nextReservationTime
+        ? await this.resolveDayIdFromTime(tripId, nextReservationTime, false)
+        : nextDayId != null && (await this.assignments.dayExists(nextDayId, tripId))
+          ? nextDayId
+          : null;
 
     if (resolvedType === 'hotel') {
-      resolvedAssignmentId = null;
+      nextAssignmentId = null;
     } else {
-      if (assignment_id !== undefined && resolvedAssignmentId != null) {
+      if (assignment_id !== undefined && nextAssignmentId != null) {
         if (requestedAssignment) {
-          resolvedAssignmentId = requestedAssignment.id;
-          resolvedPlaceId = requestedAssignment.place_id;
+          nextAssignmentId = requestedAssignment.id;
+          nextPlaceId = requestedAssignment.place_id;
           nextDayId = requestedAssignment.day_id;
         } else {
-          resolvedAssignmentId = null;
+          nextAssignmentId = null;
         }
       } else if (assignment_id === undefined && currentAssignment) {
         // The editor cleared the old picker selection and the user opted in to
         // scheduling the new date. Keep the old stop itself, not the booking's
         // link to it. A regular omitted field still preserves the old link.
-        const optedInDayId = create_assignment === true ? resolveStopDayId() : null;
+        const optedInDayId = create_assignment === true ? await resolveStopDayId() : null;
         const schedulingDifferentDay = optedInDayId != null && optedInDayId !== currentAssignment.day_id;
-        if (!schedulingDifferentDay && (place_id === undefined || Number(resolvedPlaceId) === currentAssignment.place_id)) {
-          resolvedAssignmentId = currentAssignment.id;
-          resolvedPlaceId = currentAssignment.place_id;
+        if (!schedulingDifferentDay && (place_id === undefined || Number(nextPlaceId) === currentAssignment.place_id)) {
+          nextAssignmentId = currentAssignment.id;
+          nextPlaceId = currentAssignment.place_id;
           nextDayId = currentAssignment.day_id;
         } else {
-          resolvedAssignmentId = null;
+          nextAssignmentId = null;
         }
       }
 
       // A linked place with an exact booking day can be repaired or scheduled
       // during an edit. `false` is an explicit user opt-out from the dialog;
       // omitted flags retain the server's backwards-compatible reuse behavior.
-      if (!assignmentUnlinkRequested && resolvedAssignmentId == null && resolvedPlaceId != null && create_assignment !== false) {
-        const ensured = this.ensureReservationAssignment(
+      if (
+        !assignmentUnlinkRequested &&
+        nextAssignmentId == null &&
+        nextPlaceId != null &&
+        create_assignment !== false
+      ) {
+        const ensured = await this.ensureReservationAssignment(
           tripId,
-          resolveStopDayId(),
-          resolvedPlaceId,
+          await resolveStopDayId(),
+          nextPlaceId,
           create_assignment === true,
         );
         if (ensured.link) {
-          resolvedAssignmentId = ensured.link.id;
-          resolvedPlaceId = ensured.link.place_id;
+          nextAssignmentId = ensured.link.id;
+          nextPlaceId = ensured.link.place_id;
           nextDayId = ensured.link.day_id;
         }
         assignmentCreated = ensured.created;
       }
     }
 
-    let nextEndDayId: number | null;
-    if (end_day_id !== undefined) {
-      nextEndDayId = end_day_id ?? null;
-    } else if (reservation_end_time !== undefined && resolvedType !== 'hotel') {
-      nextEndDayId = this.resolveDayIdFromTime(tripId, nextReservationEndTime);
-    } else {
-      nextEndDayId = current.end_day_id ?? null;
-    }
-
-    this.db.run(`
-    UPDATE reservations SET
-      title = COALESCE(?, title),
-      reservation_time = ?,
-      reservation_end_time = ?,
-      location = ?,
-      confirmation_number = ?,
-      notes = ?,
-      url = ?,
-      day_id = ?,
-      end_day_id = ?,
-      place_id = ?,
-      assignment_id = ?,
-      status = COALESCE(?, status),
-      type = COALESCE(?, type),
-      accommodation_id = ?,
-      metadata = ?,
-      needs_review = COALESCE(?, needs_review)
-    WHERE id = ?
-  `,
-      title || null,
-      nextReservationTime,
-      nextReservationEndTime,
-      location !== undefined ? (location || null) : current.location,
-      confirmation_number !== undefined ? (confirmation_number || null) : current.confirmation_number,
-      notes !== undefined ? (notes || null) : current.notes,
-      url !== undefined ? (url || null) : (current as Reservation & { url?: string | null }).url,
-      nextDayId,
-      nextEndDayId,
-      resolvedPlaceId,
-      resolvedAssignmentId,
-      status || null,
-      type || null,
-      resolvedAccId,
-      nextMetadata !== undefined ? (nextMetadata ? JSON.stringify(nextMetadata) : null) : current.metadata,
-      needs_review === undefined ? null : (needs_review ? 1 : 0),
-      id
-    );
+    // Resolve the update against the current row before writing.
+    const idNum = this.rowIdNum(id);
+    await this.reservationsRepo.updateReservation(idNum, {
+      title: title || current.title,
+      reservation_time: nextReservationTime,
+      reservation_end_time: nextReservationEndTime,
+      location: location !== undefined ? location || null : (current.location ?? null),
+      confirmation_number:
+        bookingConfirmation !== undefined ? bookingConfirmation || null : (current.confirmation_number ?? null),
+      notes: notes !== undefined ? notes || null : (current.notes ?? null),
+      url: url !== undefined ? url || null : ((current as Reservation & { url?: string | null }).url ?? null),
+      day_id: nextDayId,
+      end_day_id: nextEndDayId,
+      place_id: nextPlaceId,
+      assignment_id: nextAssignmentId,
+      status: status || current.status,
+      type: type || current.type,
+      accommodation_id:
+        resolvedAccId == null
+          ? null
+          : typeof resolvedAccId === 'number'
+            ? legacyBoundIntegerText(resolvedAccId)
+            : resolvedAccId,
+      metadata:
+        nextMetadata !== undefined ? (nextMetadata ? JSON.stringify(nextMetadata) : null) : (current.metadata ?? null),
+      needs_review: needs_review === undefined ? (current.needs_review ?? 0) : needs_review ? 1 : 0,
+    });
 
     if (endpoints !== undefined) {
-      this.saveEndpoints(Number(id), endpoints);
+      await this.saveEndpoints(idNum, endpoints);
     }
 
-    // Sync check-in/out to accommodation if linked
-    const resolvedMeta = nextMetadata !== undefined ? nextMetadata : (current.metadata ? JSON.parse(current.metadata as string) : null);
-    if (resolvedAccId && resolvedMeta) {
-      const meta = (typeof resolvedMeta === 'string' ? JSON.parse(resolvedMeta) : resolvedMeta) as AccommodationTimesMeta;
-      if (meta.check_in_time || meta.check_in_end_time || meta.check_out_time) {
-        this.db.run(
-          'UPDATE day_accommodations SET check_in = COALESCE(?, check_in), check_in_end = COALESCE(?, check_in_end), check_out = COALESCE(?, check_out) WHERE id = ?',
-          meta.check_in_time || null, meta.check_in_end_time || null, meta.check_out_time || null, resolvedAccId
+    // Sync times and explicit confirmation edits to the linked stay.
+    const resolvedMeta =
+      nextMetadata !== undefined
+        ? nextMetadata
+        : current.metadata
+          ? decodeJson(RESERVATION_METADATA, current.metadata, `reservation ${idNum}`)
+          : null;
+    if (resolvedAccId) {
+      const meta = resolvedMeta ? (decodeJson(RESERVATION_METADATA, resolvedMeta) as AccommodationTimesMeta) : null;
+      const resolvedAccIdNum = accIdForRead(resolvedAccId)!;
+      if (meta?.check_in_time || meta?.check_in_end_time || meta?.check_out_time) {
+        await this.dayAccommodationsRepo.patchTimes(
+          resolvedAccIdNum,
+          meta.check_in_time || null,
+          meta.check_in_end_time || null,
+          meta.check_out_time || null,
         );
       }
-      const resolvedConf = confirmation_number !== undefined ? confirmation_number : current.confirmation_number;
-      if (resolvedConf) {
-        this.db.run(
-          'UPDATE day_accommodations SET confirmation = COALESCE(?, confirmation) WHERE id = ?',
-          resolvedConf, resolvedAccId
-        );
+      if (!accommodationChanged && bookingConfirmation !== undefined) {
+        await this.dayAccommodationsRepo.patchConfirmation(resolvedAccIdNum, bookingConfirmation);
+        accommodationChanged = true;
       }
     }
 
     // The caller passed the pre-checked `current` row, so the re-select can't
     // miss (legacy typed this any).
-    const reservation = this.getReservationWithJoins(id)!;
-    return { reservation, accommodationChanged, assignmentCreated };
+    const reservation = (await this.getReservationWithJoins(id, tripId))!;
+    return {
+      reservation,
+      accommodationChanged,
+      accommodationCreated: !hadStay && Boolean(resolvedAccId),
+      assignmentCreated,
+      stayMirror,
+    };
   }
 
   /** The accommodation + budget-item + reservation deletes are one logical
    *  cascade — all-or-nothing. */
-  remove(id: string | number, tripId: string | number): { deleted: { id: number; title: string; type: string; accommodation_id: number | null; metadata?: string | null } | undefined; accommodationDeleted: boolean; deletedBudgetItemId: number | null } {
-    const result = this.db.transaction(() => {
-      const reservation = this.db.get<{ id: number; title: string; type: string; accommodation_id: number | null; metadata?: string | null }>(
-        'SELECT id, title, type, accommodation_id, metadata FROM reservations WHERE id = ? AND trip_id = ?', id, tripId
-      );
-      if (!reservation) return { deleted: undefined, accommodationDeleted: false, deletedBudgetItemId: null };
+  async remove(
+    id: string | number,
+    tripId: string | number,
+  ): Promise<{
+    deleted: { id: number; title: string; type: string | null; accommodation_id: string | null } | undefined;
+    accommodationDeleted: boolean;
+    deletedBudgetItemId: number | null;
+    deletedBudgetItemIds: number[];
+  }> {
+    // M4, Plan 3d Task 7 review: parsed ONCE here with `toRowId` (rule 21),
+    // not `rowIdNum` — `rowIdNum`'s `Number(...)` fallback let a hex/exponent
+    // id (`0x1`, `1e1`) reach `findHeaderInTrip` and delete a real row where
+    // the legacy raw-bind statement 404'd. A miss here answers exactly the
+    // `findHeaderInTrip`-miss shape below, without touching the DB.
+    const idNum = toRowId(id);
+    const tripIdNum = toRowId(tripId);
+    if (idNum === null || tripIdNum === null) {
+      return { deleted: undefined, accommodationDeleted: false, deletedBudgetItemId: null, deletedBudgetItemIds: [] };
+    }
+    const removed = await this.uow.transactional(async () => {
+      const reservation = await this.reservationsRepo.findHeaderInTrip(idNum, tripIdNum);
+      if (!reservation)
+        return {
+          deleted: undefined,
+          accommodationDeleted: false,
+          deletedBudgetItemId: null,
+          deletedBudgetItemIds: [],
+          stayMirror: noStayMirror(),
+        };
 
       let accommodationDeleted = false;
+      let stayMirror = noStayMirror();
       if (reservation.accommodation_id) {
-        // trip_id in the WHERE, not just the reservation's own scope: a row
-        // written before referencesOutsideTrip existed can still carry a
-        // foreign accommodation_id, and the cascade must not follow it.
-        const removed = this.db.run(
-          'DELETE FROM day_accommodations WHERE id = ? AND trip_id = ?', reservation.accommodation_id, tripId,
-        );
-        accommodationDeleted = removed.changes > 0;
+        // trip_id in the check, not just the reservation's own scope: a row written
+        // before referencesOutsideTrip existed can still carry a foreign
+        // accommodation_id, and the cascade must not follow it. The stops go by
+        // accommodation id alone, which is exactly the reach that guard denies.
+        // accommodation_id is TEXT (R2); Number(...) here is a READ-time
+        // normalisation only, the same `Math.trunc(Number(x))`-style
+        // coercion every other reader of this column already applies — the
+        // WRITE-side raw string (`reservation.accommodation_id`) still ships
+        // unconverted in the `accommodation:deleted` broadcast payload below.
+        const accIdNum = Number(reservation.accommodation_id);
+        const ownStay = await this.dayAccommodationsRepo.existsInTrip(accIdNum, tripIdNum);
+        if (ownStay) {
+          // Released before the row goes, not after: the release looks the stops up
+          // by accommodation id, and that pointer is cleared the moment the stay is
+          // deleted. Reversed, the stop stands with nothing left to remove it, and
+          // the day list hides it for carrying a booking id.
+          stayMirror = await this.accommodations.dropStayStops(accIdNum);
+          await this.dayAccommodationsRepo.deleteInTrip(accIdNum, tripIdNum);
+          accommodationDeleted = true;
+        }
       }
 
-      const linkedBudget = this.db.get<{ id: number }>('SELECT id FROM budget_items WHERE trip_id = ? AND reservation_id = ?', tripId, id);
-      if (linkedBudget) {
-        this.db.run('DELETE FROM budget_items WHERE id = ?', linkedBudget.id);
-      }
+      // RS48/RS49: a booking can carry several expenses (#2084); every one of them goes with it.
+      // Same `toRowId`-parsed ids the gate above (`findHeaderInTrip`) used (rule 21).
+      const deletedBudgetItemIds = (await this.budgetItemsRepo.listIdAndCategoryByReservation(tripIdNum, idNum)).map(
+        (item) => item.id,
+      );
+      await this.budgetItemsRepo.deleteByIds(deletedBudgetItemIds);
 
-      this.db.run('DELETE FROM reservations WHERE id = ?', id);
-      return { deleted: reservation, accommodationDeleted, deletedBudgetItemId: linkedBudget ? linkedBudget.id : null };
+      await this.reservationsRepo.deleteById(idNum);
+      return {
+        deleted: reservation,
+        accommodationDeleted,
+        deletedBudgetItemId: deletedBudgetItemIds[0] ?? null,
+        deletedBudgetItemIds,
+        stayMirror,
+      };
     });
-
-    if (result.deleted && this.googleCalendar) {
-      void this.googleCalendar.deleteReservation(result.deleted, tripId).catch((err) => {
-        this.logger.warn(`Google Calendar delete failed for reservation ${id}: ${err?.message || err}`);
+    const { stayMirror, ...answer } = removed;
+    await this.announceStayMirror(tripId, stayMirror);
+    if (answer.deleted && this.googleCalendar) {
+      void this.googleCalendar.deleteReservation(answer.deleted, tripId).catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`Google Calendar delete failed for reservation ${id}: ${message}`);
       });
     }
-
-    return result;
+    return answer;
   }
 
-  /** POST side effect: auto-create a linked budget item when a price is provided. */
-  syncBudgetOnCreate(tripId: string, reservationId: number, title: string, type: string | undefined, entry: BudgetEntry, socketId: string | undefined): void {
+  /**
+   * The linked cost a new booking's price becomes, in the currency the price was quoted
+   * in and at the rate frozen for it now (#2525). An imported booking previewed its
+   * $801.76 in dollars, then stored 801.76 in the trip's own currency, because only the
+   * amount travelled. The rate is resolved here, before the writes and outside their
+   * transaction (the fetch is network I/O, and `UnitOfWork.transactional` holds the
+   * connection), the way the direct booking import and the Costs routes resolve it.
+   * A currency that is not a three-letter code is dropped, which leaves the price in
+   * the trip currency as before, and a rate is never taken from the caller.
+   */
+  async withFrozenRate(tripId: string | number, entry: BudgetEntry): Promise<BudgetEntry> {
+    if (!entry || typeof entry !== 'object') return entry;
+    const { currency: rawCurrency, exchange_rate: _callerRate, ...rest } = entry;
+    const currency = typeof rawCurrency === 'string' ? rawCurrency.trim().toUpperCase() : '';
+    if (!/^[A-Z]{3}$/.test(currency)) return rest;
+    const priced: { currency?: string | null; exchange_rate?: number } = { currency };
+    await this.budget.freezeForeignRate(tripId, priced);
+    return { ...rest, currency, ...(priced.exchange_rate != null ? { exchange_rate: priced.exchange_rate } : {}) };
+  }
+
+  /**
+   * The calendar day a booking falls on, which a cost created with it is dated on
+   * (#2604): its own date, else a hotel's check-in day, else the day it sits on.
+   * Null for a booking without any of them; the cost then has no date, as before.
+   */
+  private async bookingDate(reservation: ReservationRow): Promise<string | null> {
+    const own = String(reservation.reservation_time ?? '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(own)) return own;
+    const dayId = Number(reservation.accommodation_start_day_id ?? reservation.day_id) || null;
+    return dayId ? ((await this.daysRepo.findById(dayId))?.date ?? null) : null;
+  }
+
+  /** The entry with the booking's day as its date, replacing anything the caller sent. */
+  private async dated(entry: BudgetEntry, reservation: ReservationRow): Promise<DatedBudgetEntry> {
+    if (!entry || typeof entry !== 'object' || !(Number(entry.total_price) > 0)) return entry;
+    return { ...entry, expense_date: await this.bookingDate(reservation) };
+  }
+
+  /** POST side effect: link a budget item when a price is provided. `collect` holds the broadcast for the caller's transaction. */
+  async syncBudgetOnCreate(
+    tripId: string,
+    reservationId: number,
+    title: string,
+    type: string | undefined,
+    entry: DatedBudgetEntry,
+    socketId: string | undefined,
+    collect?: CostEvent[],
+  ): Promise<void> {
     if (!entry || !(Number(entry.total_price) > 0)) return;
-    try {
-      const item = this.budget.linkBudgetItemToReservation(tripId, reservationId, {
-        name: title,
-        category: entry.category || type || 'Other',
-        total_price: entry.total_price!,
-      });
-      this.realtime.broadcast(tripId, 'budget:created', { item }, socketId);
-    } catch (err) {
-      console.error('[reservations] Failed to create budget entry:', err);
-    }
+    // A failing cost write is not caught: it rolls the booking back with it in createWithCost.
+    const item = await this.budget.linkBudgetItemToReservation(tripId, reservationId, {
+      name: title,
+      category: entry.category || type || 'Other',
+      total_price: entry.total_price!,
+      ...(entry.currency ? { currency: entry.currency } : {}),
+      ...(entry.exchange_rate != null ? { exchange_rate: entry.exchange_rate } : {}),
+      ...(entry.expense_date ? { expense_date: entry.expense_date } : {}),
+    });
+    this.sendCost(tripId, { event: 'budget:created', payload: { item } }, socketId, collect);
   }
 
-  /** PUT side effect: drop the linked budget item when the price is cleared, else create/update it. */
-  syncBudgetOnUpdate(tripId: string, id: string, title: string, type: string | undefined, currentTitle: string, currentType: string | undefined, entry: BudgetEntry, socketId: string | undefined): void {
+  /** PUT side effect: drop the linked budget item when the price is cleared, else create/update it. `collect` and failures as on create. */
+  async syncBudgetOnUpdate(
+    tripId: string,
+    id: string,
+    title: string,
+    type: string | undefined,
+    currentTitle: string,
+    currentType: string | undefined,
+    entry: DatedBudgetEntry,
+    socketId: string | undefined,
+    collect?: CostEvent[],
+  ): Promise<void> {
     // When the booking type changes, keep a linked expense's category in sync —
     // but only if it still carries the auto-derived category (so a manual pick in
     // the Costs editor is preserved). Runs regardless of create_budget_entry.
     if (type && currentType && type !== currentType) {
-      const linked = this.db.get<{ id: number; category: string }>('SELECT id, category FROM budget_items WHERE trip_id = ? AND reservation_id = ?', tripId, id);
-      if (linked) {
-        const oldCat = typeToCostCategory(currentType);
-        const newCat = typeToCostCategory(type);
-        if (oldCat !== newCat && linked.category === oldCat) {
-          const updated = this.budget.updateBudgetItem(linked.id, tripId, { category: newCat });
-          this.realtime.broadcast(tripId, 'budget:updated', { item: updated }, socketId);
-        }
+      const oldCat = typeToCostCategory(currentType);
+      const newCat = typeToCostCategory(type);
+      // RS51. Every linked expense (#2084), each only while it still has the derived category.
+      const linked = oldCat === newCat ? [] : await this.budgetItemsRepo.listIdAndCategoryByReservation(tripId, id);
+      for (const item of linked.filter((i) => isDerivedCostCategory(i.category, currentType))) {
+        const updated = await this.budget.updateBudgetItem(item.id, tripId, { category: newCat });
+        this.sendCost(tripId, { event: 'budget:updated', payload: { item: updated } }, socketId, collect);
       }
     }
 
@@ -1124,32 +1584,39 @@ export class ReservationsService {
     // expense, so leave any linked item alone. Expenses are managed from the
     // booking's Costs section / the Costs tab, not by re-saving the booking.
     if (!entry) return;
+    // The price field speaks for a single expense. With several linked (#2084)
+    // it has none to mean, so they are managed from the Costs block only.
+    if ((await this.budgetItemsRepo.listIdAndCategoryByReservation(tripId, id)).length > 1) return;
 
     if (!(Number(entry.total_price) > 0)) {
       // Explicit clear (total_price 0/empty) — drop the linked item.
-      const linked = this.db.get<{ id: number }>('SELECT id FROM budget_items WHERE trip_id = ? AND reservation_id = ?', tripId, id);
+      const linked = await this.budgetItemsRepo.findIdByReservationInTrip(tripId, id);
       if (linked) {
-        this.budget.deleteBudgetItem(linked.id, tripId);
-        this.realtime.broadcast(tripId, 'budget:deleted', { itemId: linked.id }, socketId);
+        await this.budget.deleteBudgetItem(linked.id, tripId);
+        this.sendCost(tripId, { event: 'budget:deleted', payload: { itemId: linked.id } }, socketId, collect);
       }
       return;
     }
 
-    try {
-      const itemName = title || currentTitle;
-      const category = entry.category || type || currentType || 'Other';
-      const existing = this.db.get<{ id: number }>('SELECT id FROM budget_items WHERE trip_id = ? AND reservation_id = ?', tripId, id);
-      if (existing) {
-        const updated = this.budget.updateBudgetItem(existing.id, tripId, { name: itemName, category, total_price: entry.total_price });
-        this.realtime.broadcast(tripId, 'budget:updated', { item: updated }, socketId);
-      } else {
-        const item = this.budget.createBudgetItem(tripId, { name: itemName, category, total_price: entry.total_price });
-        this.db.run('UPDATE budget_items SET reservation_id = ? WHERE id = ?', id, item.id);
-        item.reservation_id = Number(id);
-        this.realtime.broadcast(tripId, 'budget:created', { item }, socketId);
-      }
-    } catch (err) {
-      console.error('[reservations] Failed to create/update budget entry:', err);
+    const itemName = title || currentTitle;
+    const category = entry.category || type || currentType || 'Other';
+    const existing = await this.budgetItemsRepo.findIdByReservationInTrip(tripId, id);
+    if (existing) {
+      const updated = await this.budget.updateBudgetItem(existing.id, tripId, {
+        name: itemName,
+        category,
+        total_price: entry.total_price,
+      });
+      this.sendCost(tripId, { event: 'budget:updated', payload: { item: updated } }, socketId, collect);
+    } else {
+      // The link travels on the insert, so a cost is never written without its booking.
+      const item = await this.budget.linkBudgetItemToReservation(tripId, Number(id), {
+        name: itemName,
+        category,
+        total_price: entry.total_price!,
+        ...(entry.expense_date ? { expense_date: entry.expense_date } : {}),
+      });
+      this.sendCost(tripId, { event: 'budget:created', payload: { item } }, socketId, collect);
     }
   }
 }

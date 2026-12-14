@@ -1,18 +1,47 @@
-import {
-  McpController, Tool, Resource, ResourceTemplate,
-  TOOL_ANNOTATIONS_DELETE, TOOL_ANNOTATIONS_NON_IDEMPOTENT,
-  TOOL_ANNOTATIONS_READONLY, TOOL_ANNOTATIONS_WRITE,
-  demoDenied, ok, type McpContext,
-} from '../../nest-mcp';
-import { z } from 'zod';
 import { ADDON_IDS } from '../../addons';
-import { JourneyDomainService } from './journey-domain.service';
-import { JourneyShareService } from './journey-share.service';
+import {
+  McpController,
+  Tool,
+  Resource,
+  ResourceTemplate,
+  TOOL_ANNOTATIONS_DELETE,
+  TOOL_ANNOTATIONS_NON_IDEMPOTENT,
+  TOOL_ANNOTATIONS_READONLY,
+  TOOL_ANNOTATIONS_WRITE,
+  ok,
+  type McpContext,
+} from '../../nest-mcp';
 import type { JourneyContributor } from '../../types';
 import { addonGate } from '../addons/addon-gate';
 import { AddonsService } from '../addons/addons.service';
-import { AuthService } from '../auth/auth.service';
-import { PhotoCaptureBackfillService } from '../memories/photo-capture-backfill.service';
+import { uriRowId } from '../common/row-id';
+import { JourneyDomainService } from './journey-domain.service';
+import { JourneyPhotoCaptureService } from './journey-photo-capture.service';
+import { JourneySettingsService } from './journey-settings.service';
+import { JourneyShareService } from './journey-share.service';
+import {
+  idSchema,
+  journeyContributorRoleSchema,
+  journeyCreateToolSchema,
+  journeyEntriesRangeSchema,
+  journeyEntryUpdateToolSchema,
+  journeyReorderEntriesToolSchema,
+  journeyEntryProsConsSchema,
+  journeyEntryTypeSchema,
+  journeyEntryVisibilitySchema,
+  journeyShareLinkRequestSchema,
+  journeyUpdateToolSchema,
+  type JourneyContributorRole,
+  type JourneyCreateTool,
+  type JourneyEntryType,
+  type JourneyEntryUpdateTool,
+  type JourneyEntryVisibility,
+  type JourneyReorderEntriesTool,
+  type JourneyUpdateTool,
+  JOURNEY_ENTRY_VISIBILITY_DEPRECATED,
+} from '@trek/shared';
+
+import { z } from 'zod';
 
 /** Legacy registrar gate: the whole journey surface rode the journey addon. */
 const journeyAddonOn = addonGate(ADDON_IDS.JOURNEY);
@@ -21,52 +50,39 @@ function notFound(msg: string) {
   return { content: [{ type: 'text' as const, text: msg }], isError: true };
 }
 
-function parseId(value: string | string[]): number | null {
-  const n = Number(Array.isArray(value) ? value[0] : value);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
 function accessDenied(uri: string) {
   return {
-    contents: [{
-      uri,
-      mimeType: 'application/json',
-      text: JSON.stringify({ error: 'Trip not found or access denied' }),
-    }],
+    contents: [
+      {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify({ error: 'Trip not found or access denied' }),
+      },
+    ],
   };
 }
 
 function jsonContent(uri: string, data: unknown) {
   return {
-    contents: [{
-      uri,
-      mimeType: 'application/json',
-      text: JSON.stringify(data, null, 2),
-    }],
+    contents: [
+      {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify(data, null, 2),
+      },
+    ],
   };
 }
 
 /*
- * The three entry fields with a fixed set of values. `journey_entries.type` and
- * `.visibility` are plain TEXT columns and the REST route forwards whatever the
- * client sent, but the row type (JourneyEntry in src/types) only ever models
- * these, so the tools name them rather than take a free string: a model that
- * invents "friends-only" would write a value nothing reads.
+ * The entry types and the verdict come from @trek/shared (journey.schema.ts),
+ * where the assistant's cards read them too: a model that invents "note" would
+ * write a value nothing reads. The entry's stored visibility is deprecated:
+ * still accepted so older callers are not refused, but read by nothing, and
+ * is_draft is what keeps an entry off the share link.
  */
-const ENTRY_TYPE = z.enum(['entry', 'checkin', 'skeleton']);
-const ENTRY_VISIBILITY = z.enum(['private', 'shared', 'public']);
-type EntryType = z.infer<typeof ENTRY_TYPE>;
-type EntryVisibility = z.infer<typeof ENTRY_VISIBILITY>;
-
-/**
- * The verdict on a place. Either side defaults to empty so a caller can send
- * only the half it has, which is what the entry editor does when a place was
- * all good or all bad. The service stores nothing when both come back empty.
- */
-const PROS_CONS = z.object({
-  pros: z.array(z.string()).default([]),
-  cons: z.array(z.string()).default([]),
-});
+const ENTRY_TYPE = journeyEntryTypeSchema;
+const PROS_CONS = journeyEntryProsConsSchema;
 
 /**
  * The photo backends a journey can reference. The REST route forwards whatever
@@ -109,8 +125,8 @@ export class JourneyMcp {
     private readonly journey: JourneyDomainService,
     private readonly share: JourneyShareService,
     readonly addons: AddonsService,
-    private readonly auth: AuthService,
-    private readonly captureBackfill: PhotoCaptureBackfillService,
+    private readonly photoCapture: JourneyPhotoCaptureService,
+    private readonly settings: JourneySettingsService,
   ) {}
 
   // ── Read ────────────────────────────────────────────────────────────────
@@ -123,37 +139,43 @@ export class JourneyMcp {
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  listJourneys(_args: unknown, ctx: McpContext) {
-    return ok({ journeys: this.journey.listJourneys(ctx.userId) });
+  async listJourneys(_args: unknown, ctx: McpContext) {
+    return ok({ journeys: await this.journey.listJourneys(ctx.userId) });
   }
 
   @Tool({
     name: 'get_journey',
     description: 'Get a full journey including entries, contributors, and linked trips.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    inputSchema: { journeyId: idSchema },
     annotations: TOOL_ANNOTATIONS_READONLY,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  getJourney({ journeyId }: { journeyId: number }, ctx: McpContext) {
-    const journey = this.journey.getJourneyFull(journeyId, ctx.userId);
+  async getJourney({ journeyId }: { journeyId: number }, ctx: McpContext) {
+    const journey = await this.journey.getJourneyFull(journeyId, ctx.userId);
     if (!journey) return notFound('Journey not found or access denied.');
     return ok({ journey });
   }
 
   @Tool({
     name: 'get_journey_stats',
-    description: 'What a journey adds up to: distance travelled in metres, calendar days spanned, countries in visit order, the furthest point reached, and entry, photo and place counts. Stops the traveller switched off with update_journey_entry count towards none of those and are listed under excluded instead. Prefer this over get_journey whenever the question is about totals, since the stats get_journey carries are three counts and nothing else.',
+    description:
+      'What a journey adds up to: distance travelled in metres, calendar days spanned, countries in visit order, the furthest point reached, and entry, photo and place counts. Stops the traveller switched off with update_journey_entry count towards none of those and are listed under excluded instead. Prefer this over get_journey whenever the question is about totals, since the stats get_journey carries are three counts and nothing else.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      include_route: z.boolean().optional().describe('Also return the route itself, up to 400 stops with coordinates. Off by default: the totals and the country list do not need it.'),
+      journeyId: idSchema,
+      include_route: z
+        .boolean()
+        .optional()
+        .describe(
+          'Also return the route itself, up to 400 stops with coordinates. Off by default: the totals and the country list do not need it.',
+        ),
     },
     annotations: TOOL_ANNOTATIONS_READONLY,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  getJourneyStats({ journeyId, include_route }: { journeyId: number; include_route?: boolean }, ctx: McpContext) {
-    const stats = this.journey.journeyStats(journeyId, ctx.userId);
+  async getJourneyStats({ journeyId, include_route }: { journeyId: number; include_route?: boolean }, ctx: McpContext) {
+    const stats = await this.journey.journeyStats(journeyId, ctx.userId);
     if (!stats) return notFound('Journey not found or access denied.');
     // Same payload as GET /api/journeys/:id/stats. The route is left out unless
     // it was asked for: 400 coordinate pairs answer a different question than
@@ -165,27 +187,52 @@ export class JourneyMcp {
 
   @Tool({
     name: 'list_journey_entries',
-    description: 'List all entries in a journey.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    description:
+      'List the entries of a journey in reading order, with the id and title of the journey. from/to keep only the entries of those days (YYYY-MM-DD, both included), so asking for one day reads that day and no more.',
+    inputSchema: { journeyId: idSchema, ...journeyEntriesRangeSchema.shape },
     annotations: TOOL_ANNOTATIONS_READONLY,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  listJourneyEntries({ journeyId }: { journeyId: number }, ctx: McpContext) {
-    if (!this.journey.canAccessJourney(journeyId, ctx.userId)) return notFound('Journey not found or access denied.');
-    return ok({ entries: this.journey.listEntries(journeyId, ctx.userId) });
+  async listJourneyEntries(
+    { journeyId, from, to }: { journeyId: number; from?: string; to?: string },
+    ctx: McpContext,
+  ) {
+    const journey = await this.journey.canAccessJourney(journeyId, ctx.userId);
+    const entries = journey ? await this.journey.listEntries(journeyId, ctx.userId) : null;
+    if (!journey || !entries) return notFound('Journey not found or access denied.');
+    const inRange = entries.filter((e) => (!from || e.entry_date >= from) && (!to || e.entry_date <= to));
+    return ok({ entries: inRange, journey: { id: journey.id, title: journey.title } });
+  }
+
+  @Tool({
+    name: 'get_journey_entry',
+    description:
+      'One journal entry by its id, as list_journey_entries answers it (photos included), with the id and title of its journey.',
+    inputSchema: { entryId: idSchema },
+    annotations: TOOL_ANNOTATIONS_READONLY,
+    when: journeyAddonOn,
+    access: { group: 'journey', mode: 'read' },
+  })
+  async getJourneyEntry({ entryId }: { entryId: number }, ctx: McpContext) {
+    const journeyId = await this.journey.journeyIdOfEntry(entryId);
+    const journey = journeyId === null ? null : await this.journey.canAccessJourney(journeyId, ctx.userId);
+    const entries = journey ? await this.journey.listEntries(journey.id, ctx.userId) : null;
+    const entry = entries?.find((e) => e.id === entryId);
+    if (!journey || !entry) return notFound('Entry not found or access denied.');
+    return ok({ entry, journey: { id: journey.id, title: journey.title } });
   }
 
   @Tool({
     name: 'list_journey_contributors',
     description: 'List all contributors (owner and collaborators) of a journey.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    inputSchema: { journeyId: idSchema },
     annotations: TOOL_ANNOTATIONS_READONLY,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  listJourneyContributors({ journeyId }: { journeyId: number }, ctx: McpContext) {
-    const journey = this.journey.getJourneyFull(journeyId, ctx.userId);
+  async listJourneyContributors({ journeyId }: { journeyId: number }, ctx: McpContext) {
+    const journey = await this.journey.getJourneyFull(journeyId, ctx.userId);
     if (!journey) return notFound('Journey not found or access denied.');
     return ok({ contributors: (journey as { contributors?: JourneyContributor[] }).contributors ?? [] });
   }
@@ -198,8 +245,8 @@ export class JourneyMcp {
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  getJourneySuggestions(_args: unknown, ctx: McpContext) {
-    return ok({ trips: this.journey.getSuggestions(ctx.userId) });
+  async getJourneySuggestions(_args: unknown, ctx: McpContext) {
+    return ok({ trips: await this.journey.getSuggestions(ctx.userId) });
   }
 
   @Tool({
@@ -210,8 +257,8 @@ export class JourneyMcp {
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'read' },
   })
-  listJourneyAvailableTrips(_args: unknown, ctx: McpContext) {
-    return ok({ trips: this.journey.listUserTrips(ctx.userId) });
+  async listJourneyAvailableTrips(_args: unknown, ctx: McpContext) {
+    return ok({ trips: await this.journey.listUserTrips(ctx.userId) });
   }
 
   // ── Write ───────────────────────────────────────────────────────────────
@@ -219,205 +266,239 @@ export class JourneyMcp {
   @Tool({
     name: 'create_journey',
     description: 'Create a new journey, optionally linking existing trips.',
-    inputSchema: {
-      title: z.string().min(1).max(200),
-      subtitle: z.string().max(300).optional(),
-      trip_ids: z.array(z.number().int().positive()).optional(),
-    },
+    inputSchema: journeyCreateToolSchema.shape,
     annotations: TOOL_ANNOTATIONS_NON_IDEMPOTENT,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  createJourney(
-    { title, subtitle, trip_ids }: { title: string; subtitle?: string; trip_ids?: number[] },
-    ctx: McpContext,
-  ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const journey = this.journey.createJourney(ctx.userId, { title, subtitle, trip_ids });
+  async createJourney({ title, subtitle, trip_ids }: JourneyCreateTool, ctx: McpContext) {
+    const journey = await this.journey.createJourney(ctx.userId, { title, subtitle, trip_ids });
     // Return the fully-hydrated journey (entries/contributors/trips/stats/my_role),
     // matching get_journey, rather than the bare row.
-    return ok({ journey: this.journey.getJourneyFull(journey.id, ctx.userId) ?? journey });
+    return ok({ journey: (await this.journey.getJourneyFull(journey.id, ctx.userId)) ?? journey });
   }
 
   @Tool({
     name: 'update_journey',
-    description: "Update an existing journey's title, subtitle, cover, or status. Owner only.",
+    description:
+      "Update an existing journey's title, subtitle, cover, or status. Owner only. status_override sets the state shown for the journey (draft, live, completed) instead of deriving it from the linked trips' dates; null goes back to the dates. auto_prepare_recordings switches the background preparation of its recorded days from Dawarich on or off (see get_journey_recording_prep). Answers with the journey and, under previous, what the changed settings held before.",
+    inputSchema: { journeyId: idSchema, ...journeyUpdateToolSchema.shape },
+    annotations: TOOL_ANNOTATIONS_WRITE,
+    when: journeyAddonOn,
+    access: { group: 'journey', mode: 'write' },
+  })
+  async updateJourney({ journeyId, ...data }: JourneyUpdateTool & { journeyId: number }, ctx: McpContext) {
+    // The same owner check and reading of the settings as PATCH /api/journeys/:id, with what they held before.
+    const updated = await this.settings.updateWithPrevious(journeyId, ctx.userId, data);
+    if (!updated) return notFound('Journey not found or access denied.');
+    return ok(updated);
+  }
+
+  @Tool({
+    name: 'restore_journey_suggestions',
+    description:
+      'Bring back every trip-derived suggestion that was dismissed from this journey. Answers with how many came back.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      title: z.string().min(1).max(200).optional(),
-      subtitle: z.string().max(300).optional(),
-      status: z.enum(['draft', 'active', 'completed', 'archived']).optional(),
+      journeyId: idSchema,
     },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  updateJourney(
-    { journeyId, title, subtitle, status }: { journeyId: number; title?: string; subtitle?: string; status?: string },
-    ctx: McpContext,
-  ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const journey = this.journey.updateJourney(journeyId, ctx.userId, { title, subtitle, status });
-    if (!journey) return notFound('Journey not found or access denied.');
-    return ok({ journey });
+  async restoreJourneySuggestions({ journeyId }: { journeyId: number }, ctx: McpContext) {
+    const result = await this.journey.restoreDismissedSuggestions(journeyId, ctx.userId);
+    if (!result) return notFound('Journey not found or access denied.');
+    return ok(result);
   }
 
   @Tool({
     name: 'delete_journey',
     description: 'Delete a journey. Owner only — this cannot be undone.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    inputSchema: { journeyId: idSchema },
     annotations: TOOL_ANNOTATIONS_DELETE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  deleteJourney({ journeyId }: { journeyId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.deleteJourney(journeyId, ctx.userId)) return notFound('Journey not found or access denied.');
+  async deleteJourney({ journeyId }: { journeyId: number }, ctx: McpContext) {
+    if (!(await this.journey.deleteJourney(journeyId, ctx.userId)))
+      return notFound('Journey not found or access denied.');
     return ok({ success: true });
   }
 
   @Tool({
     name: 'add_journey_trip',
-    description: 'Link a trip to a journey. Syncs skeleton entries for all places in the trip.',
-    inputSchema: { journeyId: z.number().int().positive(), tripId: z.number().int().positive() },
+    description:
+      'Link a trip you can access to a journey you can edit. Syncs skeleton entries for all places in the trip.',
+    inputSchema: { journeyId: idSchema, tripId: idSchema },
     annotations: TOOL_ANNOTATIONS_NON_IDEMPOTENT,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  addJourneyTrip({ journeyId, tripId }: { journeyId: number; tripId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.canAccessJourney(journeyId, ctx.userId)) return notFound('Journey not found or access denied.');
-    return ok({ success: this.journey.addTripToJourney(journeyId, tripId, ctx.userId) });
+  async addJourneyTrip({ journeyId, tripId }: { journeyId: number; tripId: number }, ctx: McpContext) {
+    // Linking writes to the journey, so a viewer is refused here the way the
+    // REST route answers 403, instead of getting a quiet success: false.
+    if (!(await this.journey.canEdit(journeyId, ctx.userId))) return notFound('Journey not found or access denied.');
+    return ok({ success: await this.journey.addTripToJourney(journeyId, tripId, ctx.userId) });
   }
 
   @Tool({
     name: 'remove_journey_trip',
     description: 'Unlink a trip from a journey. Owner only.',
-    inputSchema: { journeyId: z.number().int().positive(), tripId: z.number().int().positive() },
+    inputSchema: { journeyId: idSchema, tripId: idSchema },
     annotations: TOOL_ANNOTATIONS_DELETE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  removeJourneyTrip({ journeyId, tripId }: { journeyId: number; tripId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const success = this.journey.removeTripFromJourney(journeyId, tripId, ctx.userId);
+  async removeJourneyTrip({ journeyId, tripId }: { journeyId: number; tripId: number }, ctx: McpContext) {
+    const success = await this.journey.removeTripFromJourney(journeyId, tripId, ctx.userId);
     if (!success) return notFound('Journey not found or access denied.');
     return ok({ success });
   }
 
   @Tool({
     name: 'create_journey_entry',
-    description: 'Create a new entry in a journey. Give location_lat/location_lng whenever the place is known, otherwise the entry is text-only and never appears on the journey map or in its distance.',
+    description:
+      'Create a new entry in a journey. Give location_lat/location_lng whenever the place is known, otherwise the entry is text-only and never appears on the journey map or in its distance.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      entry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('Entry date (YYYY-MM-DD)'),
+      journeyId: idSchema,
+      entry_date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .describe('Entry date (YYYY-MM-DD)'),
       title: z.string().max(300).optional(),
       story: z.string().optional(),
       entry_time: z.string().optional().describe('Time of day (e.g. "14:30")'),
       location_name: z.string().optional(),
-      location_lat: z.number().min(-90).max(90).optional().describe('Latitude; needed, with location_lng, to place the entry on the journey map'),
+      location_lat: z
+        .number()
+        .min(-90)
+        .max(90)
+        .optional()
+        .describe('Latitude; needed, with location_lng, to place the entry on the journey map'),
       location_lng: z.number().min(-180).max(180).optional(),
       mood: z.string().optional(),
-      weather: z.string().max(100).optional().describe('Weather as the traveller recorded it (e.g. "sunny", "24C and windy")'),
+      weather: z
+        .string()
+        .max(100)
+        .optional()
+        .describe('Weather as the traveller recorded it (e.g. "sunny", "24C and windy")'),
       tags: z.array(z.string()).optional(),
       pros_cons: PROS_CONS.optional().describe('The verdict on the place: what was worth it and what was not'),
-      visibility: ENTRY_VISIBILITY.optional().describe('Defaults to private; "shared" and "public" expose the entry through the journey share link'),
-      type: ENTRY_TYPE.optional().describe('Defaults to "entry"; "skeleton" is the stub TREK derives from a trip place and hides behind the hide-skeletons preference'),
+      visibility: journeyEntryVisibilitySchema.optional().describe(JOURNEY_ENTRY_VISIBILITY_DEPRECATED),
+      type: ENTRY_TYPE.optional().describe(
+        'Defaults to "entry"; "skeleton" is the stub TREK derives from a trip place and hides behind the hide-skeletons preference',
+      ),
       sort_order: z.number().int().min(0).optional(),
+      is_draft: z
+        .boolean()
+        .optional()
+        .describe(
+          'True keeps the entry a draft: contributors see it, the journey share link does not. Every entry that is not a draft shows on the share link',
+        ),
     },
     annotations: TOOL_ANNOTATIONS_NON_IDEMPOTENT,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  createJourneyEntry(
-    { journeyId, ...data }: {
-      journeyId: number; entry_date: string; title?: string; story?: string; entry_time?: string;
-      location_name?: string; location_lat?: number; location_lng?: number; mood?: string; weather?: string;
-      tags?: string[]; pros_cons?: { pros: string[]; cons: string[] }; visibility?: EntryVisibility;
-      type?: EntryType; sort_order?: number;
+  async createJourneyEntry(
+    {
+      journeyId,
+      ...data
+    }: {
+      journeyId: number;
+      entry_date: string;
+      title?: string;
+      story?: string;
+      entry_time?: string;
+      location_name?: string;
+      location_lat?: number;
+      location_lng?: number;
+      mood?: string;
+      weather?: string;
+      tags?: string[];
+      pros_cons?: { pros: string[]; cons: string[] };
+      visibility?: JourneyEntryVisibility;
+      type?: JourneyEntryType;
+      sort_order?: number;
+      is_draft?: boolean;
     },
     ctx: McpContext,
   ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const entry = this.journey.createEntry(journeyId, ctx.userId, data);
+    const entry = await this.journey.createEntry(journeyId, ctx.userId, data);
     if (!entry) return notFound('Journey not found or access denied.');
     // Return through the listEntries enrichment (parsed tags/pros_cons, photos, source_trip_name).
-    const enriched = this.journey.listEntries(journeyId, ctx.userId)?.find(e => e.id === entry.id) ?? entry;
+    const enriched = (await this.journey.listEntries(journeyId, ctx.userId))?.find((e) => e.id === entry.id) ?? entry;
     return ok({ entry: enriched });
   }
 
   @Tool({
     name: 'update_journey_entry',
-    description: 'Update an existing journey entry: its text, date, place, coordinates, weather, tags, verdict, visibility, or whether it counts as a stop. Fields left out keep their value; pass null to clear one. To move an entry within its day use reorder_journey_entries rather than setting sort_order here.',
-    inputSchema: {
-      entryId: z.number().int().positive(),
-      title: z.string().max(300).nullable().optional(),
-      story: z.string().nullable().optional(),
-      entry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      entry_time: z.string().nullable().optional(),
-      location_name: z.string().nullable().optional(),
-      location_lat: z.number().min(-90).max(90).nullable().optional().describe('Latitude, or null to take the entry off the journey map'),
-      location_lng: z.number().min(-180).max(180).nullable().optional(),
-      mood: z.string().nullable().optional(),
-      weather: z.string().max(100).nullable().optional(),
-      tags: z.array(z.string()).nullable().optional(),
-      pros_cons: PROS_CONS.nullable().optional().describe('Replaces the whole verdict; null clears it'),
-      visibility: ENTRY_VISIBILITY.optional(),
-      type: ENTRY_TYPE.optional().describe('Promote a trip-derived "skeleton" to a real "entry" once it has been written up'),
-      sort_order: z.number().int().min(0).optional(),
-      stats_excluded: z.boolean().optional().describe('True leaves the entry in the journal but takes it off the journey route and out of its distance, countries and step count (see get_journey_stats); false puts it back. For the home airport, a stopover, the place the trip was planned from'),
-    },
+    description:
+      'Update an existing journey entry: its text, date, place, coordinates, weather, tags, verdict, whether it is a draft (is_draft, the one switch that keeps it off the share link), or whether it counts as a stop. Fields left out keep their value; pass null to clear one. To move an entry within its day use reorder_journey_entries rather than setting sort_order here. Answers with the entry and, under previous, what the changed fields held before.',
+    inputSchema: { entryId: idSchema, ...journeyEntryUpdateToolSchema.shape },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  updateJourneyEntry(
-    { entryId, ...data }: {
-      entryId: number; title?: string | null; story?: string | null; entry_date?: string;
-      entry_time?: string | null; location_name?: string | null; location_lat?: number | null;
-      location_lng?: number | null; mood?: string | null; weather?: string | null;
-      tags?: string[] | null; pros_cons?: { pros: string[]; cons: string[] } | null;
-      visibility?: EntryVisibility; type?: EntryType; sort_order?: number; stats_excluded?: boolean;
-    },
-    ctx: McpContext,
-  ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const entry = this.journey.updateEntry(entryId, ctx.userId, data, undefined);
-    if (!entry) return notFound('Entry not found or access denied.');
+  async updateJourneyEntry({ entryId, ...data }: JourneyEntryUpdateTool & { entryId: number }, ctx: McpContext) {
+    // The update PATCH /api/journeys/entries/:entryId makes, with what it replaced.
+    const updated = await this.journey.updateEntryWithPrevious(entryId, ctx.userId, data, undefined);
+    if (!updated) return notFound('Entry not found or access denied.');
+    const { entry, previous } = updated;
     // Return through the listEntries enrichment (parsed tags/pros_cons, photos), matching create_journey_entry.
-    const enriched = this.journey.listEntries(entry.journey_id, ctx.userId)?.find(e => e.id === entry.id) ?? entry;
-    return ok({ entry: enriched });
+    const enriched =
+      (await this.journey.listEntries(entry.journey_id, ctx.userId))?.find((e) => e.id === entry.id) ?? entry;
+    return ok({ entry: enriched, previous });
   }
 
   @Tool({
     name: 'delete_journey_entry',
     description: 'Delete a journey entry.',
-    inputSchema: { entryId: z.number().int().positive() },
+    inputSchema: { entryId: idSchema },
     annotations: TOOL_ANNOTATIONS_DELETE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  deleteJourneyEntry({ entryId }: { entryId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.deleteEntry(entryId, ctx.userId, undefined)) return notFound('Entry not found or access denied.');
+  async deleteJourneyEntry({ entryId }: { entryId: number }, ctx: McpContext) {
+    if (!(await this.journey.deleteEntry(entryId, ctx.userId, undefined)))
+      return notFound('Entry not found or access denied.');
     return ok({ success: true });
   }
 
   @Tool({
     name: 'reorder_journey_entries',
-    description: 'Reorder entries within a journey by providing the desired order of entry IDs.',
+    description:
+      'Reorder entries within a journey by providing the desired order of entry IDs. Answers with previous_order, the same ids in the order they stood in before.',
+    inputSchema: { journeyId: idSchema, ...journeyReorderEntriesToolSchema.shape },
+    annotations: TOOL_ANNOTATIONS_WRITE,
+    when: journeyAddonOn,
+    access: { group: 'journey', mode: 'write' },
+  })
+  async reorderJourneyEntries(
+    { journeyId, orderedIds }: JourneyReorderEntriesTool & { journeyId: number },
+    ctx: McpContext,
+  ) {
+    const reordered = await this.journey.reorderEntriesWithPrevious(journeyId, ctx.userId, orderedIds, undefined);
+    if (!reordered) return notFound('Journey not found, access denied, or entry IDs do not belong to this journey.');
+    return ok({ success: true, previous_order: reordered.previousOrder });
+  }
+
+  @Tool({
+    name: 'reorder_journey_entry_photos',
+    description:
+      'Put the photos of one journey entry in a new order. Pass every photo id the entry holds (the journey photo ids list_journey_entries returns), each once, first photo first. The first one is the entry cover.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      orderedIds: z.array(z.number().int().positive()),
+      entryId: idSchema,
+      orderedIds: z.array(idSchema).min(1).max(500),
     },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  reorderJourneyEntries({ journeyId, orderedIds }: { journeyId: number; orderedIds: number[] }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const success = this.journey.reorderEntries(journeyId, ctx.userId, orderedIds, undefined);
-    if (!success) return notFound('Journey not found, access denied, or entry IDs do not belong to this journey.');
+  async reorderJourneyEntryPhotos({ entryId, orderedIds }: { entryId: number; orderedIds: number[] }, ctx: McpContext) {
+    if (!(await this.journey.reorderEntryPhotos(entryId, ctx.userId, orderedIds, undefined))) {
+      return notFound('Entry not found, access denied, or the ids are not exactly the photos of this entry.');
+    }
     return ok({ success: true });
   }
 
@@ -425,20 +506,20 @@ export class JourneyMcp {
     name: 'add_journey_contributor',
     description: 'Add a contributor to a journey. Owner only.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      targetUserId: z.number().int().positive(),
-      role: z.enum(['editor', 'viewer']),
+      journeyId: idSchema,
+      targetUserId: idSchema,
+      role: journeyContributorRoleSchema,
     },
     annotations: TOOL_ANNOTATIONS_NON_IDEMPOTENT,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  addJourneyContributor(
-    { journeyId, targetUserId, role }: { journeyId: number; targetUserId: number; role: 'editor' | 'viewer' },
+  async addJourneyContributor(
+    { journeyId, targetUserId, role }: { journeyId: number; targetUserId: number; role: JourneyContributorRole },
     ctx: McpContext,
   ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.addContributor(journeyId, ctx.userId, targetUserId, role)) return notFound('Journey not found or access denied.');
+    if (!(await this.journey.addContributor(journeyId, ctx.userId, targetUserId, role)))
+      return notFound('Journey not found or access denied.');
     return ok({ success: true });
   }
 
@@ -446,20 +527,20 @@ export class JourneyMcp {
     name: 'update_journey_contributor_role',
     description: 'Update the role of a journey contributor. Owner only.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      targetUserId: z.number().int().positive(),
-      role: z.enum(['editor', 'viewer']),
+      journeyId: idSchema,
+      targetUserId: idSchema,
+      role: journeyContributorRoleSchema,
     },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  updateJourneyContributorRole(
-    { journeyId, targetUserId, role }: { journeyId: number; targetUserId: number; role: 'editor' | 'viewer' },
+  async updateJourneyContributorRole(
+    { journeyId, targetUserId, role }: { journeyId: number; targetUserId: number; role: JourneyContributorRole },
     ctx: McpContext,
   ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.updateContributorRole(journeyId, ctx.userId, targetUserId, role)) return notFound('Journey not found or access denied.');
+    if (!(await this.journey.updateContributorRole(journeyId, ctx.userId, targetUserId, role)))
+      return notFound('Journey not found or access denied.');
     return ok({ success: true });
   }
 
@@ -467,16 +548,19 @@ export class JourneyMcp {
     name: 'remove_journey_contributor',
     description: 'Remove a contributor from a journey. Owner only.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      targetUserId: z.number().int().positive(),
+      journeyId: idSchema,
+      targetUserId: idSchema,
     },
     annotations: TOOL_ANNOTATIONS_DELETE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  removeJourneyContributor({ journeyId, targetUserId }: { journeyId: number; targetUserId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.journey.removeContributor(journeyId, ctx.userId, targetUserId)) return notFound('Journey not found or access denied.');
+  async removeJourneyContributor(
+    { journeyId, targetUserId }: { journeyId: number; targetUserId: number },
+    ctx: McpContext,
+  ) {
+    if (!(await this.journey.removeContributor(journeyId, ctx.userId, targetUserId)))
+      return notFound('Journey not found or access denied.');
     return ok({ success: true });
   }
 
@@ -484,19 +568,18 @@ export class JourneyMcp {
     name: 'update_journey_preferences',
     description: 'Update per-user preferences for a journey (e.g. hide skeleton entries).',
     inputSchema: {
-      journeyId: z.number().int().positive(),
+      journeyId: idSchema,
       hide_skeletons: z.boolean().optional(),
     },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  updateJourneyPreferences(
+  async updateJourneyPreferences(
     { journeyId, hide_skeletons }: { journeyId: number; hide_skeletons?: boolean },
     ctx: McpContext,
   ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const result = this.journey.updateJourneyPreferences(journeyId, ctx.userId, { hide_skeletons });
+    const result = await this.journey.updateJourneyPreferences(journeyId, ctx.userId, { hide_skeletons });
     if (!result) return notFound('Journey not found or access denied.');
     // Return the service result ({ hide_skeletons }), matching the REST route.
     return ok(result);
@@ -504,53 +587,88 @@ export class JourneyMcp {
 
   @Tool({
     name: 'add_journey_provider_photos',
-    description: 'Attach photos from a connected library (Immich or Synology Photos) to a journey: to one entry when entryId is given, otherwise to the journey gallery only. Find the asset ids first with search_provider_photos or list_provider_album_photos. No image data passes through here, the journey stores a reference and the app fetches the picture, so this also works for photos far too large to hand to a model. An asset already attached is skipped rather than duplicated, which makes re-running the same call safe.',
+    description:
+      'Attach photos from a connected library (Immich or Synology Photos) to a journey: to one entry when entryId is given, otherwise to the journey gallery only. Find the asset ids first with search_provider_photos or list_provider_album_photos. No image data passes through here, the journey stores a reference and the app fetches the picture, so this also works for photos far too large to hand to a model. An asset already attached is skipped rather than duplicated, which makes re-running the same call safe.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
-      entryId: z.number().int().positive().optional().describe('Attach to this entry, which must belong to journeyId. The photo lands in the journey gallery either way; omitting this adds it to the gallery alone'),
+      journeyId: idSchema,
+      entryId: idSchema
+        .optional()
+        .describe(
+          'Attach to this entry, which must belong to journeyId. The photo lands in the journey gallery either way; omitting this adds it to the gallery alone',
+        ),
       provider: PHOTO_PROVIDER.describe('The library the asset ids came from'),
-      asset_ids: z.array(z.string().min(1)).min(1).max(MAX_PROVIDER_PHOTOS_PER_CALL).describe('Provider asset ids, as returned by the search and album tools'),
-      media_types: z.array(z.enum(['image', 'video'])).optional().describe('Parallel to asset_ids; anything not named here counts as an image'),
-      caption: z.string().max(500).optional().describe('Stored only when entryId is given, matching the REST routes: the gallery add records no caption'),
-      passphrase: z.string().min(1).optional().describe('Only for a Synology Photos album shared with the user: the passphrase list_provider_albums returned for that album'),
+      asset_ids: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(MAX_PROVIDER_PHOTOS_PER_CALL)
+        .describe('Provider asset ids, as returned by the search and album tools'),
+      media_types: z
+        .array(z.enum(['image', 'video']))
+        .optional()
+        .describe('Parallel to asset_ids; anything not named here counts as an image'),
+      caption: z
+        .string()
+        .max(500)
+        .optional()
+        .describe('Stored only when entryId is given, matching the REST routes: the gallery add records no caption'),
+      passphrase: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          'Only for a Synology Photos album shared with the user: the passphrase list_provider_albums returned for that album',
+        ),
     },
     annotations: TOOL_ANNOTATIONS_NON_IDEMPOTENT,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'write' },
   })
-  addJourneyProviderPhotos(
-    { journeyId, entryId, provider, asset_ids, media_types, caption, passphrase }: {
-      journeyId: number; entryId?: number; provider: z.infer<typeof PHOTO_PROVIDER>;
-      asset_ids: string[]; media_types?: Array<'image' | 'video'>; caption?: string; passphrase?: string;
+  async addJourneyProviderPhotos(
+    {
+      journeyId,
+      entryId,
+      provider,
+      asset_ids,
+      media_types,
+      caption,
+      passphrase,
+    }: {
+      journeyId: number;
+      entryId?: number;
+      provider: z.infer<typeof PHOTO_PROVIDER>;
+      asset_ids: string[];
+      media_types?: Array<'image' | 'video'>;
+      caption?: string;
+      passphrase?: string;
     },
     ctx: McpContext,
   ) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
     // The REST routes derive the journey from the entry and let each per-asset
     // add answer for itself, which in the array branch means a caller with no
     // access gets an empty 200. Checking up front instead turns that silence
     // into a sentence, and is what makes journeyId worth asking for: the entry
     // has to be shown to belong to it before anything is written.
-    if (!this.journey.canEdit(journeyId, ctx.userId)) return notFound('Journey not found or access denied.');
-    if (entryId !== undefined && !this.journey.listEntries(journeyId, ctx.userId)?.some(e => e.id === entryId)) {
+    if (!(await this.journey.canEdit(journeyId, ctx.userId))) return notFound('Journey not found or access denied.');
+    if (
+      entryId !== undefined &&
+      !(await this.journey.listEntries(journeyId, ctx.userId))?.some((e) => e.id === entryId)
+    ) {
       return notFound('Entry not found in this journey.');
     }
 
-    const photos: unknown[] = [];
-    asset_ids.forEach((assetId, i) => {
-      const mediaType = media_types?.[i] === 'video' ? 'video' : 'image';
-      const photo = entryId === undefined
-        ? this.journey.addProviderPhotoToGallery(journeyId, ctx.userId, provider, assetId, undefined, passphrase, mediaType)
-        : this.journey.addProviderPhoto(entryId, ctx.userId, provider, assetId, caption, passphrase, mediaType);
-      if (photo) photos.push(photo);
-    });
-
-    // Detached, exactly as the REST routes schedule it: the provider is asked
-    // when and where each photo was taken, and without that answer an attached
-    // photo can never appear on the journey map (#1614).
-    this.captureBackfill.schedule(
-      photos.map(p => (p as { photo_id?: number }).photo_id).filter((id): id is number => typeof id === 'number'),
+    // The same use case as the REST routes: the adds, the journey:updated every
+    // open tab hears, then, detached, the provider is asked when and where each
+    // photo was taken, without which it never appears on the journey map (#1614).
+    const photos = await this.photoCapture.addProviderPhotos(
+      entryId === undefined ? { journeyId } : { entryId },
       ctx.userId,
+      {
+        provider,
+        assetIds: asset_ids,
+        mediaTypes: media_types,
+        caption: entryId === undefined ? undefined : caption,
+        passphrase,
+      },
     );
     // `skipped` is what tells a caller that a shortfall was duplicates rather
     // than a failure; the REST body carries only photos and added.
@@ -561,37 +679,62 @@ export class JourneyMcp {
 
   @Tool({
     name: 'get_journey_share_link',
-    description: 'Get the current public share link for a journey. Owner only. Returns null if none exists.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    description:
+      'Get the current public share link for a journey. Owner only. Returns null if none exists. has_password says whether readers must enter a password (the password itself is never returned); expires_at is when the link stops working (null: never); view_count counts readers once a day; allow_comments and allow_subscriptions say whether readers may comment and follow the link by email.',
+    inputSchema: { journeyId: idSchema },
     annotations: TOOL_ANNOTATIONS_READONLY,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'share' },
   })
-  getJourneyShareLink({ journeyId }: { journeyId: number }, ctx: McpContext) {
+  async getJourneyShareLink({ journeyId }: { journeyId: number }, ctx: McpContext) {
     // Same read the REST route uses, so the owner check cannot drift apart
     // between the two surfaces: handing out the token is handing out the journey.
-    const result = this.share.readJourneyShareLink(journeyId, ctx.userId);
+    const result = await this.share.readJourneyShareLink(journeyId, ctx.userId);
     if (!result.allowed) return notFound('Journey not found or access denied.');
     return ok({ shareLink: result.link });
   }
 
   @Tool({
     name: 'create_journey_share_link',
-    description: 'Create or update the public share link for a journey. Owner only. Flags left out keep their current value on an existing link; a new link defaults to timeline/gallery/map on.',
+    description:
+      'Create or update the public share link for a journey. Owner only. Flags left out keep their current value on an existing link; a new link defaults to timeline/gallery/map on and plan/recordings off. share_plan puts the planned places and GPX tracks on the shared map, share_recordings the recorded days that have a published entry and the stays of published entries; neither shows anything while share_map is off. password (4 to 72 characters) makes readers enter it before the link shows anything, null removes it; expires_at (ISO timestamp) is when the link stops working, null means never. Both keep their current value when left out; changing or removing the password signs out every reader who unlocked the old one. allow_comments lets readers without an account comment under the shared entries (it needs the timeline shared); allow_subscriptions lets them follow the link by email and get a daily mail about new entries. Both are off on a new link and keep their value when left out.',
     inputSchema: {
-      journeyId: z.number().int().positive(),
+      journeyId: idSchema,
       share_timeline: z.boolean().optional(),
       share_gallery: z.boolean().optional(),
       share_map: z.boolean().optional(),
       newest_first: z.boolean().optional(),
+      share_plan: journeyShareLinkRequestSchema.shape.share_plan,
+      share_recordings: journeyShareLinkRequestSchema.shape.share_recordings,
+      password: journeyShareLinkRequestSchema.shape.password,
+      expires_at: journeyShareLinkRequestSchema.shape.expires_at,
+      allow_comments: journeyShareLinkRequestSchema.shape.allow_comments,
+      allow_subscriptions: journeyShareLinkRequestSchema.shape.allow_subscriptions,
     },
     annotations: TOOL_ANNOTATIONS_WRITE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'share' },
   })
-  createJourneyShareLink({ journeyId, ...permissions }: { journeyId: number; share_timeline?: boolean; share_gallery?: boolean; share_map?: boolean; newest_first?: boolean }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    const shareLink = this.share.createOrUpdateJourneyShareLink(journeyId, ctx.userId, permissions);
+  async createJourneyShareLink(
+    {
+      journeyId,
+      ...permissions
+    }: {
+      journeyId: number;
+      share_timeline?: boolean;
+      share_gallery?: boolean;
+      share_map?: boolean;
+      newest_first?: boolean;
+      share_plan?: boolean;
+      share_recordings?: boolean;
+      password?: string | null;
+      expires_at?: string | null;
+      allow_comments?: boolean;
+      allow_subscriptions?: boolean;
+    },
+    ctx: McpContext,
+  ) {
+    const shareLink = await this.share.createOrUpdateJourneyShareLink(journeyId, ctx.userId, permissions);
     if (!shareLink) return notFound('Journey not found or access denied.');
     return ok({ shareLink });
   }
@@ -599,14 +742,14 @@ export class JourneyMcp {
   @Tool({
     name: 'delete_journey_share_link',
     description: 'Revoke the public share link for a journey. Owner only.',
-    inputSchema: { journeyId: z.number().int().positive() },
+    inputSchema: { journeyId: idSchema },
     annotations: TOOL_ANNOTATIONS_DELETE,
     when: journeyAddonOn,
     access: { group: 'journey', mode: 'share' },
   })
-  deleteJourneyShareLink({ journeyId }: { journeyId: number }, ctx: McpContext) {
-    if (this.auth.isDemoUser(ctx.userId)) return demoDenied();
-    if (!this.share.deleteJourneyShareLink(journeyId, ctx.userId)) return notFound('Journey not found or access denied.');
+  async deleteJourneyShareLink({ journeyId }: { journeyId: number }, ctx: McpContext) {
+    if (!(await this.share.deleteJourneyShareLink(journeyId, ctx.userId)))
+      return notFound('Journey not found or access denied.');
     return ok({ success: true });
   }
 
@@ -625,7 +768,7 @@ export class JourneyMcp {
     access: { group: 'journey', mode: 'read' },
   })
   async journeysResource(uri: URL, ctx: McpContext) {
-    return jsonContent(uri.href, this.journey.listJourneys(ctx.userId));
+    return jsonContent(uri.href, await this.journey.listJourneys(ctx.userId));
   }
 
   @ResourceTemplate({
@@ -637,9 +780,9 @@ export class JourneyMcp {
     access: { group: 'journey', mode: 'read' },
   })
   async journeyDetailResource(uri: URL, { journeyId }: { journeyId: string | string[] }, ctx: McpContext) {
-    const id = parseId(journeyId);
+    const id = uriRowId(journeyId);
     if (id === null) return accessDenied(uri.href);
-    const journey = this.journey.getJourneyFull(id, ctx.userId);
+    const journey = await this.journey.getJourneyFull(id, ctx.userId);
     if (!journey) return accessDenied(uri.href);
     return jsonContent(uri.href, journey);
   }
@@ -653,10 +796,10 @@ export class JourneyMcp {
     access: { group: 'journey', mode: 'read' },
   })
   async journeyEntriesResource(uri: URL, { journeyId }: { journeyId: string | string[] }, ctx: McpContext) {
-    const id = parseId(journeyId);
+    const id = uriRowId(journeyId);
     if (id === null) return accessDenied(uri.href);
-    if (!this.journey.canAccessJourney(id, ctx.userId)) return accessDenied(uri.href);
-    return jsonContent(uri.href, this.journey.listEntries(id, ctx.userId));
+    if (!(await this.journey.canAccessJourney(id, ctx.userId))) return accessDenied(uri.href);
+    return jsonContent(uri.href, await this.journey.listEntries(id, ctx.userId));
   }
 
   @ResourceTemplate({
@@ -668,9 +811,9 @@ export class JourneyMcp {
     access: { group: 'journey', mode: 'read' },
   })
   async journeyContributorsResource(uri: URL, { journeyId }: { journeyId: string | string[] }, ctx: McpContext) {
-    const id = parseId(journeyId);
+    const id = uriRowId(journeyId);
     if (id === null) return accessDenied(uri.href);
-    const journey = this.journey.getJourneyFull(id, ctx.userId);
+    const journey = await this.journey.getJourneyFull(id, ctx.userId);
     if (!journey) return accessDenied(uri.href);
     return jsonContent(uri.href, (journey as { contributors?: JourneyContributor[] }).contributors ?? []);
   }

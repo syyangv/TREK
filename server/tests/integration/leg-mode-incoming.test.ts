@@ -4,140 +4,52 @@
  * projection and the day-LIST projection.
  */
 import { buildApp } from '../../src/bootstrap';
-import { migrateIncomingLegTransportMode, runMigrations } from '../../src/db/migrations';
-import { createTables } from '../../src/db/schema';
+import { DayAssignments } from '../../src/db/entities/DayAssignments.entity';
 import { authCookie } from '../helpers/auth';
-import { createUser, createTrip, createDay, createPlace } from '../helpers/factories';
-import { resetTestDb, resetRateLimits } from '../helpers/test-db';
+import type { FactoryOrm } from '../helpers/factories/context';
+import { makePlace } from '../helpers/factories/places';
+import { findRow, updateRows } from '../helpers/factories/rows';
+import { makeDay, makeTrip } from '../helpers/factories/trips';
+import { makeUser } from '../helpers/factories/users';
+import { resetDatabase } from '../helpers/reset-database';
+import { resetRateLimits } from '../helpers/test-db';
+import { MikroORM } from '@mikro-orm/core';
 import type { INestApplication } from '@nestjs/common';
 
 import type { Application } from 'express';
 import request from 'supertest';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
-
-const Database = require('better-sqlite3');
-
-let testDb: any;
-
-beforeAll(() => {
-  testDb = new Database(':memory:');
-  testDb.exec('PRAGMA journal_mode = WAL');
-  testDb.exec('PRAGMA foreign_keys = ON');
-  createTables(testDb);
-  runMigrations(testDb);
-});
-
-afterAll(() => {
-  testDb.close();
-});
-
-describe('incoming_leg_transport_mode migration', () => {
-  it('adds a nullable incoming_leg_transport_mode column to day_assignments', () => {
-    const cols = testDb.prepare(`PRAGMA table_info(day_assignments)`).all() as { name: string }[];
-    expect(cols.map((c) => c.name)).toContain('incoming_leg_transport_mode');
-  });
-
-  // The case above starts from an empty database and runs every migration. This
-  // test exercises the migration itself without depending on its array index:
-  // later migrations may be appended without making this regression stale.
-  it('still lands on a database that already holds every earlier migration', () => {
-    const upgraded = new Database(':memory:');
-    upgraded.exec('PRAGMA foreign_keys = ON');
-    createTables(upgraded);
-    runMigrations(upgraded);
-
-    upgraded.exec('ALTER TABLE day_assignments DROP COLUMN incoming_leg_transport_mode');
-    migrateIncomingLegTransportMode(upgraded);
-
-    const cols = upgraded.prepare(`PRAGMA table_info(day_assignments)`).all() as { name: string }[];
-    expect(cols.map((c) => c.name)).toContain('incoming_leg_transport_mode');
-    upgraded.close();
-  });
-});
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Read-path parity (day-LIST endpoint) — mirrors the harness in
 // tests/integration/assignments.test.ts verbatim.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const { testDb2, dbMock } = vi.hoisted(() => {
-  const Database2 = require('better-sqlite3');
-  const db = new Database2(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: (placeId: number) => {
-      const place: any = db
-        .prepare(
-          `SELECT p.*, c.name as category_name, c.color as category_color, c.icon as category_icon FROM places p LEFT JOIN categories c ON p.category_id = c.id WHERE p.id = ?`,
-        )
-        .get(placeId);
-      if (!place) return null;
-      const tags = db
-        .prepare(`SELECT t.* FROM tags t JOIN place_tags pt ON t.id = pt.tag_id WHERE pt.place_id = ?`)
-        .all(placeId);
-      return {
-        ...place,
-        category: place.category_id
-          ? { id: place.category_id, name: place.category_name, color: place.category_color, icon: place.category_icon }
-          : null,
-        tags,
-      };
-    },
-    canAccessTrip: (tripId: any, userId: number) =>
-      db
-        .prepare(
-          `SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`,
-        )
-        .get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb2: db, dbMock: mock };
-});
-
-vi.mock('../../src/db/database', () => dbMock);
-vi.mock('../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-  SESSION_DURATION: '24h',
-  SESSION_DURATION_MS: 86400000,
-  SESSION_DURATION_SECONDS: 86400,
-  DEFAULT_LANGUAGE: 'en',
-}));
-vi.mock('../../src/websocket', () => ({ broadcast: vi.fn(), broadcastToUser: vi.fn() }));
-
 describe('incoming_leg_transport_mode read-path parity', () => {
   let nestApp: INestApplication;
   let app: Application;
+  let orm: FactoryOrm;
 
   beforeAll(async () => {
-    createTables(testDb2);
-    runMigrations(testDb2);
     nestApp = await buildApp();
     app = nestApp.getHttpAdapter().getInstance();
+    orm = nestApp.get(MikroORM);
   });
 
-  beforeEach(() => {
-    resetTestDb(testDb2);
-    resetRateLimits(nestApp);
+  beforeEach(async () => {
+    await resetDatabase(orm);
+    await resetRateLimits(nestApp);
   });
 
   afterAll(async () => {
     await nestApp.close();
-    testDb2.close();
   });
 
   it('round-trips incoming_leg_transport_mode through the day-LIST endpoint', async () => {
-    const { user } = createUser(testDb2);
-    const trip = createTrip(testDb2, user.id);
-    const day = createDay(testDb2, trip.id, { date: '2025-06-01' });
-    const place = createPlace(testDb2, trip.id, { name: 'Test Place' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id, { date: '2025-06-01' });
+    const place = await makePlace(orm, trip.id, { name: 'Test Place' });
 
     const create = await request(app)
       .post(`/api/trips/${trip.id}/days/${day.id}/assignments`)
@@ -146,9 +58,7 @@ describe('incoming_leg_transport_mode read-path parity', () => {
     expect(create.status).toBe(201);
     const assignmentId = create.body.assignment.id;
 
-    testDb2
-      .prepare('UPDATE day_assignments SET incoming_leg_transport_mode = ? WHERE id = ?')
-      .run('transit', assignmentId);
+    await updateRows(orm, DayAssignments, { id: assignmentId }, { incoming_leg_transport_mode: 'transit' });
 
     const res = await request(app).get(`/api/trips/${trip.id}/days`).set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
@@ -163,10 +73,10 @@ describe('incoming_leg_transport_mode read-path parity', () => {
 
   describe('PUT /assignments/:id/transport direction', () => {
     it('defaults to outgoing (back-compat)', async () => {
-      const { user } = createUser(testDb2);
-      const trip = createTrip(testDb2, user.id);
-      const day = createDay(testDb2, trip.id, { date: '2025-06-01' });
-      const place = createPlace(testDb2, trip.id, { name: 'Test Place' });
+      const { user } = await makeUser(orm);
+      const trip = await makeTrip(orm, user.id);
+      const day = await makeDay(orm, trip.id, { date: '2025-06-01' });
+      const place = await makePlace(orm, trip.id, { name: 'Test Place' });
 
       const create = await request(app)
         .post(`/api/trips/${trip.id}/days/${day.id}/assignments`)
@@ -180,18 +90,16 @@ describe('incoming_leg_transport_mode read-path parity', () => {
         .send({ transport_mode: 'cycling' });
       expect(res.status).toBe(200);
 
-      const row = testDb2
-        .prepare('SELECT leg_transport_mode, incoming_leg_transport_mode FROM day_assignments WHERE id = ?')
-        .get(assignmentId);
-      expect(row.leg_transport_mode).toBe('cycling');
-      expect(row.incoming_leg_transport_mode).toBeNull();
+      const row = await findRow(orm, DayAssignments, { id: assignmentId });
+      expect(row?.leg_transport_mode).toBe('cycling');
+      expect(row?.incoming_leg_transport_mode).toBeNull();
     });
 
     it("direction: 'incoming' writes the incoming column", async () => {
-      const { user } = createUser(testDb2);
-      const trip = createTrip(testDb2, user.id);
-      const day = createDay(testDb2, trip.id, { date: '2025-06-01' });
-      const place = createPlace(testDb2, trip.id, { name: 'Test Place' });
+      const { user } = await makeUser(orm);
+      const trip = await makeTrip(orm, user.id);
+      const day = await makeDay(orm, trip.id, { date: '2025-06-01' });
+      const place = await makePlace(orm, trip.id, { name: 'Test Place' });
 
       const create = await request(app)
         .post(`/api/trips/${trip.id}/days/${day.id}/assignments`)
@@ -205,17 +113,15 @@ describe('incoming_leg_transport_mode read-path parity', () => {
         .send({ transport_mode: 'transit', direction: 'incoming' });
       expect(res.status).toBe(200);
 
-      const row = testDb2
-        .prepare('SELECT incoming_leg_transport_mode FROM day_assignments WHERE id = ?')
-        .get(assignmentId);
-      expect(row.incoming_leg_transport_mode).toBe('transit');
+      const row = await findRow(orm, DayAssignments, { id: assignmentId });
+      expect(row?.incoming_leg_transport_mode).toBe('transit');
     });
 
     it('rejects an invalid direction with 400', async () => {
-      const { user } = createUser(testDb2);
-      const trip = createTrip(testDb2, user.id);
-      const day = createDay(testDb2, trip.id, { date: '2025-06-01' });
-      const place = createPlace(testDb2, trip.id, { name: 'Test Place' });
+      const { user } = await makeUser(orm);
+      const trip = await makeTrip(orm, user.id);
+      const day = await makeDay(orm, trip.id, { date: '2025-06-01' });
+      const place = await makePlace(orm, trip.id, { name: 'Test Place' });
 
       const create = await request(app)
         .post(`/api/trips/${trip.id}/days/${day.id}/assignments`)
@@ -231,10 +137,10 @@ describe('incoming_leg_transport_mode read-path parity', () => {
     });
 
     it('outgoing and incoming leg modes on one stop persist independently', async () => {
-      const { user } = createUser(testDb2);
-      const trip = createTrip(testDb2, user.id);
-      const day = createDay(testDb2, trip.id, { date: '2025-06-01' });
-      const place = createPlace(testDb2, trip.id, { name: 'Test Place' });
+      const { user } = await makeUser(orm);
+      const trip = await makeTrip(orm, user.id);
+      const day = await makeDay(orm, trip.id, { date: '2025-06-01' });
+      const place = await makePlace(orm, trip.id, { name: 'Test Place' });
 
       const create = await request(app)
         .post(`/api/trips/${trip.id}/days/${day.id}/assignments`)
@@ -254,11 +160,9 @@ describe('incoming_leg_transport_mode read-path parity', () => {
         .send({ transport_mode: 'transit', direction: 'incoming' })
         .expect(200);
 
-      const row = testDb2
-        .prepare('SELECT leg_transport_mode, incoming_leg_transport_mode FROM day_assignments WHERE id = ?')
-        .get(assignmentId);
-      expect(row.leg_transport_mode).toBe('cycling');
-      expect(row.incoming_leg_transport_mode).toBe('transit');
+      const row = await findRow(orm, DayAssignments, { id: assignmentId });
+      expect(row?.leg_transport_mode).toBe('cycling');
+      expect(row?.incoming_leg_transport_mode).toBe('transit');
 
       const res = await request(app).get(`/api/trips/${trip.id}/days`).set('Cookie', authCookie(user.id));
       expect(res.status).toBe(200);

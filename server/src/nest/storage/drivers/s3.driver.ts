@@ -1,18 +1,21 @@
 /// <reference types="@aws-lite/s3-types" />
-import awsLite from '@aws-lite/client';
-import { PassThrough, Transform, type Readable } from 'node:stream';
-import fs from 'node:fs';
 import { assertValidKey, assertValidPrefix, isValidKey } from '../storage-keys';
 import {
   StorageBackendError,
   StorageNotFoundError,
   isLocalTempFile,
   type ByteRange,
+  type ListOptions,
   type LocalTempFile,
   type ObjectStat,
   type PutOptions,
   type StorageDriver,
 } from '../storage.types';
+import { putObject, s3EndpointHost, type S3PutTarget } from './s3-put-object';
+import awsLite from '@aws-lite/client';
+
+import fs from 'node:fs';
+import { PassThrough, Transform, type Readable } from 'node:stream';
 
 /**
  * S3-compatible driver over @aws-lite/client + @aws-lite/s3 (spec:
@@ -50,9 +53,9 @@ export interface S3Api {
   }>;
   HeadObject(input: Record<string, unknown>): Promise<{ ContentLength?: number; LastModified?: Date; ETag?: string }>;
   DeleteObject(input: Record<string, unknown>): Promise<unknown>;
-  ListObjectsV2(input: Record<string, unknown>): Promise<
-    AsyncIterable<{ Contents?: Array<{ Key?: string; Size?: number; LastModified?: Date }> }>
-  >;
+  ListObjectsV2(
+    input: Record<string, unknown>,
+  ): Promise<AsyncIterable<{ Contents?: Array<{ Key?: string; Size?: number; LastModified?: Date }> }>>;
 }
 
 // `Omit<S3ClientOptions, 'keepAlive'>` rather than a bare `S3ClientOptions &`:
@@ -87,7 +90,11 @@ export async function defaultClientFactory(opts: S3ClientOptions): Promise<S3Api
   // deliberately permissive `Record<string, unknown>` input can't guarantee —
   // method-syntax parameter bivariance still rejects that narrowing. This is
   // the one sanctioned `as unknown as` boundary; no other cast in this file.
-  return client.S3 as unknown as S3Api;
+  const s3 = client.S3 as unknown as S3Api;
+  // The plugin's PutObject addresses the bucket path-style on every endpoint;
+  // see s3-put-object.ts for why single uploads go through TREK's own call.
+  const target: S3PutTarget = { call: client, endpointHost: s3EndpointHost(opts.endpoint), region: opts.region };
+  return { ...s3, PutObject: (input) => putObject(target, input) };
 }
 
 function statusCode(err: unknown): number | undefined {
@@ -101,57 +108,6 @@ function errorCode(err: unknown): string | undefined {
 function isNotFound(err: unknown): boolean {
   const code = errorCode(err);
   return statusCode(err) === 404 || code === 'NoSuchKey' || code === 'NotFound';
-}
-
-/**
- * Workaround for a verified upstream signing defect, scoped ONLY to the
- * buffered zero-byte `Body` path in `put()` below — a zero-byte PutObject
- * `Body: Buffer` fails against real S3-compatible servers (confirmed against
- * MinIO) with 403 SignatureDoesNotMatch, while any non-empty `Body` succeeds
- * via the identical code path. Root cause, traced through the installed deps:
- *
- * - `@aws-lite/s3`'s PutObject (node_modules/@aws-lite/s3/src/put-object.mjs:99,
- *   the default `!ApplyChecksum` "unsigned payload" branch) always sets
- *   `headers['content-length'] = dataSize` — a *number*, including `0`.
- * - `aws4`'s signer (node_modules/aws4/aws4.js:151-152, aws4@1.13.2) then runs
- *   `if (request.body && !headers['Content-Length'] && !headers['content-length'])
- *      headers['Content-Length'] = Buffer.byteLength(request.body)`.
- *   `!0 === true`, so aws4 treats the already-set `0` as "unset" and injects
- *   a SECOND, differently-cased `Content-Length` header onto the same object.
- *   JS object keys are case-sensitive, so both survive; aws4's
- *   `filterHeaders()` (aws4.js:302-308) lowercases each header entry for
- *   canonicalization WITHOUT deduping by that lowercased name — the two
- *   distinct keys stay two distinct entries — so `canonicalHeaders()`/
- *   `signedHeaders()` (aws4.js:311-322, which just map/join whatever
- *   `filterHeaders()` produced) sign `content-length` *twice*
- *   (`SignedHeaders=content-length;content-length;...`, confirmed live
- *   against MinIO (see the manual procedure in docker-compose.minio-test.yml)).
- *   MinIO's own canonicalization of the
- *   headers it actually received doesn't reproduce that duplicate, so the
- *   signatures disagree — 403. Any non-empty body makes
- *   `headers['content-length']` a truthy number, so aws4's guard never fires
- *   and no duplicate is ever added — hence the bug is exactly the size-0
- *   boundary, nothing else.
- *
- * The `File` route (`put-object.mjs:87`, `payload = createReadStream(File)`)
- * is NOT affected and must NOT get this workaround: aws-lite's request
- * builder (`@aws-lite/client/src/request/index.js:60,90`) sets
- * `params.body = undefined` for any stream payload, so aws4.js:151's
- * `request.body && ...` guard never even evaluates truthy there — a
- * zero-byte temp file signs correctly today. Only the buffered `Body: Buffer`
- * call site below needs this.
- *
- * `ApplyChecksum: true` routes PutObject through @aws-lite/s3's OTHER branch
- * (put-object.mjs:106-118), which never pre-sets Content-Length itself —
- * aws4 then adds it exactly once, and independently computes a correct
- * `x-amz-content-sha256` for the (empty) body instead of `UNSIGNED-PAYLOAD`.
- * Verified end-to-end against real MinIO: 200 OK, correct empty-object ETag.
- * The extra checksum cost is nil for a 0-byte body. Delete this workaround
- * once aws4 dedupes header keys case-insensitively before signing (or
- * @aws-lite/s3 stops pre-setting a falsy-numeric Content-Length).
- */
-function zeroByteChecksumWorkaround(size: number): { ApplyChecksum: true } | Record<string, never> {
-  return size === 0 ? { ApplyChecksum: true } : {};
 }
 
 export class S3Driver implements StorageDriver {
@@ -220,10 +176,7 @@ export class S3Driver implements StorageDriver {
     if (peeked.ended || source.readableEnded) {
       try {
         const body = Buffer.concat(peeked.chunks);
-        await this.deadlined(
-          s3.PutObject({ ...base, Body: body, ...zeroByteChecksumWorkaround(body.length) }),
-          `put '${key}'`,
-        );
+        await this.deadlined(s3.PutObject({ ...base, Body: body }), `put '${key}'`);
       } catch (err) {
         throw this.wrap(err, `put failed for '${key}'`);
       }
@@ -375,7 +328,10 @@ export class S3Driver implements StorageDriver {
     assertValidKey(key);
     const s3 = await this.client();
     try {
-      const res = await this.deadlined(s3.HeadObject({ Bucket: this.bucket, Key: this.keyPrefix + key }), `stat '${key}'`);
+      const res = await this.deadlined(
+        s3.HeadObject({ Bucket: this.bucket, Key: this.keyPrefix + key }),
+        `stat '${key}'`,
+      );
       return {
         key,
         size: res.ContentLength ?? 0,
@@ -399,13 +355,15 @@ export class S3Driver implements StorageDriver {
     }
   }
 
-  async *list(prefix: string): AsyncIterable<ObjectStat> {
+  async *list(prefix: string, opts: ListOptions = {}): AsyncIterable<ObjectStat> {
     assertValidPrefix(prefix);
     const s3 = await this.client();
+    // A delimiter makes S3 fold every deeper key into CommonPrefixes, which are not read.
+    const shallow = opts.shallow === true ? { Delimiter: '/' } : {};
     let pages: AsyncIterable<{ Contents?: Array<{ Key?: string; Size?: number; LastModified?: Date }> }>;
     try {
       pages = await this.deadlined(
-        s3.ListObjectsV2({ Bucket: this.bucket, Prefix: this.keyPrefix + prefix, paginate: 'iterator' }),
+        s3.ListObjectsV2({ Bucket: this.bucket, Prefix: this.keyPrefix + prefix, paginate: 'iterator', ...shallow }),
         `list '${prefix}'`,
       );
     } catch (err) {

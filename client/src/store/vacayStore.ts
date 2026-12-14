@@ -1,3 +1,4 @@
+import { manualSchoolRegionId } from '@trek/shared'
 import { create } from 'zustand'
 import apiClient from '../api/client'
 import { useAuthStore } from './authStore'
@@ -14,6 +15,7 @@ import type {
   VacayUpdateStatsRequest, VacayShareRequest, VacayShareUpdateRequest,
   VacayYearSettingsRequest,
 } from '@trek/shared'
+import { toggledCompanyHolidays, type CompanyHoliday } from '../components/Vacay/companyHolidays'
 
 const ax = apiClient
 
@@ -25,6 +27,15 @@ interface PendingInvite {
 interface IncomingInvite {
   plan_id: number
   owner_username: string
+}
+
+/** The plan endpoint names the inviter `username`; views read `owner_username`. */
+export function normalizeIncomingInvites(rows: unknown): IncomingInvite[] {
+  if (!Array.isArray(rows)) return []
+  return rows.map((r: { plan_id: number; username?: string; owner_username?: string }) => ({
+    plan_id: r.plan_id,
+    owner_username: r.owner_username ?? r.username ?? '',
+  }))
 }
 
 interface VacayPlanResponse {
@@ -42,7 +53,7 @@ interface VacayYearsResponse {
 
 interface VacayEntriesResponse {
   entries: VacayEntry[]
-  companyHolidays: { date: string; note?: string }[]
+  companyHolidays: CompanyHoliday[]
 }
 
 interface VacayStatsResponse {
@@ -78,7 +89,7 @@ interface VacayApi {
   getEntries: (year: number) => Promise<VacayEntriesResponse>
   syncObsidianHolidays: (year: number) => Promise<unknown>
   toggleEntry: (date: string, targetUserId?: number, fraction?: 0.5 | 1, kind?: 'vacation' | 'comp') => Promise<unknown>
-  toggleCompanyHoliday: (date: string) => Promise<unknown>
+  toggleCompanyHoliday: (date: string, fraction?: number) => Promise<unknown>
   getStats: (year: number) => Promise<VacayStatsResponse>
   updateStats: (year: number, days: number, targetUserId?: number) => Promise<unknown>
   getHolidays: (year: number, country: string) => Promise<VacayHolidayRaw[]>
@@ -110,11 +121,13 @@ const api: VacayApi = {
   getEntries: (year) => ax.get(`/addons/vacay/entries/${year}`).then((r: AxiosResponse) => r.data),
   syncObsidianHolidays: (year) => ax.post(`/addons/vacay/entries/sync-obsidian/${year}`).then((r: AxiosResponse) => r.data),
   toggleEntry: (date, targetUserId, fraction, kind) => ax.post('/addons/vacay/entries/toggle', { date, target_user_id: targetUserId, fraction, kind } satisfies VacayToggleEntryRequest).then((r: AxiosResponse) => r.data),
-  toggleCompanyHoliday: (date) => ax.post('/addons/vacay/entries/company-holiday', { date } satisfies VacayCompanyHolidayRequest).then((r: AxiosResponse) => r.data),
+  toggleCompanyHoliday: (date, fraction) => ax.post('/addons/vacay/entries/company-holiday', { date, fraction: fraction === 0.5 ? 0.5 : 1 } satisfies VacayCompanyHolidayRequest).then((r: AxiosResponse) => r.data),
   getStats: (year) => ax.get(`/addons/vacay/stats/${year}`).then((r: AxiosResponse) => r.data),
   updateStats: (year, days, targetUserId) => ax.put(`/addons/vacay/stats/${year}`, { vacation_days: days, target_user_id: targetUserId } satisfies VacayUpdateStatsRequest).then((r: AxiosResponse) => r.data),
   getHolidays: (year, country) => ax.get(`/addons/vacay/holidays/${year}/${country}`).then((r: AxiosResponse) => r.data),
   getSchoolHolidays: (year, country, subdivision, group) => {
+    const manualId = subdivision ? manualSchoolRegionId(subdivision) : null
+    if (manualId) return ax.get(`/school-holiday-catalog/regions/${manualId}/holidays/${year}`).then((r: AxiosResponse) => r.data)
     const params = new URLSearchParams()
     if (group) params.set('group', group)
     const qs = params.toString()
@@ -183,7 +196,7 @@ interface VacayState {
   isFused: boolean
   years: number[]
   entries: VacayEntry[]
-  companyHolidays: { date: string; note?: string }[]
+  companyHolidays: CompanyHoliday[]
   stats: VacayStat[]
   selectedYear: number
   selectedUserId: number | null
@@ -195,9 +208,13 @@ interface VacayState {
   // The viewer's leave-year configuration (#737). Everything the grid renders and
   // filters runs through this, so it loads before the first year is picked.
   yearSettings: VacayYearSettings
+  // Days of the viewer's trips inside the grid window. The calendar loads them for
+  // its dots and the legend reads them to explain the dot (#3354).
+  tripDates: Set<string>
 
   setSelectedYear: (year: number) => void
   setSelectedUserId: (id: number | null) => void
+  setTripDates: (dates: Set<string>) => void
   loadPlan: () => Promise<void>
   updatePlan: (updates: Partial<VacayPlan>) => Promise<void>
   updateColor: (color: string, targetUserId?: number) => Promise<void>
@@ -206,13 +223,15 @@ interface VacayState {
   declineInvite: (planId: number) => Promise<void>
   cancelInvite: (userId: number) => Promise<void>
   dissolve: () => Promise<void>
-  loadYears: () => Promise<void>
+  /** Opens `preferred` when the plan has that year (a link from the assistant), else as before. */
+  loadYears: (preferred?: number) => Promise<void>
   addYear: (year: number) => Promise<void>
   removeYear: (year: number) => Promise<void>
   loadEntries: (year?: number) => Promise<void>
   syncObsidianHolidays: (year?: number) => Promise<void>
   toggleEntry: (date: string, targetUserId?: number, fraction?: 0.5 | 1, kind?: 'vacation' | 'comp') => Promise<void>
-  toggleCompanyHoliday: (date: string) => Promise<void>
+  /** Whole (1) or half (0.5) company holiday (#2439); the same size again clears it. */
+  toggleCompanyHoliday: (date: string, fraction?: number) => Promise<void>
   loadStats: (year?: number) => Promise<void>
   updateVacationDays: (year: number, days: number, targetUserId?: number) => Promise<void>
   loadHolidays: (year?: number) => Promise<void>
@@ -226,7 +245,7 @@ interface VacayState {
   setShareHidden: (shareId: number, hidden: boolean) => Promise<void>
   loadYearSettings: () => Promise<void>
   updateYearSettings: (data: VacayYearSettingsRequest) => Promise<void>
-  loadAll: () => Promise<void>
+  loadAll: (preferredYear?: number) => Promise<void>
 }
 
 export const useVacayStore = create<VacayState>((set, get) => ({
@@ -248,9 +267,11 @@ export const useVacayStore = create<VacayState>((set, get) => ({
   incomingShares: [],
   sharedCalendars: [],
   yearSettings: DEFAULT_YEAR_SETTINGS,
+  tripDates: new Set(),
 
   setSelectedYear: (year: number) => set({ selectedYear: year }),
   setSelectedUserId: (id: number | null) => set({ selectedUserId: id }),
+  setTripDates: (dates: Set<string>) => set({ tripDates: dates }),
 
   loadPlan: async () => {
     const data = await api.getPlan()
@@ -258,7 +279,7 @@ export const useVacayStore = create<VacayState>((set, get) => ({
       plan: data.plan,
       users: data.users,
       pendingInvites: data.pendingInvites,
-      incomingInvites: data.incomingInvites,
+      incomingInvites: normalizeIncomingInvites(data.incomingInvites),
       isOwner: data.isOwner,
       isFused: data.isFused,
     })
@@ -300,19 +321,23 @@ export const useVacayStore = create<VacayState>((set, get) => ({
 
   dissolve: async () => {
     await api.dissolve()
+    // The partners are gone from the plan, so a picked partner must not stay the target.
+    set({ selectedUserId: null })
     await get().loadAll()
   },
 
-  loadYears: async () => {
+  loadYears: async (preferred?: number) => {
     const data = await api.getYears()
     // Opening Vacay lands on the period we are in, not on whichever year sorts
     // last. A reload (invite, live settings update) keeps the year the viewer is
     // looking at as long as it still exists — only the first load picks one.
+    // A year asked for by a link wins when the plan has it.
     const previous = get().selectedYear
     const keepSelection = get().years.length > 0 && data.years.includes(previous)
+    const asked = preferred !== undefined && data.years.includes(preferred) ? preferred : null
     set({
       years: data.years,
-      selectedYear: keepSelection ? previous : defaultPeriodYear(data.years, get().yearSettings),
+      selectedYear: asked ?? (keepSelection ? previous : defaultPeriodYear(data.years, get().yearSettings)),
     })
   },
 
@@ -378,16 +403,15 @@ export const useVacayStore = create<VacayState>((set, get) => ({
     }
   },
 
-  toggleCompanyHoliday: async (date: string) => {
+  toggleCompanyHoliday: async (date: string, fraction = 1) => {
     // Optimistic like toggleEntry; a company holiday also overrides personal
     // entries on that day, so refetch entries afterwards to reconcile.
     const prevEntries = get().entries
     const prevCompany = get().companyHolidays
     const prevStats = get().stats
-    const has = prevCompany.some(h => h.date === date)
-    set({ companyHolidays: has ? prevCompany.filter(h => h.date !== date) : [...prevCompany, { date }] })
+    set({ companyHolidays: toggledCompanyHolidays(prevCompany, date, fraction) })
     try {
-      await api.toggleCompanyHoliday(date)
+      await api.toggleCompanyHoliday(date, fraction)
       await get().loadEntries()
       await get().loadStats()
     } catch (e) {
@@ -425,34 +449,44 @@ export const useVacayStore = create<VacayState>((set, get) => ({
     // per calendar year, so each one the window touches is fetched and the result
     // clipped back to what the grid actually renders.
     const calendarYears = windowCalendarYears(y, settings)
-    for (const cal of enabledCalendars) {
-      const { country, subdivision, group } = parseCalendarRegion(cal.region)
-      for (const cy of calendarYears) {
-        try {
-          if ((cal.type ?? 'public_holiday') === 'school_holiday') {
-            if (!isSchoolHolidayCountrySupported(country)) continue
-            const data = await api.getSchoolHolidays(cy, country, subdivision, group)
-            data.forEach((h: VacaySchoolHolidayRaw) => {
-              if (!h.startDate) return
-              const name = schoolHolidayName(h)
-              datesBetween(h.startDate, h.endDate || h.startDate).filter(date => inGridWindow(date, y, settings)).forEach(date => {
-                pushHolidayMarker(map, date, { name, localName: name, color: cal.color, label: cal.label, type: 'school_holiday' })
-              })
-            })
-          } else {
-            const data = await api.getHolidays(cy, country)
-            const hasRegions = data.some((h: VacayHolidayRaw) => h.counties && h.counties.length > 0)
-            if (hasRegions && !subdivision) continue
-            data.forEach((h: VacayHolidayRaw) => {
-              if (!inGridWindow(h.date, y, settings)) return
-              if (h.global || !h.counties || (subdivision && h.counties.includes(subdivision))) {
-                pushHolidayMarker(map, h.date, { name: h.name, localName: h.localName, color: cal.color, label: cal.label, type: 'public_holiday' })
-              }
-            })
-          }
-        } catch { /* API error, skip */ }
+    // Every calendar and year is asked at once; the answers are then laid out in
+    // the calendars' order, so which marker comes first does not depend on which
+    // answer happened to arrive first.
+    const asks = enabledCalendars.flatMap(cal => calendarYears.map(cy => ({ cal, cy, ...parseCalendarRegion(cal.region) })))
+    const answers = await Promise.all(asks.map(async ({ cal, cy, country, subdivision, group }) => {
+      try {
+        if ((cal.type ?? 'public_holiday') === 'school_holiday') {
+          if (!isSchoolHolidayCountrySupported(country) && !manualSchoolRegionId(cal.region)) return null
+          return { school: await api.getSchoolHolidays(cy, country, subdivision, group), publicDays: null }
+        }
+        return { school: null, publicDays: await api.getHolidays(cy, country) }
+      } catch { /* API error, skip */
+        return null
       }
-    }
+    }))
+    answers.forEach((answer, i) => {
+      if (!answer) return
+      const { cal, subdivision } = asks[i]
+      if (answer.school) {
+        answer.school.forEach((h: VacaySchoolHolidayRaw) => {
+          if (!h.startDate) return
+          const name = schoolHolidayName(h)
+          datesBetween(h.startDate, h.endDate || h.startDate).filter(date => inGridWindow(date, y, settings)).forEach(date => {
+            pushHolidayMarker(map, date, { name, localName: name, color: cal.color, label: cal.label, type: 'school_holiday' })
+          })
+        })
+        return
+      }
+      const data = answer.publicDays ?? []
+      const hasRegions = data.some((h: VacayHolidayRaw) => h.counties && h.counties.length > 0)
+      if (hasRegions && !subdivision) return
+      data.forEach((h: VacayHolidayRaw) => {
+        if (!inGridWindow(h.date, y, settings)) return
+        if (h.global || !h.counties || (subdivision && h.counties.includes(subdivision))) {
+          pushHolidayMarker(map, h.date, { name: h.name, localName: h.localName, color: cal.color, label: cal.label, type: 'public_holiday' })
+        }
+      })
+    })
     set({ holidays: map })
   },
 
@@ -528,20 +562,24 @@ export const useVacayStore = create<VacayState>((set, get) => ({
     await get().loadSharedCalendars(year)
   },
 
-  loadAll: async () => {
-    set({ loading: true })
+  loadAll: async (preferredYear?: number) => {
+    // Only the first load shows the spinner: coming back to Vacay keeps the
+    // calendar already in the store on screen while it is read again.
+    if (!get().plan) set({ loading: true })
     try {
-      await get().loadPlan()
       // The leave-year window decides which period is current, so it is resolved
-      // before the year list picks a default (#737).
-      await get().loadYearSettings()
-      await get().loadYears()
+      // before the year list picks a default (#737); the plan beside it.
+      await Promise.all([get().loadPlan(), get().loadYearSettings()])
+      await get().loadYears(preferredYear)
       const year = get().selectedYear
-      await get().loadEntries(year)
-      await get().loadStats(year)
-      await get().loadHolidays(year)
-      await get().loadShares()
-      await get().loadSharedCalendars(year)
+      // Everything for the year reads at once rather than one request after another.
+      await Promise.all([
+        get().loadEntries(year),
+        get().loadStats(year),
+        get().loadHolidays(year),
+        get().loadShares(),
+        get().loadSharedCalendars(year),
+      ])
     } finally {
       set({ loading: false })
     }

@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import type { Response } from 'express';
 import { MemoriesAccessService } from '../memories/memories-access.service';
 import { PhotoResolverService } from '../memories/photo-resolver.service';
+import { Injectable } from '@nestjs/common';
+
+import type { Response } from 'express';
 
 /**
  * /api/photos — the trek_photo read surface. Access control comes from the
@@ -15,11 +16,11 @@ export class PhotosService {
     private readonly resolver: PhotoResolverService,
   ) {}
 
-  canAccess(userId: number, photoId: number): boolean {
+  canAccess(userId: number, photoId: number): Promise<boolean> {
     return this.access.canAccessTrekPhoto(userId, photoId);
   }
 
-  stream(res: Response, userId: number, photoId: number, kind: 'thumbnail' | 'original', range?: string) {
+  stream(res: Response, userId: number, photoId: number, kind: 'thumbnail' | 'preview' | 'original', range?: string) {
     return this.resolver.streamPhoto(res, userId, photoId, kind, range);
   }
 

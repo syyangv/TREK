@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': '无清单',
   'todo.namePlaceholder': '任务名称',
   'todo.descriptionPlaceholder': '描述（可选）',
+  'todo.editDescription': '点击编辑，链接可直接打开',
   'todo.unassigned': '未分配',
   'todo.noCategory': '无清单',
   'todo.hasDescription': '有描述',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': '任务',
   'todo.detail.description': '描述',
   'todo.detail.category': '清单',
-  'todo.detail.startDate': '开始日期',
   'todo.detail.dueDate': '截止日期',
   'todo.detail.assignedTo': '分配给',
   'todo.detail.delete': '删除',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': '优先级',
   'todo.detail.noPriority': '无',
   'todo.sortByPrio': '优先级',
+  'todo.progressCount': '已完成 {done}/{total}',
+  'todo.allDone': '全部完成！',
+  'todo.filter.myShort': '我的',
+  'todo.detail.startDate': '开始日期', // en-fallback
 };
 export default todo;

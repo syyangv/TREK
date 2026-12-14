@@ -1,4 +1,4 @@
-import { useNavigate, useLocation, useMatch } from 'react-router'
+import { useNavigate, useLocation } from 'react-router'
 import { useAddonStore } from '../../store/addonStore'
 import { usePluginStore } from '../../store/pluginStore'
 import { useSettingsStore } from '../../store/settingsStore'
@@ -8,6 +8,8 @@ import type { LucideIcon } from 'lucide-react'
 import { resolvePluginIcon } from '../shared/PluginIcon'
 import { useAuthStore } from '../../store/authStore'
 import { visibleManagedNavItems } from '../../managed'
+import { addonPath } from './navItems'
+import { isNavItemActive, useCreateAction } from './useCreateAction'
 
 const ADDON_NAV: Record<string, { icon: LucideIcon; labelKey: string }> = {
   vacay:       { icon: CalendarDays, labelKey: 'admin.addons.catalog.vacay.name' },
@@ -17,37 +19,6 @@ const ADDON_NAV: Record<string, { icon: LucideIcon; labelKey: string }> = {
 }
 
 interface NavItem { to: string; label: string; icon: LucideIcon }
-
-// The centre "+" means something different per context: inside a trip it adds a
-// place, on the journey list it starts a journey, inside a journey it adds an
-// entry — everywhere else it creates a new trip. Pages pick the intent up from
-// the ?create= query param.
-function useCreateAction(): { label: string; run: () => void } {
-  const navigate = useNavigate()
-  const { t } = useTranslation()
-  const inTrip = useMatch('/trips/:id')
-  const inJourney = useMatch('/journey/:id')
-  const onJourneyList = useMatch('/journey')
-
-  if (inTrip) {
-    // The "+" is context-aware per active tab: Bookings → reservation,
-    // Transports → transport, Costs → expense. Tabs without a create modal
-    // (lists / files / collab) fall through to adding a place. #1349
-    const id = inTrip.params.id
-    const tripTab = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(`trip-tab-${id}`) : null
-    if (tripTab === 'finanzplan') return { label: t('costs.addExpense'), run: () => navigate(`/trips/${id}?create=expense`) }
-    if (tripTab === 'buchungen') return { label: t('reservations.addManual'), run: () => navigate(`/trips/${id}?create=reservation`) }
-    if (tripTab === 'transports') return { label: t('transport.addManual'), run: () => navigate(`/trips/${id}?create=transport`) }
-    return { label: t('places.addPlace'), run: () => navigate(`/trips/${id}?create=place`) }
-  }
-  if (inJourney) {
-    return { label: t('journey.detail.addEntry'), run: () => navigate(`/journey/${inJourney.params.id}?create=entry`) }
-  }
-  if (onJourneyList) {
-    return { label: t('journey.new'), run: () => navigate('/journey?create=1') }
-  }
-  return { label: t('dashboard.newTrip'), run: () => navigate('/dashboard?create=1') }
-}
 
 export default function BottomNav() {
   const { t } = useTranslation()
@@ -60,14 +31,14 @@ export default function BottomNav() {
   // nav pill (Navbar) — otherwise they were only reachable by typing /plugins/:id.
   const pagePlugins = usePluginStore(s => s.plugins).filter(p => p.type === 'page')
   const location = useLocation()
-  const create = useCreateAction()
+  const create = useCreateAction(false)
   const isAdmin = useAuthStore(s => s.user?.role === 'admin')
 
   const items: NavItem[] = [
     { to: '/dashboard', label: t('nav.myTrips'), icon: LayoutGrid },
     ...globalAddons.flatMap(addon => {
       const nav = ADDON_NAV[addon.id]
-      return nav ? [{ to: `/${addon.id}`, label: t(nav.labelKey), icon: nav.icon }] : []
+      return nav ? [{ to: addonPath(addon.id), label: t(nav.labelKey), icon: nav.icon }] : []
     }),
     ...pagePlugins.map(p => ({ to: `/plugins/${p.id}`, label: p.name, icon: resolvePluginIcon(p.icon) })),
     // Empty in this repository — see client/src/managed.
@@ -78,8 +49,7 @@ export default function BottomNav() {
   const left = items.slice(0, splitAt)
   const right = items.slice(splitAt)
 
-  const isActive = (to: string) =>
-    to === '/dashboard' ? location.pathname === '/dashboard' : location.pathname.startsWith(to)
+  const isActive = (to: string) => isNavItemActive(location.pathname, to)
 
   const renderItem = ({ to, label, icon: Icon }: NavItem) => {
     const active = isActive(to)
@@ -100,7 +70,7 @@ export default function BottomNav() {
     <nav
       className="md:hidden fixed z-[60] flex items-center"
       style={{
-        left: 12, right: 12,
+        insetInline: 12,
         bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
         padding: '8px 8px',
         borderRadius: 24,

@@ -7,14 +7,16 @@
  * `npm run typecheck` covers — tests are not typechecked, so the bad-group
  * case below has to cast its way past the union on purpose.
  */
-import { describe, it, expect } from 'vitest';
-import { createTestRegistry, McpController, Tool, type McpDeclarativeAccess } from '../../../src/nest-mcp';
 import {
   MCP_ACCESS_GROUPS_MATCH_SCOPE_GROUPS,
   trekMcpAccessPolicy,
+  trekMcpUndeclaredAccess,
   trekMcpValidateAccess,
 } from '../../../src/mcp/nest-mcp-policy';
 import { ALL_SCOPES, type ScopeGroup } from '../../../src/mcp/scopes';
+import { createTestRegistry, McpController, Tool, type McpDeclarativeAccess } from '../../../src/nest-mcp';
+
+import { describe, it, expect } from 'vitest';
 
 const listing = { kind: 'tool' as const, name: 'x', className: 'X', methodName: 'x' };
 
@@ -55,9 +57,7 @@ describe('trekMcpValidateAccess', () => {
         accessPolicy: trekMcpAccessPolicy,
         validateAccess: trekMcpValidateAccess,
       }),
-    ).toThrow(
-      /invalid access declarations: tool "bad_tool" \(BadGroupMcp\.bad\): no 'budgets:write' scope in SCOPES/,
-    );
+    ).toThrow(/invalid access declarations: tool "bad_tool" \(BadGroupMcp\.bad\): no 'budgets:write' scope in SCOPES/);
   });
 
   it('has a compile-checked group union (runtime touchpoint)', () => {
@@ -77,5 +77,17 @@ describe('trekMcpAccessPolicy', () => {
     expect(trekMcpAccessPolicy({ group: 'budget', mode: 'write' }, ctx)).toBe(true);
     expect(trekMcpAccessPolicy({ group: 'budget', mode: 'read' }, ctx)).toBe(true);
     expect(trekMcpAccessPolicy({ group: 'trips', mode: 'read' }, ctx)).toBe(false);
+  });
+});
+
+describe('trekMcpUndeclaredAccess', () => {
+  it('keeps an entry without access for a session without scopes, which holds full access anyway', () => {
+    expect(trekMcpUndeclaredAccess({ userId: 1, scopes: null, isStaticToken: true })).toBe(true);
+    expect(trekMcpUndeclaredAccess({ userId: 1, scopes: null, isStaticToken: false })).toBe(true);
+  });
+
+  it('denies it to every scoped session, however wide its scopes', () => {
+    expect(trekMcpUndeclaredAccess({ userId: 1, scopes: ['weather:read'], isStaticToken: false })).toBe(false);
+    expect(trekMcpUndeclaredAccess({ userId: 1, scopes: [...ALL_SCOPES], isStaticToken: false })).toBe(false);
   });
 });

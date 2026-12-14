@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Loader2, Search } from 'lucide-react'
-import { mapsApi } from '../../../../api/client'
-import { PlacesSession } from '../../../../utils/placesSession'
-import { isGoogleMapsUrl } from '../../../../components/Planner/PlaceFormModal.helpers'
-import { getApiErrorMessage } from '../../../../utils/apiError'
-import { FIELD_CLS } from './PlSheetChrome'
+import { ArrowRight, ChevronRight, Loader2, RotateCcw, Search } from 'lucide-react'
+import { useEffect, useEffectEvent } from 'react'
+import { offersGoogleRetry } from '../../../../utils/placeSource'
+import { textMatchesSearch } from '../../../../utils/placeSearch'
+import { usePlaceSearch, type MapsPlace } from '../../../../components/Planner/usePlaceSearch'
+import type { Place } from '../../../../types'
+import { AMOUNT_FIELD_CLS } from './PlSheetChrome'
 import type { TripPlanner } from '../MTripShell'
 
 /** Fields a search pick can contribute to the place form. */
@@ -16,29 +16,47 @@ export interface PlSearchPick {
   google_place_id?: string
   google_ftid?: string
   osm_id?: string
+  amap_poi_id?: string
   website?: string
   phone?: string
+  /**
+   * The full record the pick came from. mergeResult ignores unknown keys, so
+   * this rides along for free, and the details block hands it to the server so
+   * the enrichment call can skip its own details lookup — one fewer provider
+   * round trip on a phone network.
+   */
+  details?: MapsPlace
 }
 
-interface Suggestion {
-  placeId: string
-  mainText: string
-  secondaryText: string
+/** The same mark the desktop form shows, in the sheet's own tokens. */
+function SourceMark({ label }: { label: string | null }) {
+  if (!label) return null
+  return (
+    <span className="shrink-0 rounded-md border border-[color:var(--m-rowbr)] px-1.5 py-0.5 font-geist text-[0.5625rem] font-medium text-m-muted">
+      {label}
+    </span>
+  )
 }
-
-type MapsPlace = Record<string, unknown>
 
 interface PlPlaceSearchProps {
   planner: TripPlanner
   /** Search bias derived from the trip's existing places (trip centre). */
   locationBias?: { low: { lat: number; lng: number }; high: { lat: number; lng: number } }
   onPick: (pick: PlSearchPick) => void
+  /**
+   * A suggestion was tapped: only its name goes into the form while its place is
+   * looked up, as on the desktop. Handing it over as a pick would clear every
+   * field the previous pick filled, and a failed lookup would leave them empty.
+   */
+  onSuggestionName: (name: string) => void
   /** True while a suggestion's details are being resolved (name spinner). */
   onResolvingChange?: (resolving: boolean) => void
+  /** A query the field starts with and runs once, such as a shared map link (#2582). */
+  initialQuery?: string
+  /** The starting query was sent, so whoever held it can let it go. */
+  onInitialQueryRun?: () => void
+  tripPlaces?: { options: Place[]; onSelect: (id: number) => void; disabled?: boolean }
 }
-
-/** "48.8566, 2.3522" (also ; or whitespace separated) → direct coordinates. */
-const COORD_RE = /^(-?\d+(?:\.\d*)?)(?:\s*[,;]\s*|\s+)(-?\d+(?:\.\d*)?)$/
 
 function placeToPick(place: MapsPlace): PlSearchPick {
   const s = (v: unknown) => (v == null ? undefined : String(v))
@@ -50,153 +68,68 @@ function placeToPick(place: MapsPlace): PlSearchPick {
     google_place_id: s(place.google_place_id),
     google_ftid: s(place.google_ftid),
     osm_id: s(place.osm_id),
+    amap_poi_id: s(place.amap_poi_id),
     website: s(place.website),
     phone: s(place.phone),
+    details: place,
   }
 }
 
 /**
  * Search row of the place form: Google/OSM text search biased on the trip
  * centre, autocomplete dropdown, plus Google-Maps-URL and "lat, lng" paste
- * detection — the mobile counterpart of PlaceFormModal's search block.
+ * detection — the mobile counterpart of PlaceFormModal's search block, on the
+ * same search logic (usePlaceSearch).
  */
-export default function PlPlaceSearch({ planner, locationBias, onPick, onResolvingChange }: PlPlaceSearchProps) {
-  const { t, language, toast } = planner
-  const [query, setQuery] = useState('')
-  const [results, setResults] = useState<MapsPlace[]>([])
-  const [suggestions, setSuggestions] = useState<Suggestion[]>([])
-  const [searching, setSearching] = useState(false)
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
-  // One Google billing session per search (see utils/placesSession).
-  const placesSessionRef = useRef(new PlacesSession())
+const RESULT_LIST = 'divide-y divide-m-rowbr rounded-[14px] border border-m-rowbr bg-m-sheetop'
+const RESULT_ROW = 'flex min-h-11 w-full items-center gap-2 px-3 py-2 text-start active:bg-m-ic'
 
-  const setResolving = useCallback(
-    (v: boolean) => {
-      setSearching(v)
-      onResolvingChange?.(v)
-    },
-    [onResolvingChange],
-  )
+export default function PlPlaceSearch({ planner, locationBias, onPick, onSuggestionName, onResolvingChange, initialQuery, onInitialQueryRun, tripPlaces }: PlPlaceSearchProps) {
+  const { t, toast } = planner
+  const {
+    query, setQuery, results, suggestions, setSuggestions, acSource, searchSource, searching, googleAnswers,
+    sourceLabel, runSearch: handleSearch, pickPlace: applyPlace, selectSuggestion: handleSelectSuggestion,
+  } = usePlaceSearch({
+    variant: 'sheet',
+    locationBias,
+    t,
+    toast,
+    onPlace: place => onPick(placeToPick(place)),
+    onSuggestionName,
+    onMapLink: resolved => onPick({
+      name: resolved.name || undefined,
+      address: resolved.address || undefined,
+      lat: String(resolved.lat),
+      lng: String(resolved.lng),
+      google_ftid: resolved.google_ftid || undefined,
+    }),
+    onCoordinates: (lat, lng) => onPick({ lat, lng }),
+    onResolvingChange,
+    initialQuery,
+  })
 
-  const fetchSuggestions = useCallback(
-    async (input: string) => {
-      abortRef.current?.abort()
-      const controller = new AbortController()
-      abortRef.current = controller
-      try {
-        const result = await mapsApi.autocomplete(input, language, locationBias, controller.signal, placesSessionRef.current.current())
-        setSuggestions(result.suggestions || [])
-      } catch (err: unknown) {
-        // Superseded request — axios rejects an aborted call with CanceledError.
-        if (err instanceof Error && err.name === 'CanceledError') return
-        setSuggestions([])
-      }
-    },
-    [language, locationBias],
-  )
-
-  // Debounced autocomplete — URLs and coordinate pastes go to the search button.
+  // A map link shared to the app (#2582) is looked up as soon as the sheet opens,
+  // as if it had been pasted and searched. The sheet may be open already, its
+  // field holding something else, so the link itself is what is searched.
+  const runInitial = useEffectEvent((link: string) => {
+    setQuery(link)
+    void handleSearch(undefined, link)
+    onInitialQueryRun?.()
+  })
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    const trimmed = query.trim()
-    if (trimmed.length < 2 || isGoogleMapsUrl(trimmed) || COORD_RE.test(trimmed)) {
-      setSuggestions([])
-      return
-    }
-    debounceRef.current = setTimeout(() => fetchSuggestions(trimmed), 300)
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-    }
-  }, [query, fetchSuggestions])
+    if (initialQuery) runInitial(initialQuery)
+  }, [initialQuery])
 
-  const applyPlace = (place: MapsPlace) => {
-    onPick(placeToPick(place))
-    setResults([])
-    setSuggestions([])
-    setQuery('')
-  }
-
-  const handleSearch = async () => {
-    const trimmed = query.trim()
-    if (!trimmed) return
-    setSuggestions([])
-
-    // "lat, lng" paste → straight to coordinates, no lookup needed.
-    const coords = trimmed.match(COORD_RE)
-    if (coords) {
-      onPick({ lat: coords[1], lng: coords[2] })
-      setQuery('')
-      return
-    }
-
-    setResolving(true)
-    try {
-      if (isGoogleMapsUrl(trimmed)) {
-        const resolved = await mapsApi.resolveUrl(trimmed)
-        if (resolved.lat && resolved.lng) {
-          onPick({
-            name: resolved.name || undefined,
-            address: resolved.address || undefined,
-            lat: String(resolved.lat),
-            lng: String(resolved.lng),
-            google_ftid: resolved.google_ftid || undefined,
-          })
-          setQuery('')
-          toast.success(t('places.urlResolved'))
-          return
-        }
-      }
-      const result = await mapsApi.search(trimmed, language)
-      setResults(result.places || [])
-    } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, t('places.mapsSearchError')))
-    } finally {
-      setResolving(false)
-      placesSessionRef.current.end()
-    }
-  }
-
-  const handleSelectSuggestion = async (suggestion: Suggestion) => {
-    setSuggestions([])
-    const previousQuery = query
-    setQuery('')
-    onPick({ name: suggestion.mainText })
-    setResolving(true)
-    try {
-      // Details are a fragile second hop (kill-switch, Overpass load) — fall
-      // back to the text-search path so suggestions never dead-end. (#1192)
-      let place: MapsPlace | null = null
-      try {
-        // Spends the session the suggestions opened.
-        const result = await mapsApi.details(suggestion.placeId, language, placesSessionRef.current.peek())
-        if (result.place && result.place.lat != null && result.place.lng != null) place = result.place
-      } catch {
-        // fall through to text search
-      }
-      if (!place) {
-        const fullQuery = [suggestion.mainText, suggestion.secondaryText].filter(Boolean).join(', ')
-        const search = await mapsApi.search(fullQuery, language)
-        place = (search.places?.[0] as MapsPlace | undefined) ?? null
-      }
-      if (place) {
-        applyPlace(place)
-      } else {
-        setQuery(previousQuery)
-        toast.error(t('places.mapsSearchError'))
-      }
-    } catch (err: unknown) {
-      setQuery(previousQuery)
-      toast.error(getApiErrorMessage(err, t('places.mapsSearchError')))
-    } finally {
-      setResolving(false)
-      placesSessionRef.current.end()
-    }
-  }
+  const tripMatches = query.trim().length >= 2
+    ? tripPlaces?.options.filter(place => textMatchesSearch([place.name, place.address], query)).slice(0, 4)
+    : undefined
 
   return (
-    <div className="relative">
-      <div className="flex items-center gap-2">
+    <div onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setSuggestions([])
+    }}>
+      <div className={`${AMOUNT_FIELD_CLS} pe-1.5`}>
+        <Search size={16} strokeWidth={2} className="shrink-0 text-m-muted" aria-hidden />
         <input
           type="text"
           value={query}
@@ -204,58 +137,104 @@ export default function PlPlaceSearch({ planner, locationBias, onPick, onResolvi
           onKeyDown={e => {
             if (e.key === 'Enter') {
               e.preventDefault()
-              handleSearch()
+              void handleSearch()
             }
           }}
-          onBlur={() => setTimeout(() => setSuggestions([]), 150)}
+          enterKeyHint="search"
           placeholder={t('places.mapsSearchPlaceholder')}
-          className={`${FIELD_CLS} flex-1`}
+          aria-label={t('places.mapsSearchPlaceholder')}
+          className="min-w-0 flex-1 bg-transparent text-control font-medium text-m-ink outline-none placeholder:text-m-muted"
         />
         <button
           type="button"
-          onClick={handleSearch}
+          onClick={() => handleSearch()}
           disabled={searching}
           aria-label={t('common.search')}
-          className="flex h-10 w-10 flex-none items-center justify-center rounded-[12px] bg-m-act text-m-actfg disabled:opacity-60"
+          className="m-round-control grid size-8 shrink-0 place-items-center rounded-full bg-m-sheetop text-m-ink disabled:opacity-60"
         >
-          {searching ? <Loader2 size={16} strokeWidth={2.2} className="animate-spin" /> : <Search size={16} strokeWidth={2.2} />}
+          {searching ? <Loader2 size={16} strokeWidth={2.2} className="animate-spin" /> : <ArrowRight size={16} strokeWidth={2.2} className="rtl:rotate-180" />}
         </button>
       </div>
 
+      {tripPlaces && tripMatches && tripMatches.length > 0 && (
+        <section className="mt-2" aria-label={t('collections.picker.title')}>
+          <div className="mb-1 px-2 text-caption font-medium text-m-muted">{t('collections.picker.title')}</div>
+          <div className={RESULT_LIST}>
+            {tripMatches.map(place => (
+              <button
+                key={place.id}
+                type="button"
+                data-no-press
+                disabled={tripPlaces.disabled}
+                onPointerDown={event => event.preventDefault()}
+                onClick={() => tripPlaces.onSelect(place.id)}
+                className={RESULT_ROW}
+              >
+                <ResultName name={place.name} address={place.address} />
+                <ChevronRight size={14} className="shrink-0 text-m-muted rtl:rotate-180" aria-hidden />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {suggestions.length > 0 && (
-        <div className="absolute left-0 right-12 top-[calc(100%+6px)] z-10 max-h-[210px] overflow-y-auto rounded-[14px] border border-[color:var(--m-rowbr)] bg-[color:var(--m-sheetop)] shadow-[0_20px_44px_-18px_rgba(0,0,0,.45)]">
+        <div className={`mt-2 max-h-52 overflow-y-auto ${RESULT_LIST}`}>
           {suggestions.map(s => (
             <button
               key={s.placeId}
               type="button"
+              data-no-press
               onPointerDown={e => e.preventDefault()}
               onClick={() => handleSelectSuggestion(s)}
-              className="block w-full border-t border-[color:var(--m-rowbr)] px-[13px] py-[10px] text-left first:border-t-0"
+              className={RESULT_ROW}
             >
-              <div className="truncate text-[0.8125rem] font-semibold text-m-ink">{s.mainText}</div>
-              {s.secondaryText && (
-                <div className="truncate font-geist text-[0.65625rem] text-m-muted">{s.secondaryText}</div>
-              )}
+              <ResultName name={s.mainText} address={s.secondaryText} />
+              <SourceMark label={sourceLabel(s, acSource)} />
             </button>
           ))}
         </div>
       )}
 
       {results.length > 0 && (
-        <div className="mt-2 max-h-40 overflow-y-auto rounded-[14px] border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)]">
+        <div className={`mt-2 max-h-52 overflow-y-auto ${RESULT_LIST}`}>
           {results.map((result, idx) => (
             <button
               key={idx}
               type="button"
-              onClick={() => applyPlace(result)}
-              className="block w-full border-t border-[color:var(--m-rowbr)] px-[13px] py-[10px] text-left first:border-t-0"
+              data-no-press
+              onClick={() => applyPlace(result, { mode: 'search', rank: idx, count: results.length })}
+              className={RESULT_ROW}
             >
-              <div className="truncate text-[0.8125rem] font-semibold text-m-ink">{String(result.name ?? '')}</div>
-              <div className="truncate font-geist text-[0.65625rem] text-m-muted">{String(result.address ?? '')}</div>
+              <ResultName name={String(result.name ?? '')} address={String(result.address ?? '')} />
+              <SourceMark label={sourceLabel(result, searchSource)} />
             </button>
           ))}
         </div>
       )}
+      {/* The same quiet line the desktop form has: the index answers first and
+          Google only when it finds nothing, so this is how a list with the wrong
+          place on it reaches Google, where Google holds the key slot. */}
+      {results.length > 0 && offersGoogleRetry(searchSource, googleAnswers) && (
+        <button
+          type="button"
+          onClick={() => handleSearch('google')}
+          disabled={searching}
+          className="mt-2 inline-flex items-center gap-1 font-geist text-[0.6875rem] text-m-muted disabled:opacity-60"
+        >
+          <RotateCcw size={11} strokeWidth={2} aria-hidden="true" />
+          {t('places.searchGoogleInstead')}
+        </button>
+      )}
     </div>
+  )
+}
+
+function ResultName({ name, address }: { name: string; address?: string | null }) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span dir="auto" className="line-clamp-2 block text-control font-semibold leading-tight text-m-ink">{name}</span>
+      {address && <span dir="auto" className="mt-px block truncate text-caption text-m-muted">{address}</span>}
+    </span>
   )
 }

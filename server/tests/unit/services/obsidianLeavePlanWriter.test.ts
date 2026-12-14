@@ -1,3 +1,12 @@
+import {
+  insertPlanRow,
+  isTodayOrLater,
+  LeavePlanConflictError,
+  ObsidianLeavePlanWriter,
+  removePlanRows,
+  TREK_PLAN_NOTE,
+} from '../../../src/nest/common/obsidianLeavePlanWriter';
+
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fs = require('node:fs') as typeof import('node:fs');
@@ -12,20 +21,11 @@ const { vaultPath, backupRoot } = vi.hoisted(() => {
   return { vaultPath: path.join(root, 'vault'), backupRoot: path.join(root, 'backups') };
 });
 
-vi.mock('../../../src/config', () => ({
-  OBSIDIAN_VAULT_PATH: vaultPath,
-  OBSIDIAN_DAILY_NOTES_FOLDER: '',
-  OBSIDIAN_DAILY_NOTES_FORMAT: '',
-}));
-
-import {
-  insertPlanRow,
-  isTodayOrLater,
-  LeavePlanConflictError,
-  ObsidianLeavePlanWriter,
-  removePlanRows,
-  TREK_PLAN_NOTE,
-} from '../../../src/nest/common/obsidianLeavePlanWriter';
+// The Obsidian paths come from app-config now, read per call: the environment
+// the suite pins is the configuration the service sees.
+vi.stubEnv('OBSIDIAN_VAULT_PATH', vaultPath);
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FOLDER', '');
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FORMAT', '');
 
 afterAll(() => fs.rmSync(path.dirname(vaultPath), { recursive: true, force: true }));
 
@@ -52,7 +52,9 @@ describe('insertPlanRow', () => {
     const { content, changed } = insertPlanRow(PLAN, { date: '2026-12-20', type: 'PTO', note: TREK_PLAN_NOTE });
     expect(changed).toBe(true);
     const lines = content.split('\n');
-    expect(lines.indexOf('| 2026-12-20 | PTO | TREK |')).toBe(lines.indexOf('| 2026-12-15 | PTO  | Summer Flex 1/4 |') + 1);
+    expect(lines.indexOf('| 2026-12-20 | PTO | TREK |')).toBe(
+      lines.indexOf('| 2026-12-15 | PTO  | Summer Flex 1/4 |') + 1,
+    );
     expect(content.replace('| 2026-12-20 | PTO | TREK |\n', '')).toBe(PLAN);
   });
 
@@ -73,8 +75,12 @@ describe('insertPlanRow', () => {
   });
 
   it('refuses a file without a Date/Type table instead of inventing one', () => {
-    expect(() => insertPlanRow('just some notes\n', { date: '2026-12-20', type: 'PTO', note: 'TREK' })).toThrow('leave_plan_table_not_found');
-    expect(() => insertPlanRow('| Foo | Bar |\n| --- | --- |\n| a | b |\n', { date: '2026-12-20', type: 'PTO', note: 'TREK' })).toThrow('leave_plan_table_not_found');
+    expect(() => insertPlanRow('just some notes\n', { date: '2026-12-20', type: 'PTO', note: 'TREK' })).toThrow(
+      'leave_plan_table_not_found',
+    );
+    expect(() =>
+      insertPlanRow('| Foo | Bar |\n| --- | --- |\n| a | b |\n', { date: '2026-12-20', type: 'PTO', note: 'TREK' }),
+    ).toThrow('leave_plan_table_not_found');
   });
 
   it('keeps CRLF line endings', () => {
@@ -92,10 +98,11 @@ describe('insertPlanRow', () => {
 });
 
 describe('removePlanRows', () => {
-  const withRows = insertPlanRow(
-    insertPlanRow(PLAN, { date: '2026-12-15', type: '病假', note: 'TREK' }).content,
-    { date: '2026-12-20', type: 'PTO', note: 'TREK' },
-  ).content;
+  const withRows = insertPlanRow(insertPlanRow(PLAN, { date: '2026-12-15', type: '病假', note: 'TREK' }).content, {
+    date: '2026-12-20',
+    type: 'PTO',
+    note: 'TREK',
+  }).content;
 
   it('removes only the row TREK wrote for that date and type', () => {
     const { content, changed } = removePlanRows(withRows, { date: '2026-12-20', type: 'PTO', note: 'TREK' });
@@ -116,7 +123,10 @@ describe('removePlanRows', () => {
 });
 
 describe('isTodayOrLater', () => {
-  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 9, 18, 23, 30, 0)); });
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 9, 18, 23, 30, 0));
+  });
   afterEach(() => vi.useRealTimers());
 
   it('counts today as plannable and yesterday as not, using the local date', () => {
@@ -129,8 +139,12 @@ describe('isTodayOrLater', () => {
 describe('ObsidianLeavePlanWriter', () => {
   class TestWriter extends ObsidianLeavePlanWriter {
     beforeReplaceHook: ((file: string) => void) | null = null;
-    protected backupDir(): string { return backupRoot; }
-    protected beforeReplace(file: string): void { this.beforeReplaceHook?.(file); }
+    protected backupDir(): string {
+      return backupRoot;
+    }
+    protected beforeReplace(file: string): void {
+      this.beforeReplaceHook?.(file);
+    }
   }
   const planFile = () => path.join(vaultPath, '个人整理', '请假计划.md');
   const tmpFiles = () => fs.readdirSync(path.join(vaultPath, '个人整理')).filter((f) => f.includes('.tmp'));
@@ -140,6 +154,10 @@ describe('ObsidianLeavePlanWriter', () => {
     fs.rmSync(backupRoot, { recursive: true, force: true });
     fs.mkdirSync(path.join(vaultPath, '个人整理'), { recursive: true });
     fs.writeFileSync(planFile(), PLAN, { mode: 0o640 });
+    // `afterEach` unstubs everything, so the vault the suite pins is set again.
+    vi.stubEnv('OBSIDIAN_VAULT_PATH', vaultPath);
+    vi.stubEnv('OBSIDIAN_DAILY_NOTES_FOLDER', '');
+    vi.stubEnv('OBSIDIAN_DAILY_NOTES_FORMAT', '');
     vi.stubEnv('OBSIDIAN_VAULT_WRITE_ENABLED', 'true');
   });
   afterEach(() => vi.unstubAllEnvs());

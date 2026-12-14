@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { Controller, Get, UseGuards } from '@nestjs/common';
-import { JwtAuthGuard } from '../../../src/nest/auth/jwt-auth.guard';
-import { OptionalAuth, Public } from '../../../src/nest/auth/public.decorator';
+import { JwtAuthGuard } from '../../../src/nest/auth-core/jwt-auth.guard';
+import { OptionalAuth, Public } from '../../../src/nest/auth-core/public.decorator';
 import { collectRouteGuards } from '../../../src/nest/common/validate-route-guards';
+import { Controller, Get, UseGuards } from '@nestjs/common';
+
+import { describe, expect, it } from 'vitest';
 
 class DeclaredGuard {}
 
@@ -55,10 +56,7 @@ class ClassGuardController {
 
 function fakeApp(metatypes: unknown[]) {
   return {
-    get: () => new Map([[
-      {},
-      { controllers: new Map(metatypes.map((metatype, index) => [index, { metatype }])) },
-    ]]),
+    get: () => new Map([[{}, { controllers: new Map(metatypes.map((metatype, index) => [index, { metatype }])) }]]),
   };
 }
 

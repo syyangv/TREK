@@ -21,6 +21,17 @@ describe('vacayStore', () => {
       expect(state.stats.length).toBeGreaterThan(0);
       expect(state.loading).toBe(false);
     });
+
+    it('shows the spinner only for the first load, not when the plan is already there', async () => {
+      const first = useVacayStore.getState().loadAll();
+      expect(useVacayStore.getState().loading).toBe(true);
+      await first;
+
+      const again = useVacayStore.getState().loadAll();
+      expect(useVacayStore.getState().loading).toBe(false);
+      await again;
+      expect(useVacayStore.getState().plan?.id).toBe(1);
+    });
   });
 
   describe('FE-VACAY-002: toggleEntry()', () => {
@@ -123,6 +134,17 @@ describe('vacayStore', () => {
 
       // The MSW handler for PUT /addons/vacay/plan returns holidays_enabled: true
       expect(state.plan?.holidays_enabled).toBe(true);
+    });
+
+    it('keeps the saved weekend lock when the plan update fails', async () => {
+      await useVacayStore.getState().loadAll();
+      const savedPlan = useVacayStore.getState().plan;
+      expect(savedPlan?.block_weekends).toBe(true);
+      server.use(http.put('/api/addons/vacay/plan', () =>
+        HttpResponse.json({ error: 'Could not save the plan' }, { status: 500 })));
+
+      await expect(useVacayStore.getState().updatePlan({ block_weekends: false })).rejects.toThrow();
+      expect(useVacayStore.getState().plan).toBe(savedPlan);
     });
   });
 

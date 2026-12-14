@@ -1,5 +1,6 @@
+import { contentTypeFor, journeyInlineType } from '../../../../src/nest/storage/content-type';
+
 import { describe, it, expect } from 'vitest';
-import { contentTypeFor } from '../../../../src/nest/storage/content-type';
 
 describe('contentTypeFor', () => {
   it('CTYPE-001 maps common extensions, case-insensitively, and falls back to octet-stream', () => {
@@ -10,5 +11,18 @@ describe('contentTypeFor', () => {
     expect(contentTypeFor('files/archive.zip')).toBe('application/zip');
     expect(contentTypeFor('files/no-extension')).toBe('application/octet-stream');
     expect(contentTypeFor('files/weird.xyzzy')).toBe('application/octet-stream');
+  });
+});
+
+describe('journeyInlineType', () => {
+  it.each([
+    ['picture.apng', 'image/apng'],
+    ['picture.HEIF', 'image/heif'],
+    ['clip.M4V', 'video/mp4'],
+    ['clip.webm', 'video/webm'],
+    ['unknown.svg', undefined],
+    ['unknown.txt', undefined],
+  ] as const)('uses the inline media type for %s', (name, type) => {
+    expect(journeyInlineType(name)).toBe(type);
   });
 });

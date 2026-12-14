@@ -1,282 +1,250 @@
-import { useState } from 'react'
-import { FileText, MapPin, Pencil, Trash2 } from 'lucide-react'
-import MDancingTrek from '../../../components/MDancingTrek'
-import { RES_ICONS } from '../../../../components/Planner/DayPlanSidebar.constants'
-import { splitReservationDateTime, formatTime, cleanAmountText } from '../../../../utils/formatters'
-import { openFile } from '../../../../utils/fileDownload'
-import { useTranslation } from '../../../../i18n'
-import type { Reservation } from '../../../../types'
-import MConfirmSheet from '../../settings/MConfirmSheet'
-import { ConfirmationCode, Field, SectionHeader, StatusDot, TabScroller, TravelerAvatars, TravelerFilterRow } from './tabChrome'
-import { STATUS_COLOR, type MTabScreenProps } from './tabModel'
-import { groupTransports, orderedEndpoints, parseTransportMeta } from './transportsModel'
-import { BOOKING_TYPE_COLOR } from './bookingsModel'
+import { MapPin, Navigation } from 'lucide-react';
+import { useState } from 'react';
+import { BOOKING_TYPE_COLOR, hotelStayTimes } from '../../../../components/Planner/bookings/bookingsModel';
+import { useReservationCard } from '../../../../components/Planner/bookings/useReservationCard';
+import { RES_ICONS } from '../../../../components/Planner/DayPlanSidebar.constants';
+import { getNavigationTargets, openNavigationTarget } from '../../../../components/Planner/placeNavigation';
+import { useTranslation } from '../../../../i18n';
+import type { Reservation } from '../../../../types';
+import { orderedEndpoints, seatCells } from '../../../../utils/flightLegs';
+import { formatPriceText, formatTime } from '../../../../utils/formatters';
+import { filesFor } from '../../../../utils/reservationFiles';
+import MRouteAppsSheet from '../plan/MRouteAppsSheet';
+import {
+  CardActions,
+  CardDeleteSheet,
+  CardFiles,
+  CardNotes,
+  CardTitleButton,
+  CardTypeMarker,
+  CardWhenAndCode,
+  RESERVATION_CARD_SURFACE,
+} from './MReservationCardParts';
+import MReservationList from './MReservationList';
+import { reservationHeaderTint } from './reservationHeaderTint';
+import {
+  Field,
+  RESERVATION_FIELD_LABEL,
+  RESERVATION_FIELD_SURFACE,
+  ReservationPluginSlots,
+  TravelerAvatars,
+} from './tabChrome';
+import { STATUS_COLOR, type MTabScreenProps } from './tabModel';
+import { cardWhen, parseTransportMeta, timeRange } from './transportsModel';
 
-/**
- * Tab 2 — Buchungen. Real `planner.reservations` filtered to the non-transport
- * types (hotel / restaurant / event / tour / other), grouped Confirmed /
- * Pending. Shares the sort + metadata helpers with the transports tab. There is
- * no dedicated booking detail sheet yet, so a row (and the edit action) opens
- * the reservation edit modal — the convention MDaySheet already follows. Add /
- * import live in the shell header; edit + delete are gated on `reservation_edit`.
- */
 export default function MBookingsTab({ planner, shell }: MTabScreenProps) {
-  const { t, reservations, days } = planner
-  const [travelerFilter, setTravelerFilter] = useState<Set<number>>(new Set())
-  const allBookings = reservations.filter(r => !planner.TRANSPORT_TYPES.has(r.type))
-  const bookings = travelerFilter.size === 0 ? allBookings : allBookings.filter(r => (r.travelers || []).some(tv => travelerFilter.has(tv.user_id)))
-  const groups = groupTransports(bookings, days)
-  const canEdit = planner.can('reservation_edit', planner.trip)
-  const showTravelerFilter = planner.rosterState === 'collaborative' && allBookings.some(r => (r.travelers || []).length > 0)
-  const toggleTravelerFilter = (id: number) => setTravelerFilter(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n })
-
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
-  const toggle = (id: string) => setCollapsed(c => ({ ...c, [id]: !c[id] }))
-
-  const sections = [
-    { id: 'confirmed', label: t('reservations.confirmed'), rows: groups.confirmed },
-    { id: 'pending', label: t('reservations.pending'), rows: groups.pending },
-  ].filter(s => s.rows.length > 0)
+  const allBookings = planner.reservations.filter((r) => !planner.TRANSPORT_TYPES.has(r.type));
+  const canEdit = planner.can('reservation_edit', planner.trip);
 
   return (
-    <TabScroller>
-      {showTravelerFilter && (
-        <TravelerFilterRow
-          members={planner.tripMembers}
-          active={travelerFilter}
-          onToggle={toggleTravelerFilter}
-          onClear={() => setTravelerFilter(new Set())}
-          label={t('reservations.travelers.label')}
-          allLabel={t('common.all')}
+    <MReservationList
+      planner={planner}
+      reservations={allBookings}
+      kind="bookings"
+      renderRow={(res) => (
+        <BookingCard
+          key={res.id}
+          res={res}
+          planner={planner}
+          canEdit={canEdit}
+          compact={shell.bookingsCompact}
+          onView={() => shell.openSheet('transport', { reservationId: res.id })}
         />
       )}
-      {sections.length === 0 ? (
-        <div className="flex min-h-full flex-1 flex-col items-center justify-center px-8 py-10 text-center">
-          <MDancingTrek scene="bookings" className="mb-2" />
-          <p className="font-geist text-[0.8125rem] font-medium text-m-muted">{t('mobileTrip.bookingsEmpty')}</p>
-        </div>
-      ) : sections.map(section => (
-        <div key={section.id}>
-          <SectionHeader
-            label={section.label}
-            count={section.rows.length}
-            open={!collapsed[section.id]}
-            onToggle={() => toggle(section.id)}
-          />
-          {!collapsed[section.id] &&
-            section.rows.map(res => (
-              <BookingCard
-                key={res.id}
-                res={res}
-                planner={planner}
-                canEdit={canEdit}
-                compact={shell.bookingsCompact}
-              />
-            ))}
-        </div>
-      ))}
-    </TabScroller>
-  )
+    />
+  );
 }
 
-function BookingCard({ res, planner, canEdit, compact }: {
-  res: Reservation
-  planner: MTabScreenProps['planner']
-  canEdit: boolean
-  compact: boolean
+function BookingCard({
+  res,
+  planner,
+  canEdit,
+  compact,
+  onView,
+}: {
+  res: Reservation;
+  planner: MTabScreenProps['planner'];
+  canEdit: boolean;
+  /** A tap on the card: the booking's detail sheet, as a transport opens, and as on the desktop. */
+  onView: () => void;
+  compact: boolean;
 }) {
-  const { t, days } = planner
-  const { locale } = useTranslation()
-  const timeFormat = planner.settings.time_format || '24h'
-  const blurCodes = planner.settings.blur_booking_codes
-  const [codeRevealed, setCodeRevealed] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const { t, days } = planner;
+  const { locale } = useTranslation();
+  const timeFormat = planner.settings.time_format || '24h';
+  const card = useReservationCard(res, planner);
 
-  const meta = parseTransportMeta(res)
-  const TypeIcon = RES_ICONS[res.type as keyof typeof RES_ICONS] || RES_ICONS.other
-  const typeColor = BOOKING_TYPE_COLOR[res.type] || '#6b7280'
-  const confirmed = res.status === 'confirmed'
-  const dotColor = confirmed ? STATUS_COLOR.confirmed : STATUS_COLOR.pending
-  const tint = confirmed ? 'rgba(47,163,122,.10)' : 'rgba(232,161,58,.12)'
+  const meta = parseTransportMeta(res);
+  const TypeIcon = RES_ICONS[res.type as keyof typeof RES_ICONS] || RES_ICONS.other;
+  const typeColor = BOOKING_TYPE_COLOR[res.type] || '#6b7280';
+  const confirmed = res.status === 'confirmed';
+  const dotColor = confirmed ? STATUS_COLOR.confirmed : STATUS_COLOR.pending;
 
-  const isHotel = res.type === 'hotel'
-  const startDay = isHotel && res.accommodation_start_day_id
-    ? days.find(d => d.id === res.accommodation_start_day_id)
-    : res.day_id != null ? days.find(d => d.id === res.day_id) : undefined
-  const endDay = isHotel && res.accommodation_end_day_id
-    ? days.find(d => d.id === res.accommodation_end_day_id)
-    : res.end_day_id != null ? days.find(d => d.id === res.end_day_id) : undefined
+  const isHotel = res.type === 'hotel';
+  const startDay =
+    isHotel && res.accommodation_start_day_id
+      ? days.find((d) => d.id === res.accommodation_start_day_id)
+      : res.day_id != null
+        ? days.find((d) => d.id === res.day_id)
+        : undefined;
+  const endDay =
+    isHotel && res.accommodation_end_day_id
+      ? days.find((d) => d.id === res.accommodation_end_day_id)
+      : res.end_day_id != null
+        ? days.find((d) => d.id === res.end_day_id)
+        : undefined;
 
-  const startDt = splitReservationDateTime(res.reservation_time)
-  const endDt = splitReservationDateTime(res.reservation_end_time)
-  const fmtDate = (date: string) =>
-    new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, { day: 'numeric', month: 'short', timeZone: 'UTC' })
-  const dayLabel = (day: NonNullable<typeof startDay>) => day.title || t('dayplan.dayN', { n: day.day_number })
+  const eps = orderedEndpoints(res);
+  const hasEndpoints = eps.some((e) => e.role === 'from') && eps.some((e) => e.role === 'to');
 
-  const eps = orderedEndpoints(res)
-  const hasEndpoints = eps.some(e => e.role === 'from') && eps.some(e => e.role === 'to')
-
-  const metaCells: { label: string; value: string }[] = []
-  if (!hasEndpoints && meta.departure_airport) metaCells.push({ label: t('reservations.meta.from'), value: meta.departure_airport })
-  if (!hasEndpoints && meta.arrival_airport) metaCells.push({ label: t('reservations.meta.to'), value: meta.arrival_airport })
-  if (meta.platform) metaCells.push({ label: t('reservations.meta.platform'), value: meta.platform })
-  if (meta.seat) metaCells.push({ label: t('reservations.meta.seat'), value: meta.seat + (meta.class ? ` · ${meta.class}` : '') })
+  const metaCells: { label: string; value: string }[] = [];
+  if (!hasEndpoints && meta.departure_airport)
+    metaCells.push({ label: t('reservations.meta.from'), value: meta.departure_airport });
+  if (!hasEndpoints && meta.arrival_airport)
+    metaCells.push({ label: t('reservations.meta.to'), value: meta.arrival_airport });
+  if (meta.platform) metaCells.push({ label: t('reservations.meta.platform'), value: meta.platform });
+  metaCells.push(...seatCells(res, t('reservations.meta.seat'), meta.class ? ` · ${meta.class}` : ''));
   if (meta.price != null && meta.price !== '') {
-    metaCells.push({ label: t('reservations.price'), value: `${cleanAmountText(meta.price)}${meta.priceCurrency ? ` ${meta.priceCurrency}` : ''}` })
-  }
-  if (meta.check_in_time) {
     metaCells.push({
-      label: t('reservations.meta.checkIn'),
-      value: formatTime(meta.check_in_time, locale, timeFormat) + (meta.check_in_end_time ? ` – ${formatTime(meta.check_in_end_time, locale, timeFormat)}` : ''),
-    })
+      label: t('reservations.price'),
+      value: formatPriceText(meta.price, meta.priceCurrency, planner.trip?.currency, locale),
+    });
   }
-  if (meta.check_out_time) metaCells.push({ label: t('reservations.meta.checkOut'), value: formatTime(meta.check_out_time, locale, timeFormat) })
+  const stay = hotelStayTimes(res, meta);
+  // A hotel's times are its check-in and check-out; they come first, so a price
+  // or a seat cannot push them off the card.
+  const stayCells: { label: string; value: string }[] = [];
+  if (stay.checkIn) {
+    stayCells.push({
+      label: t('reservations.meta.checkIn'),
+      value: timeRange(stay.checkIn, stay.checkInEnd, locale, timeFormat),
+    });
+  }
+  if (stay.checkOut)
+    stayCells.push({ label: t('reservations.meta.checkOut'), value: formatTime(stay.checkOut, locale, timeFormat) });
+  metaCells.unshift(...stayCells);
 
-  const files = (planner.files || []).filter(
-    f => !f.deleted_at && (f.reservation_id === res.id || (f.linked_reservation_ids || []).includes(res.id)),
-  )
+  const files = filesFor(res, planner.files || []);
 
   const openEdit = () => {
-    if (!canEdit) return
-    planner.setEditingReservation(res)
-    planner.setShowReservationModal(true)
-  }
+    if (!canEdit) return;
+    planner.setEditingReservation(res);
+    planner.setShowReservationModal(true);
+  };
 
-  const timeValue = startDt.time
-    ? `${formatTime(startDt.time, locale, timeFormat)}${endDt.time ? ` – ${formatTime(endDt.time, locale, timeFormat)}` : ''}`
-    : '—'
-  const dayValue = startDay
-    ? `${dayLabel(startDay)}${endDay && endDay.id !== startDay.id ? ` – ${dayLabel(endDay)}` : ''}`
-    : startDt.date
-      ? fmtDate(startDt.date)
-      : '—'
+  const { dayValue, dayDate, dayRange, timeValue } = cardWhen(res, startDay, endDay, t, locale, timeFormat);
 
   return (
-    <div className="mt-2 overflow-hidden rounded-2xl border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)]">
+    <div className={RESERVATION_CARD_SURFACE}>
       {/* Header */}
-      <div className="flex items-center gap-[7px] border-b border-[color:var(--m-rowbr)] px-3 py-[10px]" style={{ background: tint }}>
-        <StatusDot color={dotColor} />
-        <button type="button" onClick={openEdit} className="flex min-w-0 flex-1 items-center gap-[7px] text-left">
-          <span className="inline-flex flex-none items-center gap-1 rounded-full border border-[color:var(--m-rowbr)] bg-m-card px-2 py-[2px] font-geist text-[0.5625rem] font-bold uppercase tracking-[.06em] text-m-muted">
-            <TypeIcon size={10} strokeWidth={2.2} style={{ color: typeColor }} />
-            {t(`reservations.type.${res.type}`)}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[0.78125rem] font-bold text-m-ink">{res.title}</span>
-          {!!res.needs_review && (
-            <span className="flex-none rounded-full bg-[rgba(232,161,58,.16)] px-2 py-[2px] font-geist text-[0.5rem] font-bold uppercase tracking-[.03em] text-[color:var(--m-st-pending)]">
-              {t('reservations.needsReview')}
-            </span>
-          )}
-        </button>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={openEdit}
-            aria-label={t('common.edit')}
-            className="flex h-[26px] w-[26px] flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted"
-          >
-            <Pencil size={12} strokeWidth={2} />
-          </button>
-        )}
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => setConfirmDelete(true)}
-            aria-label={t('common.delete')}
-            className="flex h-[26px] w-[26px] flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-m-muted"
-          >
-            <Trash2 size={12} strokeWidth={2} />
-          </button>
-        )}
+      <div
+        className="flex items-center gap-[7px] border-b border-[color:var(--m-rowbr)] px-3 py-[10px]"
+        style={{ background: reservationHeaderTint(dotColor) }}
+      >
+        <CardTypeMarker icon={TypeIcon} color={typeColor} />
+        <CardTitleButton res={res} onOpen={onView} t={t} />
+        {canEdit && <CardActions title={res.title} onEdit={openEdit} onDelete={card.askDelete} t={t} />}
       </div>
 
       {/* Body — split around the booking code so the reveal can be its own
           control instead of a click handler buried inside the card button. */}
       {!compact && (
         <div className="px-3 pb-3 pt-[9px]">
-          <button type="button" onClick={openEdit} className="block w-full text-left">
-            <div className="flex gap-2">
-              <Field label={t('reservations.date')} className="flex-[1.4]">{dayValue}</Field>
-              <Field label={t('reservations.time')} className="flex-1" tabular>{timeValue}</Field>
-            </div>
-          </button>
+          <CardWhenAndCode
+            dayValue={dayValue}
+            dayDate={dayDate}
+            dayRange={dayRange}
+            timeValue={timeValue}
+            code={res.confirmation_number}
+            card={card}
+            onOpen={onView}
+            t={t}
+          />
 
-          {res.confirmation_number && (
-            <ConfirmationCode
-              code={res.confirmation_number}
-              label={t('reservations.confirmationCode')}
-              blurred={!!blurCodes && !codeRevealed}
-              onToggle={blurCodes ? () => setCodeRevealed(v => !v) : undefined}
-            />
-          )}
-
-          <button type="button" onClick={openEdit} className="block w-full text-left">
+          <button type="button" onClick={onView} className="block w-full text-start">
             {metaCells.length > 0 && (
-              <div className="mt-2 flex gap-2">
+              <div className="mt-2 flex flex-wrap gap-2">
                 {metaCells.slice(0, 3).map((c, i) => (
-                  <Field key={i} label={c.label} className="flex-1">{c.value}</Field>
+                  <Field key={i} label={c.label} className="flex-[1_1_6.5rem]">
+                    {c.value}
+                  </Field>
                 ))}
               </div>
             )}
 
-            <TravelerAvatars travelers={res.travelers || []} label={t('reservations.travelers.label')} />
-
-            {res.location && (
-              <div className="mt-2 flex items-center gap-[6px] rounded-[10px] border border-[color:var(--m-rowbr)] bg-m-card px-[10px] py-[7px]">
-                <MapPin size={12} strokeWidth={2} className="flex-none text-m-muted" />
-                <span className="truncate text-[0.71875rem] font-semibold text-m-ink">{res.location}</span>
-              </div>
-            )}
-
-            {res.notes && (
-              <div className="mt-2 rounded-[10px] border border-[color:var(--m-rowbr)] bg-m-card px-[10px] py-2">
-                <p className="whitespace-pre-wrap font-geist text-[0.6875rem] leading-[1.5] text-m-muted">{res.notes}</p>
-              </div>
-            )}
-
-            {files.length > 0 && (
-              <div className="mt-2">
-                <div className="mb-[3px] font-geist text-[0.5625rem] font-bold uppercase tracking-[.08em] text-m-faint">
-                  {t('files.title')}
-                </div>
-                <div className="flex flex-col gap-1">
-                  {/* A span with a button role, not a <button>: the whole card body
-                      is already one, and buttons cannot nest. */}
-                  {files.map(f => (
-                    <span
-                      key={f.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={e => { e.stopPropagation(); openFile(f.url, f.original_name) }}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openFile(f.url, f.original_name) } }}
-                      className="flex items-center gap-[6px] rounded-[10px] border border-[color:var(--m-rowbr)] bg-m-card px-[10px] py-[7px]"
-                    >
-                      <FileText size={12} strokeWidth={2} className="flex-none text-m-muted" />
-                      <span className="truncate font-geist text-[0.65625rem] font-semibold text-m-muted">{f.original_name}</span>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
+            <TravelerAvatars travelers={res.travelers || []} label={t('reservations.travelers.label')} inset />
           </button>
+
+          <CardLocation location={res.location} />
+
+          {res.notes?.trim() && (
+            <button type="button" onClick={onView} className="block w-full text-start">
+              <CardNotes notes={res.notes} label={t('reservations.notes')} />
+            </button>
+          )}
+
+          <CardFiles files={files} card={card} t={t} />
         </div>
       )}
+      {!compact && <ReservationPluginSlots tripId={planner.tripId} reservationId={res.id} />}
 
-      <MConfirmSheet
-        open={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        title={t('reservations.confirm.deleteTitle')}
-        message={t('reservations.confirm.deleteBody', { name: res.title })}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onConfirm={() => {
-          setConfirmDelete(false)
-          Promise.resolve(planner.handleDeleteReservation(res.id)).catch(() =>
-            planner.toast.error(t('reservations.toast.deleteError')),
-          )
-        }}
-      />
+      <CardDeleteSheet title={res.title} card={card} t={t} />
     </div>
-  )
+  );
+}
+
+/**
+ * Where the booking is (the hotel, the rental desk): a tap opens directions to
+ * it, as the address of a place does, in the traveller's map app or with the
+ * same choice of apps.
+ */
+function CardLocation({ location }: { location: string | null | undefined }) {
+  const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const text = location?.trim();
+  if (!text) return null;
+  const targets = getNavigationTargets({
+    name: text,
+    address: text,
+    lat: null,
+    lng: null,
+    google_place_id: null,
+    google_ftid: null,
+  });
+  const openDirections = () => {
+    if (targets.length === 1) openNavigationTarget(targets[0]);
+    else if (targets.length > 1) setMenuOpen(true);
+  };
+  return (
+    <div className="mt-2">
+      <div className={RESERVATION_FIELD_LABEL}>{t('reservations.locationAddress')}</div>
+      <button
+        type="button"
+        onClick={openDirections}
+        disabled={targets.length === 0}
+        aria-label={`${t('inspector.navigation')}: ${text}`}
+        aria-haspopup={targets.length > 1 ? 'dialog' : undefined}
+        aria-expanded={targets.length > 1 ? menuOpen : undefined}
+        className={`${RESERVATION_FIELD_SURFACE} flex w-full items-center gap-[6px] px-[10px] py-1.5 text-start`}
+      >
+        <MapPin size={12} strokeWidth={2} className="flex-none text-m-muted" />
+        <span dir="auto" className="min-w-0 flex-1 truncate font-semibold text-m-ink">
+          {text}
+        </span>
+        {targets.length > 0 && (
+          <Navigation size={12} strokeWidth={2} aria-hidden="true" className="flex-none text-m-muted" />
+        )}
+      </button>
+      {menuOpen && (
+        <MRouteAppsSheet
+          open
+          targets={targets}
+          openTarget={openNavigationTarget}
+          onClose={() => setMenuOpen(false)}
+          title={t('inspector.openWith')}
+          t={t}
+        />
+      )}
+    </div>
+  );
 }

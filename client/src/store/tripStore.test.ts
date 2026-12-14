@@ -1,4 +1,4 @@
-// FE-TSTORE-001 to FE-TSTORE-021 (trip-scoped root store: load, hydrate, refresh, mutate)
+// FE-TSTORE-001 to FE-TSTORE-022 (trip-scoped root store: load, hydrate, refresh, mutate)
 import { http, HttpResponse } from 'msw';
 import { server } from '../../tests/helpers/msw/server';
 import { resetAllStores, seedStore } from '../../tests/helpers/store';
@@ -98,6 +98,7 @@ describe('tripStore', () => {
         selectedDayId: 1,
         placesFilter: 'unplanned',
         placesCategoryFilter: new Set(['3']),
+        planMapViewport: { tripId: 1, south: 1, west: 1, north: 2, east: 2 },
         error: 'stale error',
       });
 
@@ -117,6 +118,8 @@ describe('tripStore', () => {
       expect(state.selectedDayId).toBeNull();
       expect(state.placesFilter).toBe('all');
       expect(state.placesCategoryFilter.size).toBe(0);
+      // The next trip's search must not lean on where this trip's map was.
+      expect(state.planMapViewport).toBeNull();
       expect(state.error).toBeNull();
       // Global lookups survive a trip switch.
       expect(state.tags.map(t => t.id)).toEqual([5]);
@@ -199,6 +202,32 @@ describe('tripStore', () => {
       expect(state.reservations).toEqual([]);
       expect(state.files).toEqual([]);
       expect(state.error).toBeNull();
+    });
+
+    it('FE-TSTORE-005b: a trip with Lists switched off opens without its packing and todos', async () => {
+      server.use(
+        http.get('/api/trips/1/days', () => HttpResponse.json({ days: [] })),
+        http.get('/api/trips/1/packing', () => HttpResponse.json({ error: 'Lists addon is not enabled' }, { status: 404 })),
+        http.get('/api/trips/1/todo', () => HttpResponse.json({ error: 'Lists addon is not enabled' }, { status: 404 })),
+      );
+
+      await useTripStore.getState().loadTrip(1);
+
+      const state = useTripStore.getState();
+      expect(state.trip?.id).toBe(1);
+      expect(state.packingItems).toEqual([]);
+      expect(state.todoItems).toEqual([]);
+      expect(state.error).toBeNull();
+    });
+
+    it('FE-TSTORE-005c: any other packing failure still fails the load, as before', async () => {
+      server.use(
+        http.get('/api/trips/1/days', () => HttpResponse.json({ days: [] })),
+        http.get('/api/trips/1/packing', () => HttpResponse.json({ error: 'boom' }, { status: 500 })),
+      );
+
+      await expect(useTripStore.getState().loadTrip(1)).rejects.toThrow();
+      expect(useTripStore.getState().trip).toBeNull();
     });
 
     it('FE-TSTORE-006: falls back to the cached tags and categories when their endpoints fail', async () => {
@@ -411,6 +440,29 @@ describe('tripStore', () => {
       await expect(useTripStore.getState().updateTrip(1, { title: 'New' })).rejects.toThrow('Not the owner');
       expect(useTripStore.getState().trip?.title).toBe('Old');
     });
+
+    it('FE-TSTORE-022: new dates nudge the planner to reload its stays, a rename does not', async () => {
+      const refreshes = vi.fn();
+      window.addEventListener('accommodations:refresh', refreshes);
+      try {
+        seedStore(useTripStore, { trip: buildTrip({ id: 1, title: 'Week', start_date: '2025-06-01', end_date: '2025-06-07' }) });
+        let answer = buildTrip({ id: 1, title: 'Renamed', start_date: '2025-06-01', end_date: '2025-06-07' });
+        server.use(
+          http.put('/api/trips/1', () => HttpResponse.json({ trip: answer })),
+          http.get('/api/trips/1/days', () => HttpResponse.json({ days: [] })),
+        );
+
+        await useTripStore.getState().updateTrip(1, { title: 'Renamed' });
+        expect(refreshes).not.toHaveBeenCalled();
+
+        // A stay on a day the shorter range removed is gone on the server.
+        answer = buildTrip({ id: 1, title: 'Renamed', start_date: '2025-06-01', end_date: '2025-06-05' });
+        await useTripStore.getState().updateTrip(1, { end_date: '2025-06-05' });
+        expect(refreshes).toHaveBeenCalledTimes(1);
+      } finally {
+        window.removeEventListener('accommodations:refresh', refreshes);
+      }
+    });
   });
 
   describe('addTag', () => {
@@ -490,6 +542,19 @@ describe('tripStore', () => {
       });
 
       expect(listener).toHaveBeenCalledTimes(1);
+      window.removeEventListener('accommodations:refresh', listener);
+    });
+
+    it('FE-TSTORE-019d: asks the planner to reload accommodations when a place or a stay is deleted elsewhere', () => {
+      // A deleted place takes the night booked at it along, and the stays live in the planner.
+      seedStore(useTripStore, { places: [buildPlace({ id: 500, trip_id: 1 })] });
+      const listener = vi.fn();
+      window.addEventListener('accommodations:refresh', listener);
+
+      useTripStore.getState().handleRemoteEvent({ type: 'place:deleted', placeId: 500 });
+      useTripStore.getState().handleRemoteEvent({ type: 'accommodation:deleted', accommodationId: 70 });
+
+      expect(listener).toHaveBeenCalledTimes(2);
       window.removeEventListener('accommodations:refresh', listener);
     });
 

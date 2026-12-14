@@ -1,32 +1,38 @@
-import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { rtlTextAlias } from './rtlTextAlias.js';
+import { defineConfig } from 'vitest/config';
+import { plyrSpriteAlias } from './plyrSpriteAlias.js';
+
+const UI_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+
+/** The Workbox virtual module is Vite's; the tests hand back a stub instead. */
+const pwaRegisterAlias = {
+  find: 'virtual:pwa-register/react',
+  replacement: fileURLToPath(new URL('./tests/mocks/pwaRegister.ts', import.meta.url)),
+};
 
 export default defineConfig({
+  define: { __TREK_UI_VERSION__: JSON.stringify(UI_VERSION) },
   plugins: [react()],
-  resolve: {
-    alias: {
-      // The PWA plugin is intentionally absent from Vitest. Resolve its virtual
-      // React entrypoint to a deterministic no-op implementation instead.
-      'virtual:pwa-register/react': fileURLToPath(new URL('./tests/mocks/pwaRegister.ts', import.meta.url)),
-    },
-  },
   test: {
-    alias: [rtlTextAlias],
+    alias: [plyrSpriteAlias, pwaRegisterAlias],
     root: '.',
     globals: true,
+    // Vitest 5 clears every mock's call history before each test; keep 4's behaviour.
+    clearMocks: false,
     environment: './tests/environment/jsdom-native-abort.ts',
-    include: [
-      'tests/**/*.test.{ts,tsx}',
-      'src/**/*.test.{ts,tsx}',
-    ],
+    include: ['tests/**/*.test.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],
     setupFiles: ['tests/setup.ts'],
     testTimeout: 15000,
     hookTimeout: 15000,
     pool: 'forks',
-    silent: false,
-    reporters: ['verbose'],
+    // Console output is kept for failing tests and dropped for passing ones: a
+    // green run used to print ~30k lines of MSW and act() warnings. `default`
+    // prints one line per file and the full detail only for failures; on CI the
+    // github-actions reporter adds inline annotations on the PR.
+    silent: 'passed-only',
+    reporters: process.env.CI ? ['default', 'github-actions'] : ['default'],
     coverage: {
       provider: 'v8',
       reporter: ['lcov', 'text'],

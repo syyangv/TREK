@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '../../../helpers/render'
+import { useSettingsStore } from '../../../../src/store/settingsStore'
+import { isBlurred } from '../../../helpers/bookingCodeBlur'
 import {
   ConnRow, HotelConnRow, NoteRow, PlaceRow, PlanScheduleRow, ReorderStack, TransitRow, TransportRow,
 } from '../../../../src/mobile/screens/trip/plan/MPlanTimelineRows'
@@ -7,7 +9,7 @@ import type { TransitMeta, TransportEntry } from '../../../../src/mobile/screens
 import type { PluginDayScheduleItem } from '../../../../src/api/client'
 import type { Assignment, DayNote, Place, Reservation, RouteSegment, TranslationFn } from '../../../../src/types'
 
-// FE-MOB-PLROW-001 to FE-MOB-PLROW-041
+// FE-MOB-PLROW-001 to FE-MOB-PLROW-044
 
 // Same echo strategy as tests/helpers/mobileTrip: assertions stay on keys, not copy.
 const t: TranslationFn = (key, params) =>
@@ -84,10 +86,8 @@ describe('PlaceRow', () => {
     fullPlace: undefined,
     linkedReservations: [],
     chrome: chrome(),
-    reorder: REORDER,
     onOpen: vi.fn(),
-    onEdit: vi.fn(),
-    onRemove: vi.fn(),
+    onActions: vi.fn(),
   }
 
   it('FE-MOB-PLROW-004: shows name, formatted time and the address subtitle', () => {
@@ -157,22 +157,15 @@ describe('PlaceRow', () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('FE-MOB-PLROW-012: edit mode swaps the avatar for edit/remove circles plus the reorder slot', () => {
-    const onEdit = vi.fn()
-    const onRemove = vi.fn()
+  it('FE-MOB-PLROW-012: the edit-mode menu trigger keeps place inspection separate', () => {
+    const onActions = vi.fn()
     const onOpen = vi.fn()
     render(
-      <PlaceRow {...props} chrome={chrome(true)} onEdit={onEdit} onRemove={onRemove} onOpen={onOpen} />,
+      <PlaceRow {...props} chrome={chrome(true)} onActions={onActions} onOpen={onOpen} />,
     )
 
-    expect(screen.getByTestId('reorder')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByLabelText('common.edit'))
-    fireEvent.click(screen.getByLabelText('planner.removeFromDay'))
-
-    expect(onEdit).toHaveBeenCalledTimes(1)
-    expect(onRemove).toHaveBeenCalledTimes(1)
-    // the circles stop propagation so the row does not also open
+    fireEvent.click(screen.getByRole('button', { name: 'mobileNav.more: Museum' }))
+    expect(onActions).toHaveBeenCalledTimes(1)
     expect(onOpen).not.toHaveBeenCalled()
   })
 })
@@ -184,14 +177,14 @@ describe('TransportRow', () => {
     metadata: { airline: 'Lufthansa', flight_number: 'LH714', departure_airport: 'MUC', arrival_airport: 'HND' },
   } as unknown as TransportEntry
 
-  const base = { dayId: 2, chrome: chrome(), reorder: REORDER, onOpen: vi.fn() }
+  const base = { dayId: 2, chrome: chrome(), onOpen: vi.fn() }
 
   it('FE-MOB-PLROW-013: shows a single-day booking as a start–end range with the flight subtitle', () => {
     const { container } = render(<TransportRow {...base} res={FLIGHT} />)
 
     expect(screen.getByText('LH 714 to Tokyo')).toBeInTheDocument()
     expect(container.textContent).toContain('08:15 – 18:40')
-    expect(screen.getByText('Lufthansa · LH714 · MUC → HND')).toBeInTheDocument()
+    expect(screen.getByText('Lufthansa, LH714, MUC → HND')).toBeInTheDocument()
   })
 
   it('FE-MOB-PLROW-014: a multi-day span shows only the day-relevant time', () => {
@@ -232,7 +225,7 @@ describe('TransportRow', () => {
     } as unknown as TransportEntry
     render(<TransportRow {...base} res={train} />)
 
-    expect(screen.getByText('ICE 599 · Gl. 7 · Sitz 21A')).toBeInTheDocument()
+    expect(screen.getByText('ICE 599, reservations.meta.platform 7, reservations.meta.seat 21A')).toBeInTheDocument()
   })
 
   it('FE-MOB-PLROW-018: an untimed booking of an unknown type still renders its title', () => {
@@ -252,10 +245,14 @@ describe('TransportRow', () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
-  it('FE-MOB-PLROW-020: edit mode shows the reorder slot instead of the avatar', () => {
-    render(<TransportRow {...base} res={FLIGHT} chrome={chrome(true)} />)
+  it('FE-MOB-PLROW-020: edit mode opens the booking actions from a separate button', () => {
+    const onActions = vi.fn()
+    const onOpen = vi.fn()
+    render(<TransportRow {...base} res={FLIGHT} chrome={chrome(true)} onActions={onActions} onOpen={onOpen} />)
 
-    expect(screen.getByTestId('reorder')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'mobileNav.more: LH 714 to Tokyo' }))
+    expect(onActions).toHaveBeenCalledOnce()
+    expect(onOpen).not.toHaveBeenCalled()
   })
 })
 
@@ -325,6 +322,18 @@ describe('TransitRow', () => {
     expect(screen.getByText('transit.min:1 · transit.walkTo:Hotel')).toBeInTheDocument()
   })
 
+  it('FE-MOB-PLROW-046: the expanded legs show every stop name in full and each ride arrival time (#3139)', () => {
+    const { container } = render(<TransitRow {...base} open />)
+
+    const ride = screen.getByText('Shibuya Sta. → Asakusa Sta.')
+    expect(ride).not.toHaveClass('truncate')
+    expect(ride).toHaveClass('break-words')
+    expect(screen.getByText('transit.min:4 · transit.walkTo:Shibuya Sta.')).not.toHaveClass('truncate')
+    expect(screen.getByText('10:30')).toBeInTheDocument()
+    // the departure keeps its place beside the arrival
+    expect(container.textContent).toContain('10:05')
+  })
+
   it('FE-MOB-PLROW-024: tapping the header toggles the row', () => {
     const onToggle = vi.fn()
     render(<TransitRow {...base} open={false} onToggle={onToggle} />)
@@ -369,9 +378,17 @@ describe('TransitRow', () => {
     render(<TransitRow {...base} open={false} chrome={chrome(true)} onOpenJourney={onOpenJourney} />)
 
     expect(screen.getByTestId('reorder')).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('common.edit'))
+    fireEvent.click(screen.getByRole('button', { name: 'transit.journey' }))
 
     expect(onOpenJourney).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-PLROW-026b: a journey that now arrives after the next city walk starts says so under its strip (CW-08)', () => {
+    const { rerender } = render(<TransitRow {...base} open={false} late={{ walk: 'Harbour', time: '13:00' }} />)
+    expect(screen.getByTestId('transit-walk-late')).toHaveTextContent('Arrives after Harbour starts at 13:00')
+
+    rerender(<TransitRow {...base} open={false} late={null} />)
+    expect(screen.queryByTestId('transit-walk-late')).not.toBeInTheDocument()
   })
 })
 
@@ -380,7 +397,10 @@ describe('ConnRow', () => {
     const { container } = render(<ConnRow seg={SEG} />)
 
     expect(screen.getByText('14 min')).toBeInTheDocument()
-    expect(screen.getByText('· 5.4 km')).toBeInTheDocument()
+    // The distance sits in the same pill as the time, with no dot between them.
+    expect(screen.getByText('5.4 km')).toBeInTheDocument()
+    expect(screen.getByText('14 min').parentElement).toBe(screen.getByText('5.4 km').parentElement)
+    expect(container.textContent).not.toContain('·')
     expect(container.querySelector('button')).toBeNull()
   })
 
@@ -438,7 +458,7 @@ describe('HotelConnRow', () => {
 
     expect(top.children[0].textContent).toBe('Hotel Sacher')
     expect(top.children[1].textContent).toContain('14 min')
-    expect(top.children[1].textContent).toContain('· 5.4 km')
+    expect(top.children[1].textContent).toContain('5.4 km')
     unmount()
 
     const bottom = render(<HotelConnRow seg={SEG} name="Hotel Sacher" placement="bottom" />)
@@ -463,6 +483,23 @@ describe('HotelConnRow', () => {
     expect(screen.getByText('1 h 5 min')).toBeInTheDocument()
     expect(screen.queryByText('14 min')).not.toBeInTheDocument()
   })
+
+  it('FE-MOB-PLROW-045: the leg is a button when it can be tapped, the stay name stays text', () => {
+    const onTap = vi.fn()
+    render(<HotelConnRow seg={SEG} name="Hotel Sacher" placement="bottom" onTap={onTap} />)
+
+    const button = screen.getByRole('button')
+    expect(button.textContent).toContain('14 min')
+    expect(button.textContent).not.toContain('Hotel Sacher')
+    fireEvent.click(button)
+    expect(onTap).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-PLROW-046: without a tap handler nothing on the row is a button', () => {
+    render(<HotelConnRow seg={SEG} name="Hotel Sacher" placement="top" />)
+
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
 })
 
 describe('NoteRow', () => {
@@ -479,8 +516,8 @@ describe('NoteRow', () => {
 
     expect(screen.getByText('09:30')).toBeInTheDocument()
     expect(screen.getByText('Buy museum tickets')).toBeInTheDocument()
-    // Two separate blocks since #1629: the extra title lines are plain text, the
-    // detail is rendered Markdown, so they cannot be joined into one string.
+    // Two separate blocks since #1629: the extra title lines and the detail are
+    // each rendered Markdown, so they cannot be joined into one string.
     expect(screen.getByText('Cash only')).toBeInTheDocument()
     expect(screen.getByText('at the kiosk')).toBeInTheDocument()
   })
@@ -529,5 +566,53 @@ describe('NoteRow', () => {
 
     fireEvent.click(screen.getByText('Buy museum tickets'))
     expect(onEdit).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-PLROW-045: extra title lines keep their line breaks and turn a pasted URL into a link (#2576)', () => {
+    const url = 'https://www.google.com/maps/place/Museum/@48.1371079,11.5753822,17z/data=!3m1!4b1!4m6!3m5!1s0x0'
+    const { container } = render(<NoteRow {...base} note={note({ text: `Museum
+Open at nine
+${url}`, time: null })} />)
+
+    expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url)
+    // remark-breaks turns the kept newline into a <br>; joined with a space it would not be there.
+    expect(container.querySelector('.collab-note-md br')).not.toBeNull()
+  })
+})
+
+// ── Blur booking codes on the plan row (#2457) ────────────────────────────────
+
+describe('PlaceRow blur booking codes (#2457)', () => {
+  const props = {
+    assignment: assignment(),
+    fullPlace: undefined,
+    chrome: chrome(),
+    onOpen: vi.fn(),
+    onActions: vi.fn(),
+  }
+  const blurOn = (on: boolean) =>
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, blur_booking_codes: on } })
+
+  it('FE-MOB-PLROW-042: the booking code in the row subtitle is blurred while the setting is on', () => {
+    blurOn(true)
+    const linkedRes = { id: 31, status: 'confirmed', confirmation_number: 'ROW-SECRET' } as unknown as Reservation
+    render(<PlaceRow {...props} linkedReservations={[linkedRes]} />)
+    expect(isBlurred(screen.getByText(/ROW-SECRET/))).toBe(true)
+  })
+
+  it('FE-MOB-PLROW-043: the extra booking lines of a stop with several bookings blur their codes too', () => {
+    blurOn(true)
+    const first = { id: 31, title: 'Lunch', status: 'confirmed', confirmation_number: 'ROW-ONE' } as unknown as Reservation
+    const second = { id: 32, title: 'Tour', status: 'pending', confirmation_number: 'ROW-TWO' } as unknown as Reservation
+    render(<PlaceRow {...props} linkedReservations={[first, second]} />)
+    expect(isBlurred(screen.getByText(/ROW-ONE/))).toBe(true)
+    expect(isBlurred(screen.getByText(/ROW-TWO/))).toBe(true)
+  })
+
+  it('FE-MOB-PLROW-044: with the setting off the code stays plain', () => {
+    blurOn(false)
+    const linkedRes = { id: 31, status: 'confirmed', confirmation_number: 'ROW-PLAIN' } as unknown as Reservation
+    render(<PlaceRow {...props} linkedReservations={[linkedRes]} />)
+    expect(isBlurred(screen.getByText(/ROW-PLAIN/))).toBe(false)
   })
 })

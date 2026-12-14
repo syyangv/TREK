@@ -1,10 +1,13 @@
-// FE-MOB-JDET-001 to FE-MOB-JDET-037
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+// FE-MOB-JDET-001 to FE-MOB-JDET-055
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
+import { setSizeClass } from '../../../helpers/sizeClass';
 import { render, screen, fireEvent, waitFor, act } from '../../../helpers/render';
 import MJourneyDetail from '../../../../src/mobile/screens/journey/MJourneyDetail';
+import { setTabHeadSlot } from '../../../../src/mobile/screens/trip/tabHeadSlot';
 import { addonsApi, journeyApi, memoriesApi } from '../../../../src/api/client';
 import { useJourneyStore } from '../../../../src/store/journeyStore';
 import { useAuthStore } from '../../../../src/store/authStore';
+import { useAddonStore } from '../../../../src/store/addonStore';
 import type { GalleryPhoto, JourneyDetail, JourneyEntry } from '../../../../src/store/journeyStore';
 
 const mocks = vi.hoisted(() => ({
@@ -29,10 +32,14 @@ vi.mock('../../../../src/components/Journey/JourneyMapAuto', async () => {
     }));
     const entries = props.entries as { id: string }[];
     const onMarkerClick = props.onMarkerClick as ((id: string) => void) | undefined;
+    const onMarkerCardClick = props.onMarkerCardClick as ((id: string) => void) | undefined;
     return (
       <div data-testid="journey-map" data-active={String(props.activeMarkerId ?? '')} data-dark={String(props.dark)}>
         {entries.map(e => (
           <button key={e.id} type="button" onClick={() => onMarkerClick?.(e.id)}>{`marker-${e.id}`}</button>
+        ))}
+        {onMarkerCardClick && entries.map(e => (
+          <button key={`card-${e.id}`} type="button" onClick={() => onMarkerCardClick(e.id)}>{`marker-card-${e.id}`}</button>
         ))}
       </div>
     );
@@ -69,10 +76,21 @@ vi.mock('../../../../src/mobile/screens/journey/MJourneyEntrySheet', () => ({
   },
 }));
 
+vi.mock('../../../../src/components/Dawarich/DawarichSuggestionsPanel', () => ({
+  default: () => <div data-testid="dawarich-panel" />,
+}));
+
 vi.mock('../../../../src/mobile/screens/journey/MJourneySettingsSheet', () => ({
   default: (props: Record<string, unknown>) => {
     mocks.captured.settings = props;
     return <div data-testid="settings-sheet" />;
+  },
+}));
+
+vi.mock('../../../../src/mobile/screens/journey/MJourneyDayImportSheet', () => ({
+  default: (props: Record<string, unknown>) => {
+    mocks.captured.dayImport = props;
+    return <div data-testid="day-import-sheet" />;
   },
 }));
 
@@ -172,19 +190,39 @@ function buildHook(over: Record<string, unknown> = {}): Record<string, unknown> 
     hideSkeletons: false,
     setHideSkeletons: vi.fn(),
     sidebarMapItems: (current?.entries ?? []).map(e => ({ id: String(e.id), lat: 1, lng: 2, title: e.title ?? '' })),
+    // The recorded days (JRN-01) and the day take-over (JRN-02): closed, their sheets have suites of their own.
+    recordings: { byDate: new Map(), bySource: { dawarich: new Map(), gpx: new Map() }, dialog: null, open: vi.fn() },
+    gpxImport: { busy: false, importDayFile: vi.fn(), removeDay: vi.fn() },
+    canImportGpx: false,
+    comments: { byEntry: new Map(), canModerate: false, add: vi.fn(), setHidden: vi.fn(), remove: vi.fn() },
+    canTakeOverRecording: false,
+    dayImport: { open: vi.fn(), dialog: null },
+    dayImportDates: [],
+    dawarichByDate: new Map(),
+    // Preparing the recorded days (JRN-03): not read, so no day is marked and the settings get no switch.
+    recordingPrep: { prep: null, dayPrep: () => null },
     loadJourney: vi.fn(),
     updateEntry: vi.fn(async () => {}),
     deleteEntry: vi.fn(async () => {}),
     uploadPhotos: vi.fn(async () => ({ succeeded: [], failed: [] })),
+    addPickedProviderPhotos: vi.fn(async () => {}),
+    addEntryProviderPhotos: vi.fn(async () => {}),
     ...over,
   };
 }
 
-function setup(over: Record<string, unknown> = {}) {
+function setup(over: Record<string, unknown> = {}, entries?: string[]) {
   mocks.detail = buildHook(over);
-  const view = render(<MJourneyDetail />);
+  const view = render(<MJourneyDetail />, entries ? { initialEntries: entries } : undefined);
   return { ...view, hook: mocks.detail };
 }
+
+/**
+ * Opening the upload the way the shell does since the Gallery took over the
+ * dock's FAB: the button asks through `?create=photo`, the screen answers. The
+ * header no longer carries an upload button of its own — one screen, one upload.
+ */
+const UPLOAD_URL = ['/journey/1?create=photo'];
 
 const journeyStoreInitial = useJourneyStore.getState();
 let uploadGalleryPhotos: ReturnType<typeof vi.fn>;
@@ -206,14 +244,33 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   useJourneyStore.setState(journeyStoreInitial, true);
+  useAddonStore.setState({ addons: [] });
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('MJourneyDetail', () => {
-  it('FE-MOB-JDET-001: shows a spinner while the journey is loading', () => {
+  it('FE-MOB-JDET-049: a folded Duo on its side (540px high) gets the compact cards, so the map keeps its room', () => {
+    const real = window.matchMedia;
+    // Height queries answered for a window 540px high; the rest as the setup answers them.
+    const tall = (query: string): MediaQueryList => {
+      const max = /\(\s*max-height:\s*(\d+)px\s*\)/.exec(query);
+      const list = real(query);
+      return max ? ({ ...list, matches: 540 <= Number(max[1]), media: query } as MediaQueryList) : list;
+    };
+    window.matchMedia = tall;
+    onTestFinished(() => { window.matchMedia = real; });
+    // At 720 by 540 it is the wide size class too, whose large cards must not win.
+    setSizeClass('wide');
+    setup();
+    expect(document.querySelector('.h-\\[112px\\]')).toBeInTheDocument();
+    expect(document.querySelector('.h-\\[152px\\]')).not.toBeInTheDocument();
+    expect(document.querySelector('.h-\\[196px\\]')).not.toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-001: shows placeholders while the journey is loading', () => {
     setup({ loading: true, current: null });
-    expect(document.querySelector('.animate-spin')).toBeInTheDocument();
+    expect(document.querySelector('[data-skeleton]')).toBeInTheDocument();
     expect(screen.queryByTestId('journey-map')).not.toBeInTheDocument();
   });
 
@@ -238,10 +295,10 @@ describe('MJourneyDetail', () => {
     expect(hook.setEditingEntry).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
   });
 
-  it('FE-MOB-JDET-005: tapping an off-centre card focuses it on the map instead of opening it', () => {
+  it('FE-MOB-JDET-005: tapping an off-centre card opens it and focuses it on the map', () => {
     const { hook } = setup();
     fireEvent.click(screen.getByText('Kyoto'));
-    expect(hook.setEditingEntry).not.toHaveBeenCalled();
+    expect(hook.setEditingEntry).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
     expect(mocks.focusMarker).toHaveBeenCalledWith('2');
     expect(screen.getByTestId('journey-map')).toHaveAttribute('data-active', '2');
   });
@@ -250,6 +307,12 @@ describe('MJourneyDetail', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'marker-2' }));
     expect(screen.getByTestId('journey-map')).toHaveAttribute('data-active', '2');
+  });
+
+  it('FE-MOB-JDET-046: a tap on a marker card opens that entry in the sheet (#2885)', () => {
+    const { hook } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'marker-card-2' }));
+    expect(hook.setEditingEntry).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
   });
 
   it('FE-MOB-JDET-007: a marker without a matching entry leaves the selection alone', () => {
@@ -275,6 +338,22 @@ describe('MJourneyDetail', () => {
     expect(hook.setView).toHaveBeenCalledWith('gallery');
     fireEvent.click(screen.getByRole('button', { name: /journey.detail.journeyTab/ }));
     expect(hook.setView).toHaveBeenCalledWith('timeline');
+  });
+
+  it("FE-MOB-JDET-050: as a trip tab the switch and the menu sit in the trip shell's top row", () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    setTabHeadSlot(slot);
+    try {
+      mocks.detail = buildHook();
+      render(<MJourneyDetail journeyId={7} embedded />);
+      expect(slot).toContainElement(screen.getByRole('button', { name: /journey.share.gallery/ }));
+      expect(slot).toContainElement(screen.getByRole('button', { name: 'files.menu' }));
+      expect(screen.getByRole('button', { name: /journey.detail.journeyTab/ })).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      setTabHeadSlot(null);
+      slot.remove();
+    }
   });
 
   it('FE-MOB-JDET-010: back navigates to the journey list', () => {
@@ -308,6 +387,15 @@ describe('MJourneyDetail', () => {
     setup({ view: 'gallery', current: buildDetail({ gallery }) });
     expect(document.querySelector('img')).not.toBeInTheDocument();
     expect(document.querySelector('.absolute.inset-0.flex.items-center')).toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-039: a provider clip shows the poster the provider serves, as the desktop gallery does', () => {
+    // A provider row never records a local thumbnail path, so the check the desktop
+    // shares (posterlessVideo) must be the one used here too (#2341 follow-up).
+    const gallery = [buildGalleryPhoto({ media_type: 'video', provider: 'immich', asset_id: 'a1', thumbnail_path: null })];
+    setup({ view: 'gallery', current: buildDetail({ gallery }) });
+    expect(document.querySelector('img[src="/api/photos/900/thumbnail"]')).toBeInTheDocument();
+    expect(document.querySelector('svg.lucide-play')).toBeInTheDocument();
   });
 
   it('FE-MOB-JDET-014: uploading from the device sends the picked files and reloads', async () => {
@@ -355,53 +443,44 @@ describe('MJourneyDetail', () => {
       ],
     });
     vi.mocked(memoriesApi.status).mockResolvedValue({ connected: true });
-    setup({ view: 'gallery' });
+    setup({ view: 'gallery' }, UPLOAD_URL);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
     expect(await screen.findByText('mobileJourney.uploadFromDevice')).toBeInTheDocument();
     fireEvent.click(screen.getByText('mobileJourney.browseProvider'));
     expect(await screen.findByTestId('provider-picker')).toBeInTheDocument();
   });
 
-  it('FE-MOB-JDET-019: adding provider photos reports the count and reloads', async () => {
+  it('FE-MOB-JDET-019: the picker Add goes through the shared provider hook for this journey, then closes the picker', async () => {
     vi.mocked(addonsApi.enabled).mockResolvedValue({
       addons: [{ id: 'immich', name: 'Immich', type: 'photo_provider', enabled: true }],
     });
     vi.mocked(memoriesApi.status).mockResolvedValue({ connected: true });
-    const toGallery = vi.spyOn(journeyApi, 'addProviderPhotosToGallery').mockResolvedValue({ added: 3 });
-    const toEntry = vi.spyOn(journeyApi, 'addProviderPhotos').mockResolvedValue({ added: 1 });
-    const { hook } = setup({ view: 'gallery' });
+    const { hook } = setup({ view: 'gallery' }, UPLOAD_URL);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
-    fireEvent.click(screen.getByText('mobileJourney.browseProvider'));
+    fireEvent.click(await screen.findByText('mobileJourney.browseProvider'));
     await screen.findByTestId('provider-picker');
 
-    const onAdd = mocks.captured.picker.onAdd as (g: { assetIds: string[] }[], entryId?: number) => Promise<void>;
-    await onAdd([{ assetIds: ['a1'] }], undefined);
-    expect(toGallery).toHaveBeenCalledWith(12, 'immich', ['a1'], undefined, undefined);
-    expect(toast.success).toHaveBeenCalledWith('journey.photosAdded');
-    expect(hook.loadJourney).toHaveBeenCalledWith(12);
-
-    await onAdd([{ assetIds: ['a2'] }], 1);
-    expect(toEntry).toHaveBeenCalledWith(1, 'immich', ['a2'], undefined, undefined, undefined);
+    // Counting, reloading and reporting a failure, a partial one included, are
+    // the hook's (FE-JRN-PPADD), shared with the desktop gallery.
+    const onAdd = mocks.captured.picker.onAdd as (g: { assetIds: string[] }[], entryId: number | null) => Promise<void>;
+    await act(async () => { await onAdd([{ assetIds: ['a1'] }], null); });
+    expect(hook.addPickedProviderPhotos).toHaveBeenCalledWith(12, 'immich', [{ assetIds: ['a1'] }], null);
+    await waitFor(() => expect(screen.queryByTestId('provider-picker')).not.toBeInTheDocument());
   });
 
-  it('FE-MOB-JDET-020: a failed provider add reports the error instead of a success', async () => {
+  it('FE-MOB-JDET-020: an entry picked in the picker travels with the groups', async () => {
     vi.mocked(addonsApi.enabled).mockResolvedValue({
       addons: [{ id: 'immich', name: 'Immich', type: 'photo_provider', enabled: true }],
     });
     vi.mocked(memoriesApi.status).mockResolvedValue({ connected: true });
-    vi.spyOn(journeyApi, 'addProviderPhotosToGallery').mockRejectedValue(new Error('boom'));
-    setup({ view: 'gallery' });
+    const { hook } = setup({ view: 'gallery' }, UPLOAD_URL);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
-    fireEvent.click(screen.getByText('mobileJourney.browseProvider'));
+    fireEvent.click(await screen.findByText('mobileJourney.browseProvider'));
     await screen.findByTestId('provider-picker');
 
-    const onAdd = mocks.captured.picker.onAdd as (g: { assetIds: string[] }[], entryId?: number) => Promise<void>;
-    await onAdd([{ assetIds: ['a1'] }], undefined);
-    expect(toast.error).toHaveBeenCalledWith('common.error');
-    expect(toast.success).not.toHaveBeenCalled();
+    const onAdd = mocks.captured.picker.onAdd as (g: { assetIds: string[] }[], entryId: number | null) => Promise<void>;
+    await act(async () => { await onAdd([{ assetIds: ['a2'] }], 1); });
+    expect(hook.addPickedProviderPhotos).toHaveBeenCalledWith(12, 'immich', [{ assetIds: ['a2'] }], 1);
   });
 
   it('FE-MOB-JDET-021: the entry sheet creates a new entry in quick-capture mode', async () => {
@@ -431,6 +510,35 @@ describe('MJourneyDetail', () => {
     (sheet.onDelete as () => void)();
     expect(hook.setEditingEntry).toHaveBeenCalledWith(null);
     expect(hook.setDeleteTarget).toHaveBeenCalledWith(entry);
+  });
+
+  it('FE-MOB-JDET-054: an editor opens an existing entry to read it, and the pencil turns it into the editor (#3007)', () => {
+    setup({ editingEntry: buildEntry({ id: 4 }) });
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'true');
+    expect(mocks.captured.entrySheet.onMoveEarlier).toBeUndefined();
+
+    act(() => (mocks.captured.entrySheet.onEdit as () => void)());
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'false');
+    expect(mocks.captured.entrySheet.onEdit).toBeUndefined();
+  });
+
+  it('FE-MOB-JDET-055: a new entry opens in the editor straight away', () => {
+    setup({ editingEntry: buildEntry({ id: 0 }) });
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'false');
+    expect(mocks.captured.entrySheet.onEdit).toBeUndefined();
+  });
+
+  it('opens a trip suggestion in the reader and returns there when cancelling an edit', () => {
+    const { hook } = setup({ editingEntry: buildEntry({ id: 8, type: 'skeleton' }) });
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'true');
+
+    act(() => (mocks.captured.entrySheet.onEdit as () => void)());
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'false');
+    expect(mocks.captured.entrySheet.onDismiss).toBeTypeOf('function');
+
+    act(() => (mocks.captured.entrySheet.onClose as () => void)());
+    expect(screen.getByTestId('entry-sheet')).toHaveAttribute('data-readonly', 'true');
+    expect(hook.setEditingEntry).not.toHaveBeenCalled();
   });
 
   it('FE-MOB-JDET-023: a read-only viewer gets the sheet without a delete action', () => {
@@ -509,11 +617,11 @@ describe('MJourneyDetail', () => {
       addons: [{ id: 'immich', name: 'Immich', type: 'photo_provider', enabled: true }],
     });
     vi.mocked(memoriesApi.status).mockResolvedValue({ connected: true });
-    const { container } = setup({ view: 'gallery' });
-    const input = container.ownerDocument.querySelector('input[type="file"]') as HTMLInputElement;
-    const click = vi.spyOn(input, 'click').mockImplementation(() => {});
+    // The upload opens on mount now (the dock asks through the URL), so the spy
+    // goes on the prototype rather than on an input that does not exist yet.
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    setup({ view: 'gallery' }, UPLOAD_URL);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
     fireEvent.click(await screen.findByText('mobileJourney.uploadFromDevice'));
     expect(click).toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText('mobileJourney.uploadFromDevice')).not.toBeInTheDocument());
@@ -524,12 +632,10 @@ describe('MJourneyDetail', () => {
       addons: [{ id: 'immich', name: 'Immich', type: 'photo_provider', enabled: true }],
     });
     vi.mocked(memoriesApi.status).mockResolvedValue({ connected: false });
-    const { container } = setup({ view: 'gallery' });
-    const input = container.ownerDocument.querySelector('input[type="file"]') as HTMLInputElement;
-    const click = vi.spyOn(input, 'click').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    setup({ view: 'gallery' }, UPLOAD_URL);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
-    expect(click).toHaveBeenCalled();
+    await waitFor(() => expect(click).toHaveBeenCalled());
     expect(screen.queryByText('mobileJourney.uploadFromDevice')).not.toBeInTheDocument();
   });
 
@@ -545,7 +651,7 @@ describe('MJourneyDetail', () => {
       editingEntry: buildEntry({ id: 4 }),
       showSettings: true,
       showInvite: true,
-    });
+    }, UPLOAD_URL);
 
     (mocks.captured.entrySheet.onClose as () => void)();
     expect(hook.setEditingEntry).toHaveBeenCalledWith(null);
@@ -554,8 +660,7 @@ describe('MJourneyDetail', () => {
     (mocks.captured.invite.onClose as () => void)();
     expect(hook.setShowInvite).toHaveBeenCalledWith(false);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'common.upload' }));
-    fireEvent.click(screen.getByText('mobileJourney.browseProvider'));
+    fireEvent.click(await screen.findByText('mobileJourney.browseProvider'));
     await screen.findByTestId('provider-picker');
     expect([...(mocks.captured.picker.existingAssetIds as Set<string>)]).toEqual(['asset-1']);
 
@@ -604,17 +709,15 @@ describe('MJourneyDetail', () => {
 
   // ── External photos in the phone entry editor (#1808) ─────────────────────
 
-  it('FE-MOB-JDET-035: the entry sheet gets the provider context and writes the picked photos', async () => {
+  it('FE-MOB-JDET-035: the entry sheet gets the provider context and the shared entry add', () => {
     const trips = [{ trip_id: 3, added_at: 0, title: 'Tokyo', start_date: '2026-05-01', end_date: '2026-05-04', cover_image: null, currency: 'EUR', place_count: 2 }];
-    const addProvider = vi.spyOn(journeyApi, 'addProviderPhotos').mockResolvedValue({ added: 1 });
-    setup({ current: buildDetail({ trips }), editingEntry: buildEntry({ id: 4 }) });
+    const { hook } = setup({ current: buildDetail({ trips }), editingEntry: buildEntry({ id: 4 }) });
 
     expect(mocks.captured.entrySheet.userId).toBe(5);
     expect(mocks.captured.entrySheet.trips).toEqual(trips);
-
-    const onAdd = mocks.captured.entrySheet.onAddProviderPhotos as (id: number, g: Record<string, unknown>) => Promise<void>;
-    await onAdd(4, { provider: 'immich', assetIds: ['a1'], passphrase: 'pw', mediaTypes: ['image'] });
-    expect(addProvider).toHaveBeenCalledWith(4, 'immich', ['a1'], undefined, 'pw', ['image']);
+    // The same add the desktop editor gets, so a group that fails part way is
+    // handled once for both shells.
+    expect(mocks.captured.entrySheet.onAddProviderPhotos).toBe(hook.addEntryProviderPhotos);
   });
 
   it('FE-MOB-JDET-036: a retried save updates the entry that was already created', async () => {
@@ -656,5 +759,143 @@ describe('MJourneyDetail', () => {
     // height. A map on a percentage of an auto-height parent collapses to zero.
     const { container } = setup();
     expect(container.firstElementChild).toHaveClass('h-dvh');
+  });
+  it('FE-MOB-JDET-040: an editor gets a delete button on every gallery tile, a viewer none (#2593)', () => {
+    const gallery = [buildGalleryPhoto(), buildGalleryPhoto({ id: 502, photo_id: 901 })];
+    const { unmount } = setup({ view: 'gallery', current: buildDetail({ gallery }) });
+    expect(screen.getAllByRole('button', { name: 'common.delete' })).toHaveLength(2);
+    unmount();
+
+    setup({ view: 'gallery', current: buildDetail({ gallery }), canEditEntries: false });
+    expect(screen.queryByRole('button', { name: 'common.delete' })).not.toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-041: the tile delete asks first and only then deletes the photo', async () => {
+    const deleteGalleryPhoto = vi.fn(async () => {});
+    useJourneyStore.setState({ deleteGalleryPhoto } as never);
+    const gallery = [buildGalleryPhoto(), buildGalleryPhoto({ id: 502, photo_id: 901 })];
+    const { hook } = setup({ view: 'gallery', current: buildDetail({ gallery }) });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'common.delete' })[1]);
+    expect(hook.setLightbox).not.toHaveBeenCalled();
+    expect(deleteGalleryPhoto).not.toHaveBeenCalled();
+    expect(screen.getByText('journey.gallery.deleteMessage')).toBeInTheDocument();
+
+    const confirm = screen.getAllByRole('button', { name: 'common.delete' }).slice(-1)[0];
+    fireEvent.click(confirm);
+    await waitFor(() => expect(deleteGalleryPhoto).toHaveBeenCalledWith(12, 502));
+    expect(screen.queryByText('journey.gallery.deleteMessage')).not.toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-042: cancelling the photo confirm deletes nothing', () => {
+    const deleteGalleryPhoto = vi.fn(async () => {});
+    useJourneyStore.setState({ deleteGalleryPhoto } as never);
+    setup({ view: 'gallery', current: buildDetail({ gallery: [buildGalleryPhoto()] }) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByText('journey.gallery.deleteMessage')).not.toBeInTheDocument();
+    expect(deleteGalleryPhoto).not.toHaveBeenCalled();
+  });
+
+  it('FE-MOB-JDET-043: a failed photo delete reports it and reloads the journey', async () => {
+    const deleteGalleryPhoto = vi.fn(async () => { throw new Error('nope'); });
+    useJourneyStore.setState({ deleteGalleryPhoto } as never);
+    const { hook } = setup({ view: 'gallery', current: buildDetail({ gallery: [buildGalleryPhoto()] }) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.delete' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'common.delete' }).slice(-1)[0]);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('common.error'));
+    expect(hook.loadJourney).toHaveBeenCalledWith(12);
+  });
+
+  it('FE-MOB-JDET-044: a journey holding only stays offers each waiting day for a take-over from the stay sheet', () => {
+    useAddonStore.setState({ addons: [{ id: 'dawarich', enabled: true }] as never, loaded: true });
+    const stays = new Map([['2026-05-03', [{ id: 1 }, { id: 2 }]]]);
+    const { hook } = setup({
+      current: buildDetail({ entries: [], stats: { entries: 0, photos: 0, places: 0 } }),
+      canTakeOverRecording: true,
+      dawarichByDate: stays,
+      dayImportDates: ['2026-05-03'],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'dawarich.suggestions.title' }));
+    const row = screen.getByRole('button', { name: /journey\.dayImport\.openOn/ });
+    expect(row).toHaveTextContent('2');
+    fireEvent.click(row);
+
+    expect((hook.dayImport as { open: ReturnType<typeof vi.fn> }).open).toHaveBeenCalledWith('2026-05-03');
+    expect(screen.queryByTestId('dawarich-panel')).not.toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-045: a waiting day the journey prepares carries a dot that says why it is not final, and its sheet gets the status (JRN-03)', () => {
+    useAddonStore.setState({ addons: [{ id: 'dawarich', enabled: true }] as never, loaded: true });
+    const recordingPrep = {
+      prep: { enabled: true },
+      dayPrep: () => ({ state: 'running', failed: false, lastSuccessAt: null }),
+    };
+    setup({
+      current: buildDetail({ entries: [], stats: { entries: 0, photos: 0, places: 0 } }),
+      canTakeOverRecording: true,
+      dawarichByDate: new Map([['2026-05-03', [{ id: 1 }]]]),
+      dayImportDates: ['2026-05-03'],
+      dayImport: { open: vi.fn(), dialog: { journeyId: 1, date: '2026-05-03', dayColor: '#123456' } },
+      recordingPrep,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'dawarich.suggestions.title' }));
+    expect(screen.getByRole('img', { name: 'journey.prep.dayRunning' })).toBeInTheDocument();
+    expect(screen.getByTestId('day-import-sheet')).toBeInTheDocument();
+    expect(mocks.captured.dayImport.prep).toBe(recordingPrep);
+  });
+
+  it('FE-MOB-JDET-047: with room for two panes the entries stand as a feed beside the map, in step with it', () => {
+    setSizeClass('split');
+    setup();
+    // Each entry once, in the feed: the strip of cards over the map is gone.
+    expect(screen.getAllByText('Arrival')).toHaveLength(1);
+    // The test's translator returns the key, so both day heads read the same.
+    expect(screen.getAllByText('journey.detail.day')).toHaveLength(2);
+
+    // A tap opens the entry and brings it to the map.
+    fireEvent.click(screen.getByRole('button', { name: /Kyoto/ }));
+    expect(mocks.focusMarker).toHaveBeenCalledWith('2');
+    expect(screen.getByRole('button', { name: /Kyoto/ })).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('FE-MOB-JDET-050: the feed hides what scrolls under the header pills down to their lower edge', () => {
+    setSizeClass('split');
+    setup();
+    const feed = screen.getByRole('button', { name: /Kyoto/ }).closest('.overflow-y-auto') as HTMLElement;
+    // Transparent through the 38px pills below the safe area, whole before the first day's head at +60px.
+    expect(feed.style.maskImage).toMatch(/transparent calc\(var\(--m-safe-top, 12px\) \+ 40px\)/);
+    expect(feed.style.maskImage).toMatch(/#000 calc\(var\(--m-safe-top, 12px\) \+ 60px\)/);
+  });
+
+  it('FE-MOB-JDET-048: the gallery takes the page, feed or not', () => {
+    setSizeClass('split');
+    setup({ view: 'gallery' });
+    expect(screen.queryByText('journey.detail.day')).not.toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-051: with room for two panes the header opens Studio over the journey', () => {
+    setSizeClass('split');
+    const { hook } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'journey.studio.openAria' }));
+    expect(hook.navigate).toHaveBeenCalledWith(expect.stringMatching(/^\/journey\/\d+\/studio$/));
+  });
+
+  it("FE-MOB-JDET-053: the journal a trip links offers Studio too, on a tablet beside the map", () => {
+    setSizeClass('split');
+    mocks.detail = buildHook();
+    render(<MJourneyDetail journeyId={7} embedded />);
+    expect(screen.getByRole('button', { name: 'journey.studio.openAria' })).toBeInTheDocument();
+  });
+
+  it('FE-MOB-JDET-052: the phone and a single pane offer no Studio', () => {
+    setup();
+    expect(screen.queryByRole('button', { name: 'journey.studio.openAria' })).not.toBeInTheDocument();
   });
 });

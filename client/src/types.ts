@@ -6,6 +6,7 @@
 // each documented against the producing service). Re-exported here so the rest
 // of the client keeps importing from '../types' unchanged.
 import type {
+  PlannerTripViews,
   TrekWsEventName,
   TrekWsPluginEventName,
   Trip,
@@ -22,12 +23,16 @@ import type {
   PackingBagMember,
   BudgetItem,
   BudgetItemMember,
+  BudgetItemReceipt,
   Reservation,
   ReservationEndpoint,
   Accommodation,
   Tag,
   Category,
   AppearanceConfig,
+  ValhallaProvider,
+  WeekStart,
+  DateFormat,
 } from '@trek/shared'
 
 export type {
@@ -45,12 +50,15 @@ export type {
   PackingBagMember,
   BudgetItem,
   BudgetItemMember,
+  BudgetItemReceipt,
   Reservation,
   ReservationEndpoint,
   Accommodation,
   Tag,
   Category,
   AppearanceConfig,
+  WeekStart,
+  DateFormat,
 }
 
 export interface User {
@@ -101,6 +109,8 @@ export interface TripFile {
   reservation_title?: string
   linked_reservation_ids?: (number | null)[]
   linked_place_ids?: (number | null)[]
+  /** Stops in the plan the file is pinned to (MCP's link_trip_file, plugins). */
+  linked_assignment_ids?: (number | null)[]
   /** Served download path — always present on list/create/update responses (formatFile). */
   url: string
 }
@@ -109,22 +119,135 @@ export type DistanceUnit = 'metric' | 'imperial'
 
 export interface Settings {
   map_tile_url: string
+  /**
+   * Base URL of a self-hosted routing engine (#1797). Empty falls back to the public
+   * FOSSGIS hosts, which allow about one request a second.
+   */
+  routing_base_url?: string
+  /**
+   * Base URL of the Valhalla asked for the avoidance questions OSRM cannot answer.
+   * Undefined means the public FOSSGIS instance TREK ships with; empty means an
+   * operator turned the second engine off and "other ways" goes back to OSRM alone.
+   */
+  valhalla_base_url?: string
+  /**
+   * Which Valhalla answers: the public FOSSGIS one, the TREK services' one through the
+   * server's relay, or `valhalla_base_url`. Empty means not chosen; see valhallaBase().
+   */
+  routing_valhalla_provider?: ValhallaProvider | ''
   dark_mode: boolean | string
   /** Display currency for Costs. Empty/null = follow each trip's own currency. */
   default_currency: string | null
   language: string
+  /** Language for place names and addresses in search (#1799); empty follows `language`. */
+  place_language?: string
   temperature_unit: string
   distance_unit?: DistanceUnit
   time_format: string
+  /** First column of every date picker (#2029); missing means Monday. */
+  week_start?: WeekStart
+  /** How dates are written in numbers (#2971); missing means the language's own format. */
+  date_format?: DateFormat
   show_place_description: boolean
   blur_booking_codes?: boolean
+  /** Day headings lead with the calendar date and name the trip day second (#1953). */
+  day_date_first?: boolean
+  /**
+   * Map app every navigate button opens straight away (#2423), as a
+   * NavigationAppId. Empty or absent keeps the picker with every app.
+   */
+  preferred_nav_app?: string
+  /** Places not planned into any day are drawn as small markers without their photo (#2024). */
+  map_compact_unplanned?: boolean
   map_booking_labels?: boolean
+  /** The names of a trip's places stand beside their pins on the trip map (PLC-05); absent reads as off. */
+  map_place_labels?: boolean
   map_poi_pill_enabled?: boolean
+  /** The trip map pans to where the assistant searches and suggests places; absent reads as on. */
+  assistant_map_follow?: boolean
+  /** The assistant points out things in the plan worth a second look; absent reads as on. */
+  assistant_hints?: boolean
+  /** Whether the assistant proposes an estimated budget item with a place that costs money. On unless switched off. */
+  assistant_cost_estimates?: boolean
+  /** What the user keeps for the assistant to mind on each trip, by trip id. */
+  assistant_memory?: Record<string, string>
   map_always_show_routes?: boolean
   optimize_from_accommodation?: boolean
   map_provider?: 'leaflet' | 'mapbox-gl' | 'maplibre-gl'
+  /** Set by the server once the user picks a provider themselves; read-only here, the server drops a client's value. */
+  map_provider_chosen?: boolean
   /** Leaflet base layer: default street tiles or a satellite/aerial view. */
   map_base_layer?: 'default' | 'satellite'
+  /**
+   * The three road-trip driving limits (#1797). All three are personal rather than
+   * instance configuration — how long you are willing to drive and how far your car goes
+   * are properties of the traveller, so they are plain per-user settings and stay out of
+   * the defaultable list.
+   *
+   * Stored as numbers; 0 or absent means no limit. Kilometres are always kilometres in
+   * storage and converted for display, the same rule the corridor widths follow.
+   */
+  roadtrip_leg_minutes?: number
+  roadtrip_day_minutes?: number
+  roadtrip_day_start?: string
+  roadtrip_day_end?: string
+  roadtrip_day_end_mode?: 'route' | 'stop'
+  roadtrip_range_km?: number
+  /**
+   * Road classes the drive should leave out where it can, as a comma list
+   * ("toll,ferry"). Absent means route normally, which is the right meaning for absent:
+   * the settings row does not exist until somebody turns one of them on, and the first
+   * paint of every session reads this before the settings have loaded.
+   *
+   * A list rather than three booleans because it is one decision with three parts, and
+   * because it goes to the router as one request either way.
+   */
+  roadtrip_avoid?: string
+  /**
+   * What the traveller drives: 'combustion', 'electric', or absent for "did not say".
+   *
+   * Absent has to mean BOTH kinds refill, which is what the range budget did before this
+   * existed. Anything else would quietly change the warnings of every traveller who never
+   * opened the dialog.
+   */
+  roadtrip_vehicle?: string
+  /** Route the gaps between days too, so the trip is one continuous drive. */
+  roadtrip_connect_days?: boolean
+  /** Draw each day of the trip in its own colour. */
+  roadtrip_day_colors?: boolean
+  /**
+   * How full a fill-up goes, 1 to 100. Absent or 100 means all the way.
+   *
+   * Nobody charges to 100 % on the road, so an electric traveller who leaves this at full
+   * gets a range figure a fifth too generous after every stop.
+   */
+  roadtrip_fill_percent?: number
+  /**
+   * What the vehicle is made of, for travellers who would rather not do the division.
+   *
+   * Optional throughout, and stored METRIC throughout — litres and kilowatt-hours, per
+   * 100 kilometres — exactly as roadtrip_range_km is always kilometres. The dialog does
+   * the round trip into gallons, miles per gallon and kWh per 100 miles for an imperial
+   * traveller; storage stays one system so the arithmetic never has to ask.
+   *
+   * When a pair is complete it WINS over roadtrip_range_km, because it is the more
+   * specific answer. Half a pair computes nothing: a made-up range here would put the
+   * fuel warnings at the wrong place while looking exact.
+   */
+  roadtrip_tank_litres?: number
+  roadtrip_litres_per_100?: number
+  roadtrip_battery_kwh?: number
+  roadtrip_kwh_per_100?: number
+  /**
+   * Percent of the battery the years have taken. Absent means none.
+   *
+   * The one figure of ABRP's list that changes the answer here. Plug type, reference
+   * speed and drive style shape a consumption PREDICTION; this addon does not predict
+   * one, it divides a capacity by a consumption the traveller states. Degradation is
+   * different in kind: it shrinks the capacity itself, and on a five-year-old car by
+   * enough to decide whether the last leg of a day arrives.
+   */
+  roadtrip_battery_degradation?: number
   /** CARTO basemaps watermark keyless tiles; the key is appended as ?key= (#2054). */
   carto_api_key?: string
   mapbox_access_token?: string
@@ -132,6 +255,8 @@ export interface Settings {
   maplibre_style?: string
   mapbox_3d_enabled?: boolean
   mapbox_quality_mode?: boolean
+  /** Leaves out the points of interest Mapbox Standard labels on its own (#1761); absent shows them. */
+  map_hide_basemap_pois?: boolean
   // Dashboard widget prefs — persisted server-side so a (docker) upgrade keeps them (#1311).
   dashboard_fx_from?: string
   dashboard_fx_to?: string
@@ -140,6 +265,8 @@ export interface Settings {
   start_page?: 'dashboard' | 'active_trip'
   /** Which planner tab 'active_trip' opens on — a TripTabId (constants/tripTabs). */
   start_trip_tab?: string
+  /** Road trip mode, the Dawarich trail and the route overview per trip, only those that are on (#2639). */
+  planner_trip_views?: PlannerTripViews
   // AI booking-import fallback (per-user config; used when the admin has not set
   // instance-wide config on the llm_parsing addon). llm_api_key is masked on read.
   llm_provider?: 'local' | 'openai' | 'anthropic'
@@ -173,15 +300,40 @@ export interface RouteSegment {
   noteText?: string
   /** The travel mode this leg was routed with (#1281) — drives the connector icon. */
   mode?: string
+  /**
+   * Set on the drive from the day's accommodation to its first stop ('morning') or
+   * from its last stop back to it ('evening'), so a list can show that leg at the
+   * day's edge without guessing it from coordinates a stop may share (#2501).
+   */
+  hotelBookend?: 'morning' | 'evening'
 }
 
 /** An intermediate stop a plugin route places on the drawn line (charging stop, rest area). */
 export interface RouteVia {
+  hoverCard?: boolean
+  nightPause?: { day: number; atPlace: boolean; position?: number; manual?: boolean; minPosition?: number; maxPosition?: number }
   lat: number
   lng: number
   label?: string
   tone: 'default' | 'success' | 'warn' | 'danger'
   dwellSeconds?: number
+}
+
+/**
+ * Where the router put a waypoint we asked about, and how far that is from where we asked.
+ *
+ * Every routing engine snaps a coordinate to the nearest road before it starts, and OSRM
+ * does it with no distance limit at all. A place set back from the road — a viewpoint, a
+ * farmhouse, a marina — is therefore driven to from somewhere else entirely, and the drawn
+ * line starts at that somewhere else without saying so.
+ */
+export interface SnappedWaypoint {
+  /** The coordinate that was asked for, unchanged. */
+  asked: [number, number]
+  /** The point on the road network the router actually used. */
+  at: [number, number]
+  /** Straight-line metres between the two. */
+  meters: number
 }
 
 export interface RouteWithLegs {
@@ -191,7 +343,40 @@ export interface RouteWithLegs {
   legs: RouteSegment[]
   /** Present on plugin-provided routes only. */
   vias?: RouteVia[]
+  /** One entry per REQUESTED waypoint, in request order. Absent on plugin routes. */
+  snapped?: SnappedWaypoint[]
+  /**
+   * What was asked to be left out, and what the road actually left out.
+   *
+   * The two differ, and that is the point. Valhalla weights a class away rather than
+   * banning it, so a drive with no untolled connection comes back on a toll road and
+   * says so. Present only on a route that was asked to avoid something, so `undefined`
+   * means the question was never put rather than "avoided nothing".
+   *
+   * `fellBack` is set when the engine that weighs classes away could not answer and OSRM
+   * drove the request unweighted instead. Nothing was avoided then, so `achieved` is
+   * empty, the same reading the server's planner gives such a leg.
+   */
+  avoidance?: { asked: RouteAvoidClass[]; achieved: RouteAvoidClass[]; fellBack?: boolean }
+  /** Whether the road crosses by ferry, where the engine that drew it says so. */
+  hasFerry?: boolean
+  /**
+   * The engine that drew this route, which is not always the one the day is planned with:
+   * where Valhalla routes the days and cannot answer one, OSRM draws it.
+   */
+  engine?: RouteEngine
 }
+
+/**
+ * Which engine priced a route: OSRM, Valhalla (which routes the days with the TREK
+ * services or an own Valhalla, and otherwise weighs road classes away), or a route
+ * provider plugin. Their figures are three different speed models, so a figure from one
+ * read against a figure from another measures the models, not the roads.
+ */
+export type RouteEngine = 'osrm' | 'valhalla' | 'plugin'
+
+/** A road class a route can be asked to leave out. */
+export type RouteAvoidClass = 'motorway' | 'toll' | 'ferry'
 
 export interface RouteResult {
   coordinates: [number, number][]
@@ -225,22 +410,8 @@ export interface AtlasPlace {
   name: string
   lat: number | null
   lng: number | null
-}
-
-// GeoJSON types (simplified for atlas map)
-export interface GeoJsonFeature {
-  type: 'Feature'
-  properties: Record<string, string | number | null | undefined>
-  geometry: {
-    type: string
-    coordinates: unknown
-  }
-  id?: string
-}
-
-export interface GeoJsonFeatureCollection {
-  type: 'FeatureCollection'
-  features: GeoJsonFeature[]
+  address?: string | null
+  trip_id?: number
 }
 
 // App config from /auth/app-config
@@ -254,6 +425,10 @@ export interface AppConfig {
   oidc_display_name?: string
   oidc_only_mode?: boolean
   has_maps_key?: boolean
+  /** Amap (高德地图) key present for this caller — the alternative places provider. */
+  has_amap_key?: boolean
+  /** The admin's places provider choice: 'auto' | 'google' | 'amap' | 'openstreetmap'. */
+  places_provider?: string
   allowed_file_types?: string
   timezone?: string
   /** When true, users without MFA cannot use the app until they enable it */
@@ -263,6 +438,8 @@ export interface AppConfig {
   password_registration?: boolean
   oidc_login?: boolean
   oidc_registration?: boolean
+  /** Whether an instance without password login sends visitors straight to the IdP */
+  oidc_auto_redirect?: boolean
   env_override_oidc_only?: boolean
 }
 

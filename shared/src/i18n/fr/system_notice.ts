@@ -9,8 +9,8 @@ const system_notice: TranslationStrings = {
   'system_notice.welcome_v1.highlight_plan': 'Itinéraires jour par jour',
   'system_notice.welcome_v1.highlight_share': 'Collaborez avec vos partenaires',
   'system_notice.welcome_v1.highlight_offline': 'Fonctionne hors ligne sur mobile',
-  'system_notice.dev_test_modal.title': '[Dev] Test notice',
-  'system_notice.dev_test_modal.body': 'This is a dev-only test notice.',
+  'system_notice.dev_test_modal.title': '[Dev] Avis de test',
+  'system_notice.dev_test_modal.body': 'Ceci est un avis de test réservé au développement.',
   'system_notice.thank_you_support.title': "Merci d'utiliser TREK",
   'system_notice.thank_you_support.body':
     "Un petit mot pour te remercier d'avoir installé TREK — ça compte vraiment beaucoup pour moi.\n\nJe suis développeur en solo et je construis TREK sur mon temps libre. Au départ, c'était juste un petit outil pour mes propres voyages, et je suis honnêtement bluffé par le soutien et l'intérêt de la communauté depuis. TREK est fait avec beaucoup de cœur de mon côté — mais aussi grâce aux nombreux et formidables contributeurs externes qui ont aidé à lui donner forme.\n\n**TREK est open source et entièrement gratuit — et le restera pour toujours. Pas de formules payantes, pas d'abonnements, aucun piège. Promis.**\n\nSi TREK t'est utile et que tu souhaites soutenir son développement, un petit café m'aide sincèrement à continuer — sans aucune pression, mais chaque tasse fait avancer les nuits blanches.\n\nMerci d'être là.\n\n— Maurice",
@@ -19,6 +19,7 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'Construit avec la communauté',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Soutenir sur Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Chaque mois sur Patreon',
   'system_notice.pager.prev': 'Avis précédent',
   'system_notice.pager.next': 'Avis suivant',
   'system_notice.pager.counter': '{current} / {total}',
@@ -54,40 +55,42 @@ const system_notice: TranslationStrings = {
   'system_notice.v3014_whitespace_collision.title': 'Action requise : conflit de compte utilisateur',
   'system_notice.v3014_whitespace_collision.body':
     "La mise à niveau 3.0.14 a détecté un ou plusieurs conflits de nom d'utilisateur ou d'adresse e-mail causés par des espaces en début ou en fin de valeur dans les comptes enregistrés. Les comptes concernés ont été renommés automatiquement. Consultez les journaux du serveur pour les lignes commençant par **[migration] WHITESPACE COLLISION** afin d'identifier les comptes nécessitant une vérification.",
-  'system_notice.release_400.eyebrow': 'Mise à jour installée',
-  'system_notice.release_400.tag': 'Version',
-  'system_notice.release_400.headline': 'La plus grande version de TREK à ce jour.',
-  'system_notice.release_400.intro':
-    'TREK gagne un téléphone, et un livre. Dix-neuf personnes ont écrit cette version — et environ cent cinquante bugs signalés ont disparu au passage.',
-  'system_notice.release_400.feature_mobile_title': 'TREK passe au mobile',
-  'system_notice.release_400.feature_mobile_body':
-    'Tout ce qui est sous 768px a désormais sa propre interface — un dock en verre, ses feuilles, son planificateur. Ouvre TREK sur ton téléphone.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    "Le PDF de Journey est devenu un concepteur de livre photo. Il met le livre en page quand tu le demandes, puis s'efface.",
-  'system_notice.release_400.feature_vacay_title': 'Vacay apprend le reste',
-  'system_notice.release_400.feature_vacay_body':
-    'Demi-journées, récup et RTT, vacances scolaires dans la grille — et une année de congés qui ne commence pas forcément en janvier.',
-  'system_notice.release_400.feature_places_title': 'Les lieux se présentent, les fichiers déménagent',
-  'system_notice.release_400.feature_places_body':
-    'Photos et description se remplissent toutes seules avant que tu enregistres un lieu. Et tes fichiers ne sont plus obligés de vivre sur le disque où tourne TREK.',
-  'system_notice.release_400.footnote':
-    "Et ce ne sont que quatre d'entre eux. 4.0.0 apporte plusieurs centaines d'autres changements, de Collections et Atlas jusqu'au serveur en dessous.",
-  'system_notice.release_400.note_eyebrow': 'Un mot du mainteneur',
-  'system_notice.release_400.note_title': "Merci d'utiliser TREK.",
-  'system_notice.release_400.note_body':
-    "TREK a commencé comme un petit outil pour mes propres voyages, écrit sur mon temps libre. Ça l'est toujours : le soir, le week-end, les heures à côté d'un travail à temps plein.\n\nPendant un temps, il n'y avait que moi. Plus maintenant — dix-neuf personnes ont livré cette version, et vous êtes des milliers à être arrivés avec des étoiles, des issues, des traductions et des pull requests. Je suis reconnaissant pour tout ça.",
-  'system_notice.release_400.promise_label': 'La promesse',
-  'system_notice.release_400.promise_text':
-    "Le côté open source de TREK reste gratuit, pour toujours. Pas de formules payantes, pas d'abonnements, aucun piège. Promis.",
-  'system_notice.release_400.note_body_after':
-    "4.0.0 a demandé des semaines de nuits blanches — une app mobile, un concepteur de livre, une migration serveur, l'essentiel écrit entre minuit et deux heures. Ce n'est pas une plainte : j'adore construire ça. C'est juste la réponse honnête à comment une version de cette taille sort d'un projet de temps libre.",
-  'system_notice.release_400.note_closing': "Merci d'être là.",
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Le soutien est ce qui fait tourner tout ça — serveurs, domaines, et les nuits blanches qui deviennent des versions comme celle-ci. Si TREK vaut quelque chose pour toi, un café est le moyen le plus direct de continuer.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Soutenir sur Ko-fi',
+  'system_notice.release_notes.eyebrow': 'Mise à jour installée',
+  'system_notice.release_notes.headline': 'Vos lieux, votre monde, vos histoires.',
+  'system_notice.release_notes.intro':
+    'Les collections deviennent des lieux, vos voyages tournent sur un globe et vos journaux de voyage trouvent enfin des lecteurs.',
+  'system_notice.release_notes.features_label': "Les têtes d'affiche",
+  'system_notice.release_notes.features_aside': "Et ce n'est pas tout",
+  'system_notice.release_notes.feature_places_title': 'Tous vos lieux dans une seule bibliothèque',
+  'system_notice.release_notes.feature_places_body':
+    'Les lieux de tous vos voyages et listes, avec notes, visites et photos. Les doublons fusionnent, avec annulation possible.',
+  'system_notice.release_notes.feature_atlas_title': 'Votre Atlas sur un globe 3D',
+  'system_notice.release_notes.feature_atlas_body':
+    'Les routes aériennes de vos réservations, des régions, des badges et une chronologie des endroits où vous êtes allé.',
+  'system_notice.release_notes.feature_journey_title': 'Des journaux de voyage pour vos lecteurs',
+  'system_notice.release_notes.feature_journey_body':
+    'Liens publics avec mot de passe et date d’expiration, nombre de vues et commentaires des visiteurs.',
+  'system_notice.release_notes.footnote':
+    'Sans oublier les cartes MapLibre, PostgreSQL 19, une app repensée sur mobile et ordinateur et 19 correctifs de sécurité.',
+  'system_notice.release_notes.notes_label': 'Notes de version',
+  'system_notice.release_notes.note_eyebrow': 'Un mot du mainteneur',
+  'system_notice.release_notes.note_title': "C'est pour vous que je continue à construire TREK.",
+  'system_notice.release_notes.note_body':
+    'TREK est né comme un petit outil pour mes propres voyages, fait après le travail. Presque tout ce que vous utilisez aujourd’hui a pris forme tard le soir, le week-end ou dans le train, en plus d’un emploi à temps plein, et je me suis souvent demandé si quelqu’un l’ouvrirait un jour.',
+  'system_notice.release_notes.promise_label': 'La promesse',
+  'system_notice.release_notes.promise_lead': 'TREK reste gratuit, pour toujours.',
+  'system_notice.release_notes.promise_text':
+    "Chaque fonctionnalité, chaque mise à jour, pour tout le monde. Pas de formules payantes, pas d'abonnements, aucun piège.",
+  'system_notice.release_notes.note_body_after':
+    'Puis vous êtes venus, par milliers : avec des étoiles, des rapports de bugs, des traductions et des pull requests de personnes que je n’ai jamais rencontrées. Cela ne me semble toujours pas tout à fait réel.',
+  'system_notice.release_notes.note_closing': 'Merci d’être là. Maurice',
+  'system_notice.release_notes.support_label': 'Rendu possible par vous',
+  'system_notice.release_notes.support_lead': 'TREK n’existe que grâce aux dons.',
+  'system_notice.release_notes.support_text':
+    'Ils paient les serveurs et me donnent le temps de continuer à le développer. Même un seul café aide à garder TREK gratuit pour tout le monde.',
+  'system_notice.release_notes.cta_bmc': 'Buy me a coffee',
+  'system_notice.release_notes.cta_kofi': 'Soutenir sur Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Chaque mois sur Patreon',
+  'system_notice.release_notes.apps_title': 'TREK est maintenant sur votre téléphone',
 };
 export default system_notice;

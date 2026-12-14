@@ -47,45 +47,47 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'コミュニティと一緒に作っています',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Ko-fiで応援する',
+  'system_notice.thank_you_support.cta_patreon': 'Patreonで毎月応援',
   'system_notice.pager.prev': '前へ',
   'system_notice.pager.next': '次へ',
   'system_notice.pager.counter': '{current} / {total}',
   'system_notice.pager.goto': '通知{n}へ',
   'system_notice.pager.position': '{total}件中{current}件目',
-  'system_notice.release_400.eyebrow': 'アップデート完了',
-  'system_notice.release_400.tag': 'リリース',
-  'system_notice.release_400.headline': 'TREK史上、最大のリリースです。',
-  'system_notice.release_400.intro':
-    'TREKにスマホと、本が加わりました。19人で書き上げ、報告されていたバグ約150件も一緒に片づきました。',
-  'system_notice.release_400.feature_mobile_title': 'TREKがモバイルへ',
-  'system_notice.release_400.feature_mobile_body':
-    '768px未満は専用のインターフェースです。ガラス調のドック、専用のシート、専用の旅行プランナー。スマホでTREKを開いてください。',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'JourneyのPDFがフォトブックのデザイナーになりました。頼めばレイアウトを組み、あとは邪魔をしません。',
-  'system_notice.release_400.feature_vacay_title': 'Vacayが残りを覚える',
-  'system_notice.release_400.feature_vacay_body':
-    '半休、代休とフレックス、カレンダーに並ぶ学校の休暇。そして1月始まりでなくてもいい休暇年度。',
-  'system_notice.release_400.feature_places_title': '場所は自ら名乗り、ファイルは外へ',
-  'system_notice.release_400.feature_places_body':
-    '場所を保存する前に、写真と説明がひとりでに埋まります。アップロードしたファイルも、TREKが動くディスクに置かなくてよくなりました。',
-  'system_notice.release_400.footnote':
-    'これはそのうちの4つです。4.0.0にはCollectionsやAtlasから土台のサーバーまで、数百の変更が入っています。',
-  'system_notice.release_400.note_eyebrow': '開発者より',
-  'system_notice.release_400.note_title': 'TREKを使ってくれてありがとう。',
-  'system_notice.release_400.note_body':
-    'TREKは自分の旅のために、空いた時間で作った小さなツールとして始まりました。今もそれは変わりません。夜と週末、本業の合間の時間です。\n\nしばらくは私一人でした。もう違います。このリリースは19人で送り出し、何千もの人がスター、Issue、翻訳、プルリクエストを持って集まってくれました。そのすべてに感謝しています。',
-  'system_notice.release_400.promise_label': '約束',
-  'system_notice.release_400.promise_text':
-    'TREKのオープンソースはずっと無料です。有料プランも、サブスクも、隠れた仕掛けもありません。約束します。',
-  'system_notice.release_400.note_body_after':
-    '4.0.0には何週間もの夜なべがかかりました。スマホの画面、フォトブックのデザイナー、サーバーの移行。多くは深夜0時から2時のあいだに書きました。愚痴ではありません。作るのが好きです。この規模のリリースが片手間のプロジェクトからどう出るか、正直に答えればこうです。',
-  'system_notice.release_400.note_closing': 'ここにいてくれて、ありがとう。',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'これを続けさせてくれているのは応援です。サーバー代、ドメイン代、そして今回のようなリリースになる夜なべ。TREKに価値を感じてもらえたなら、コーヒー一杯がいちばん直接的な支えになります。',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Ko-fiで応援する',
+  'system_notice.release_notes.eyebrow': 'アップデート完了',
+  'system_notice.release_notes.headline': 'あなたの場所、あなたの世界、あなたの物語。',
+  'system_notice.release_notes.intro':
+    'コレクションはマイプレイスに生まれ変わり、旅の記録は地球儀の上で回り、日記は読者に届けられるようになりました。',
+  'system_notice.release_notes.features_label': '今回の目玉',
+  'system_notice.release_notes.features_aside': 'ほんの一部です',
+  'system_notice.release_notes.feature_places_title': 'すべての場所をひとつのライブラリに',
+  'system_notice.release_notes.feature_places_body':
+    'すべての旅行とリストの場所を、メモ、訪問記録、写真とともに。重複は統合でき、元に戻すこともできます。',
+  'system_notice.release_notes.feature_atlas_title': 'あなたのAtlasを3D地球儀で',
+  'system_notice.release_notes.feature_atlas_body':
+    '予約から描かれるフライトルート、地域、バッジ、そして訪れた場所のタイムライン。',
+  'system_notice.release_notes.feature_journey_title': '読者に届ける日記',
+  'system_notice.release_notes.feature_journey_body': 'パスワードと有効期限付きの公開リンク、閲覧数、ゲストコメント。',
+  'system_notice.release_notes.footnote':
+    'ほかにも、MapLibre の地図、PostgreSQL 19、スマートフォンとデスクトップで一新したアプリ、19件のセキュリティ修正があります。',
+  'system_notice.release_notes.notes_label': 'リリースノート',
+  'system_notice.release_notes.note_eyebrow': '開発者より',
+  'system_notice.release_notes.note_title': 'あなたがいるから、TREKを作り続けています。',
+  'system_notice.release_notes.note_body':
+    'TREK は、仕事のあとに自分の旅行のために作った小さなツールから始まりました。今使っているもののほとんどは、夜遅くや週末、電車の中で、フルタイムの仕事のかたわら形になったもので、誰かが開いてくれるのだろうかと何度も思いました。',
+  'system_notice.release_notes.promise_label': '約束',
+  'system_notice.release_notes.promise_lead': 'TREKは、ずっと無料です。',
+  'system_notice.release_notes.promise_text':
+    'すべての機能も、すべてのアップデートも、すべての人に。有料プランも、サブスクも、隠れた仕掛けもありません。',
+  'system_notice.release_notes.note_body_after':
+    'そこにみなさんが何千人も来てくれました。スター、バグ報告、翻訳、会ったこともない人からのプルリクエスト。今でも少し現実とは思えません。',
+  'system_notice.release_notes.note_closing': 'ここにいてくれて、ありがとう。Maurice',
+  'system_notice.release_notes.support_label': 'あなたのおかげです',
+  'system_notice.release_notes.support_lead': 'TREK は寄付のおかげで成り立っています。',
+  'system_notice.release_notes.support_text':
+    '寄付はサーバー代になり、開発を続ける時間を私にくれます。コーヒー1杯でも、TREK をみんなに無料のままにしておく力になります。',
+  'system_notice.release_notes.cta_bmc': 'コーヒーをおごる',
+  'system_notice.release_notes.cta_kofi': 'Ko-fiで応援する',
+  'system_notice.release_notes.cta_patreon': 'Patreonで毎月応援',
+  'system_notice.release_notes.apps_title': 'TREKがスマートフォンでも使えるように',
 };
 export default system_notice;

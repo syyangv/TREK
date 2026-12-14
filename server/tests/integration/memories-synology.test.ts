@@ -8,43 +8,49 @@
  *
  * No real HTTP calls are made.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
-import request from 'supertest';
-import type { Application } from 'express';
+import { readEnv } from '../../src/app-config';
+import { buildApp } from '../../src/bootstrap';
+import { postgresTarget } from '../../src/db/engine';
+import { PhotoProviders } from '../../src/db/entities/PhotoProviders.entity';
+import { TrekPhotos } from '../../src/db/entities/TrekPhotos.entity';
+import { TripAlbumLinks } from '../../src/db/entities/TripAlbumLinks.entity';
+import { TripPhotos } from '../../src/db/entities/TripPhotos.entity';
+import { Users } from '../../src/db/entities/Users.entity';
+import { encrypt_api_key } from '../../src/nest/common/crypto/apiKeyCrypto';
+import { decrypt_api_key } from '../../src/nest/common/crypto/apiKeyCrypto';
+// ── Passphrase persistence fixes ─────────────────────────────────────────────
+
+import { withRequestContext } from '../../src/nest/database/request-context';
+import { TrekPhotoRegistrationService } from '../../src/nest/photos/trek-photo-registration.service';
+import { safeFetch } from '../../src/utils/ssrfGuard';
+import { authCookie } from '../helpers/auth';
+// ── Album sync ────────────────────────────────────────────────────────────────
+
+import type { FactoryOrm } from '../helpers/factories/context';
+import { addAlbumLink, addTripPhoto } from '../helpers/factories/photos';
+import {
+  createRow,
+  deleteRows,
+  findRow,
+  findRows,
+  insertRow,
+  insertRowIgnoringConflict,
+  updateRows,
+} from '../helpers/factories/rows';
+import { setAddonEnabled } from '../helpers/factories/settings';
+import { addTripMember, makeTrip } from '../helpers/factories/trips';
+import { makeUser, setSynologyCredentials } from '../helpers/factories/users';
+import { readUser } from '../helpers/factories/users';
+import { resetDatabase } from '../helpers/reset-database';
+import { resetRateLimits } from '../helpers/test-db';
+import { MikroORM } from '@mikro-orm/core';
 import type { INestApplication } from '@nestjs/common';
 
+import type { Application } from 'express';
+import request from 'supertest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
+
 // ── Hoisted DB mock ──────────────────────────────────────────────────────────
-
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
-});
-
-vi.mock('../../src/db/database', () => dbMock);
-vi.mock('../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-  SESSION_DURATION: '24h',
-  SESSION_DURATION_MS: 86400000,
-  SESSION_DURATION_SECONDS: 86400,
-  DEFAULT_LANGUAGE: 'en',
-}));
-vi.mock('../../src/websocket', () => ({ broadcast: vi.fn(), broadcastToUser: vi.fn() }));
 
 // ── SSRF guard mock — routes all Synology API calls to fake responses ─────────
 vi.mock('../../src/utils/ssrfGuard', async () => {
@@ -62,16 +68,15 @@ vi.mock('../../src/utils/ssrfGuard', async () => {
       apiName = params.get('api') || '';
     } catch {}
     if (!apiName && init?.body) {
-      params = init.body instanceof URLSearchParams
-        ? init.body
-        : new URLSearchParams(String(init.body));
+      params = init.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init.body));
       apiName = params.get('api') || '';
     }
 
     // Auth login — used by settings save, status, test-connection
     if (apiName === 'SYNO.API.Auth') {
       return Promise.resolve({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: () => Promise.resolve({ success: true, data: { sid: 'fake-session-id-abc' } }),
         body: null,
@@ -81,17 +86,19 @@ vi.mock('../../src/utils/ssrfGuard', async () => {
     // Album list
     if (apiName === 'SYNO.Foto.Browse.Album') {
       return Promise.resolve({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
-        json: () => Promise.resolve({
-          success: true,
-          data: {
-            list: [
-              { id: 1, name: 'Summer Trip', item_count: 15 },
-              { id: 2, name: 'Winter Holiday', item_count: 8 },
-            ],
-          },
-        }),
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: {
+              list: [
+                { id: 1, name: 'Summer Trip', item_count: 15 },
+                { id: 2, name: 'Winter Holiday', item_count: 8 },
+              ],
+            },
+          }),
         body: null,
       });
     }
@@ -99,31 +106,39 @@ vi.mock('../../src/utils/ssrfGuard', async () => {
     // Search photos
     if (apiName === 'SYNO.Foto.Search.Search') {
       return Promise.resolve({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
-        json: () => Promise.resolve({
-          success: true,
-          data: {
-            list: [
-              {
-                id: 101,
-                filename: 'photo1.jpg',
-                filesize: 1024000,
-                time: 1717228800, // 2024-06-01 in Unix timestamp
-                additional: {
-                  thumbnail: { cache_key: '101_cachekey' },
-                  address: { city: 'Tokyo', country: 'Japan', state: 'Tokyo' },
-                  exif: { camera: 'Sony A7IV', focal_length: '50', aperture: '1.8', exposure_time: '1/250', iso: 400 },
-                  gps: { latitude: 35.6762, longitude: 139.6503 },
-                  resolution: { width: 6000, height: 4000 },
-                  orientation: 1,
-                  description: 'Tokyo street',
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: {
+              list: [
+                {
+                  id: 101,
+                  filename: 'photo1.jpg',
+                  filesize: 1024000,
+                  time: 1717228800, // 2024-06-01 in Unix timestamp
+                  additional: {
+                    thumbnail: { cache_key: '101_cachekey' },
+                    address: { city: 'Tokyo', country: 'Japan', state: 'Tokyo' },
+                    exif: {
+                      camera: 'Sony A7IV',
+                      focal_length: '50',
+                      aperture: '1.8',
+                      exposure_time: '1/250',
+                      iso: 400,
+                    },
+                    gps: { latitude: 35.6762, longitude: 139.6503 },
+                    resolution: { width: 6000, height: 4000 },
+                    orientation: 1,
+                    description: 'Tokyo street',
+                  },
                 },
-              },
-            ],
-            total: 1,
-          },
-        }),
+              ],
+              total: 1,
+            },
+          }),
         body: null,
       });
     }
@@ -131,43 +146,51 @@ vi.mock('../../src/utils/ssrfGuard', async () => {
     // Browse items (for album sync or asset info)
     if (apiName === 'SYNO.Foto.Browse.Item') {
       return Promise.resolve({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
-        json: () => Promise.resolve({
-          success: true,
-          data: {
-            list: [
-              {
-                id: 101,
-                filename: 'photo1.jpg',
-                filesize: 1024000,
-                time: 1717228800,
-                additional: {
-                  thumbnail: { cache_key: '101_cachekey' },
-                  address: { city: 'Tokyo', country: 'Japan', state: 'Tokyo' },
-                  exif: { camera: 'Sony A7IV' },
-                  gps: { latitude: 35.6762, longitude: 139.6503 },
-                  resolution: { width: 6000, height: 4000 },
-                  orientation: 1,
-                  description: null,
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: {
+              list: [
+                {
+                  id: 101,
+                  filename: 'photo1.jpg',
+                  filesize: 1024000,
+                  time: 1717228800,
+                  additional: {
+                    thumbnail: { cache_key: '101_cachekey' },
+                    address: { city: 'Tokyo', country: 'Japan', state: 'Tokyo' },
+                    exif: { camera: 'Sony A7IV' },
+                    gps: { latitude: 35.6762, longitude: 139.6503 },
+                    resolution: { width: 6000, height: 4000 },
+                    orientation: 1,
+                    description: null,
+                  },
                 },
-              },
-            ],
-          },
-        }),
+              ],
+            },
+          }),
         body: null,
       });
     }
 
     // Thumbnail stream
     if (apiName === 'SYNO.Foto.Thumbnail') {
-      if (!(['sm', 'm', 'xl', 'preview'].includes(params.get('size') || '')))
+      if (!['sm', 'm', 'xl', 'preview'].includes(params.get('size') || ''))
         return Promise.reject(new Error(`Unexpected thumbnail size: ${params.get('size')}`));
       const imageBytes = Buffer.from('fake-synology-thumbnail');
       return Promise.resolve({
-        ok: true, status: 200,
-        headers: { get: (h: string) => h === 'content-type' ? 'image/jpeg' : null },
-        body: new ReadableStream({ start(c) { c.enqueue(imageBytes); c.close(); } }),
+        ok: true,
+        status: 200,
+        headers: { get: (h: string) => (h === 'content-type' ? 'image/jpeg' : null) },
+        body: new ReadableStream({
+          start(c) {
+            c.enqueue(imageBytes);
+            c.close();
+          },
+        }),
       });
     }
 
@@ -196,85 +219,81 @@ vi.mock('../../src/utils/ssrfGuard', async () => {
   };
 });
 
-import { buildApp } from '../../src/bootstrap';
-import { createTables } from '../../src/db/schema';
-import { runMigrations } from '../../src/db/migrations';
-import { resetTestDb, resetRateLimits, setAddonEnabled } from '../helpers/test-db';
-import { createUser, createTrip, addTripMember, addTripPhoto, setSynologyCredentials } from '../helpers/factories';
-import { authCookie } from '../helpers/auth';
-import { safeFetch } from '../../src/utils/ssrfGuard';
+/** The lane runs this file on Postgres when TREK_DB_URL names one (vitest.pg.config.ts). */
+const ON_POSTGRES = postgresTarget(readEnv().db) !== null;
 
 let nestApp: INestApplication;
 let app: Application;
+let orm: FactoryOrm;
 
 const SYNO = '/api/integrations/memories/synologyphotos';
 
+/** The user's photo rows on the trip, each with the provider and passphrase of the photo it points at. */
+async function tripPhotoRows(tripId: number, userId: number) {
+  const rows = [];
+  for (const tp of await findRows(orm, TripPhotos, { trip: tripId, user: userId })) {
+    const tkp = await findRow(orm, TrekPhotos, { id: tp.photo_id });
+    if (tkp) rows.push({ ...tp, provider: tkp.provider, passphrase: tkp.passphrase });
+  }
+  return rows;
+}
+
 beforeAll(async () => {
-  createTables(testDb);
-  runMigrations(testDb);
   nestApp = await buildApp();
   app = nestApp.getHttpAdapter().getInstance();
+  orm = nestApp.get(MikroORM);
 });
 
-beforeEach(() => {
-  resetTestDb(testDb);
-  resetRateLimits(nestApp);
+beforeEach(async () => {
+  await resetDatabase(orm);
+  await resetRateLimits(nestApp);
 });
 
 afterAll(async () => {
   await nestApp.close();
-  testDb.close();
 });
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 
 describe('Synology settings', () => {
   it('SYNO-001 — GET /settings when not configured returns 400', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
-    const res = await request(app)
-      .get(`${SYNO}/settings`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/settings`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(400);
   });
 
   it('SYNO-002 — PUT /settings saves credentials and returns success', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
-    const res = await request(app)
-      .put(`${SYNO}/settings`)
-      .set('Cookie', authCookie(user.id))
-      .send({
-        synology_url: 'https://synology.example.com',
-        synology_username: 'admin',
-        synology_password: 'secure-password',
-      });
+    const res = await request(app).put(`${SYNO}/settings`).set('Cookie', authCookie(user.id)).send({
+      synology_url: 'https://synology.example.com',
+      synology_username: 'admin',
+      synology_password: 'secure-password',
+    });
 
     expect(res.status).toBe(200);
 
-    const row = testDb.prepare('SELECT synology_url, synology_username FROM users WHERE id = ?').get(user.id) as any;
+    const row = await readUser(orm, user.id);
     expect(row.synology_url).toBe('https://synology.example.com');
     expect(row.synology_username).toBe('admin');
   });
 
   it('SYNO-003 — PUT /settings with SSRF-blocked URL returns 400', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
-    const res = await request(app)
-      .put(`${SYNO}/settings`)
-      .set('Cookie', authCookie(user.id))
-      .send({
-        synology_url: 'http://192.168.1.100',
-        synology_username: 'admin',
-        synology_password: 'pass',
-      });
+    const res = await request(app).put(`${SYNO}/settings`).set('Cookie', authCookie(user.id)).send({
+      synology_url: 'http://192.168.1.100',
+      synology_username: 'admin',
+      synology_password: 'pass',
+    });
 
     expect(res.status).toBe(400);
   });
 
   it('SYNO-004 — PUT /settings without URL returns 400', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
     const res = await request(app)
       .put(`${SYNO}/settings`)
@@ -289,46 +308,39 @@ describe('Synology settings', () => {
 
 describe('Synology connection', () => {
   it('SYNO-010 — GET /status when not configured returns { connected: false }', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
-    const res = await request(app)
-      .get(`${SYNO}/status`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/status`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(res.body.connected).toBe(false);
   });
 
   it('SYNO-011 — GET /status when configured returns { connected: true }', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    const res = await request(app)
-      .get(`${SYNO}/status`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/status`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(res.body.connected).toBe(true);
   });
 
   it('SYNO-012 — POST /test with valid credentials returns { connected: true }', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
-    const res = await request(app)
-      .post(`${SYNO}/test`)
-      .set('Cookie', authCookie(user.id))
-      .send({
-        synology_url: 'https://synology.example.com',
-        synology_username: 'admin',
-        synology_password: 'secure-password',
-      });
+    const res = await request(app).post(`${SYNO}/test`).set('Cookie', authCookie(user.id)).send({
+      synology_url: 'https://synology.example.com',
+      synology_username: 'admin',
+      synology_password: 'secure-password',
+    });
 
     expect(res.status).toBe(200);
     expect(res.body.connected).toBe(true);
   });
 
   it('SYNO-013 — POST /test with missing fields returns error', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
 
     const res = await request(app)
       .post(`${SYNO}/test`)
@@ -345,13 +357,10 @@ describe('Synology connection', () => {
 
 describe('Synology search and albums', () => {
   it('SYNO-020 — POST /search returns mapped assets', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    const res = await request(app)
-      .post(`${SYNO}/search`)
-      .set('Cookie', authCookie(user.id))
-      .send({});
+    const res = await request(app).post(`${SYNO}/search`).set('Cookie', authCookie(user.id)).send({});
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.assets)).toBe(true);
@@ -359,35 +368,31 @@ describe('Synology search and albums', () => {
   });
 
   it('SYNO-021 — POST /search when upstream throws propagates 500', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     // Auth call succeeds, search call throws a network error
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
       } as any)
       .mockRejectedValueOnce(new Error('Synology unreachable'));
 
-    const res = await request(app)
-      .post(`${SYNO}/search`)
-      .set('Cookie', authCookie(user.id))
-      .send({});
+    const res = await request(app).post(`${SYNO}/search`).set('Cookie', authCookie(user.id)).send({});
 
     expect(res.status).toBe(500);
     expect(res.body.error).toBeDefined();
   });
 
   it('SYNO-022 — GET /albums returns album list', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.albums)).toBe(true);
@@ -402,40 +407,73 @@ describe('Synology listSynologyAlbums multi-source merge', () => {
   // Capture and restore the default safeFetch implementation around each test
   // in this block so the persistent mockImplementation we set doesn't leak.
   let _savedImpl: ((...args: any[]) => any) | undefined;
-  beforeEach(() => { _savedImpl = vi.mocked(safeFetch).getMockImplementation(); });
-  afterEach(() => { if (_savedImpl) vi.mocked(safeFetch).mockImplementation(_savedImpl); });
+  beforeEach(() => {
+    _savedImpl = vi.mocked(safeFetch).getMockImplementation();
+  });
+  afterEach(() => {
+    if (_savedImpl) vi.mocked(safeFetch).mockImplementation(_savedImpl);
+  });
 
   it('SYNO-027 — personal-only: shared and shared-with-me return failure → merged result contains personal albums, no error', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    vi.mocked(safeFetch).mockImplementation((_url: string, init?: any) => {
+    vi.mocked(safeFetch).mockImplementation((_url: string, init?: RequestInit) => {
       // Always read both URL params and body params; body takes precedence for request-specific fields.
-      const urlParams = (() => { try { return new URL(String(_url)).searchParams; } catch { return new URLSearchParams(); } })();
-      const bodyParams: URLSearchParams = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
+      const urlParams = (() => {
+        try {
+          return new URL(String(_url)).searchParams;
+        } catch {
+          return new URLSearchParams();
+        }
+      })();
+      const bodyParams: URLSearchParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
       const api = urlParams.get('api') || bodyParams.get('api') || '';
       const category = bodyParams.get('category') || urlParams.get('category');
 
       if (api === 'SYNO.API.Auth') {
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { sid: 'sid-027' } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { sid: 'sid-027' } }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Browse.Album') {
         if (!category) {
           // personal albums
-          return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 1, name: 'Personal Album', item_count: 5 }] } }), body: null } as any);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ success: true, data: { list: [{ id: 1, name: 'Personal Album', item_count: 5 }] } }),
+            body: null,
+          } as any);
         }
         // shared category → failure
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: false, error: { code: 400 } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: false, error: { code: 400 } }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Sharing.Misc') {
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: false, error: { code: 400 } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: false, error: { code: 400 } }),
+          body: null,
+        } as any);
       }
       return Promise.reject(new Error(`Unexpected API: ${api}`));
     });
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.albums)).toBe(true);
@@ -444,34 +482,77 @@ describe('Synology listSynologyAlbums multi-source merge', () => {
   });
 
   it('SYNO-028 — full merge: personal + shared (with passphrase) + shared-with-me (with sharing_info.passphrase) → 4 albums with correct passphrases', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    vi.mocked(safeFetch).mockImplementation((_url: string, init?: any) => {
-      const urlParams = (() => { try { return new URL(String(_url)).searchParams; } catch { return new URLSearchParams(); } })();
-      const bodyParams: URLSearchParams = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
+    vi.mocked(safeFetch).mockImplementation((_url: string, init?: RequestInit) => {
+      const urlParams = (() => {
+        try {
+          return new URL(String(_url)).searchParams;
+        } catch {
+          return new URLSearchParams();
+        }
+      })();
+      const bodyParams: URLSearchParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
       const api = urlParams.get('api') || bodyParams.get('api') || '';
       const category = bodyParams.get('category') || urlParams.get('category');
 
       if (api === 'SYNO.API.Auth') {
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { sid: 'sid-028' } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { sid: 'sid-028' } }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Browse.Album') {
         if (!category) {
-          return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 10, name: 'Alpha Album', item_count: 3 }, { id: 11, name: 'Beta Album', item_count: 7 }] } }), body: null } as any);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              success: true,
+              data: {
+                list: [
+                  { id: 10, name: 'Alpha Album', item_count: 3 },
+                  { id: 11, name: 'Beta Album', item_count: 7 },
+                ],
+              },
+            }),
+            body: null,
+          } as any);
         }
         // shared category — one album with passphrase
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 20, name: 'Shared Out', item_count: 2, passphrase: 'pp-abc' }] } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            success: true,
+            data: { list: [{ id: 20, name: 'Shared Out', item_count: 2, passphrase: 'pp-abc' }] },
+          }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Sharing.Misc') {
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 30, name: 'Shared With Me', item_count: 4, sharing_info: { passphrase: 'pp-xyz' } }] } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            success: true,
+            data: { list: [{ id: 30, name: 'Shared With Me', item_count: 4, sharing_info: { passphrase: 'pp-xyz' } }] },
+          }),
+          body: null,
+        } as any);
       }
       return Promise.reject(new Error(`Unexpected API: ${api}`));
     });
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.albums)).toBe(true);
@@ -488,36 +569,68 @@ describe('Synology listSynologyAlbums multi-source merge', () => {
   });
 
   it('SYNO-029 — dedup: same album id=99 in personal and shared-with-me → last-write-wins gives passphrase from shared-with-me', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    vi.mocked(safeFetch).mockImplementation((_url: string, init?: any) => {
-      const urlParams = (() => { try { return new URL(String(_url)).searchParams; } catch { return new URLSearchParams(); } })();
-      const bodyParams: URLSearchParams = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
+    vi.mocked(safeFetch).mockImplementation((_url: string, init?: RequestInit) => {
+      const urlParams = (() => {
+        try {
+          return new URL(String(_url)).searchParams;
+        } catch {
+          return new URLSearchParams();
+        }
+      })();
+      const bodyParams: URLSearchParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
       const api = urlParams.get('api') || bodyParams.get('api') || '';
       const category = bodyParams.get('category') || urlParams.get('category');
 
       if (api === 'SYNO.API.Auth') {
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { sid: 'sid-029' } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { sid: 'sid-029' } }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Browse.Album') {
         if (!category) {
           // personal: album id=99 without passphrase
-          return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 99, name: 'Dup Album', item_count: 10 }] } }), body: null } as any);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ success: true, data: { list: [{ id: 99, name: 'Dup Album', item_count: 10 }] } }),
+            body: null,
+          } as any);
         }
         // shared: no entries
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [] } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { list: [] } }),
+          body: null,
+        } as any);
       }
       if (api === 'SYNO.Foto.Sharing.Misc') {
         // shared-with-me: same album id=99 with passphrase
-        return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { list: [{ id: 99, name: 'Dup Album', item_count: 10, passphrase: 'pp-dup' }] } }), body: null } as any);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            success: true,
+            data: { list: [{ id: 99, name: 'Dup Album', item_count: 10, passphrase: 'pp-dup' }] },
+          }),
+          body: null,
+        } as any);
       }
       return Promise.reject(new Error(`Unexpected API: ${api}`));
     });
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.albums)).toBe(true);
@@ -533,10 +646,10 @@ describe('Synology listSynologyAlbums multi-source merge', () => {
 
 describe('Synology asset access', () => {
   it('SYNO-030 — GET /assets/info returns metadata for own photo', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
-    addTripPhoto(testDb, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    await addTripPhoto(orm, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
 
     const res = await request(app)
       .get(`${SYNO}/assets/${trip.id}/101_cachekey/${user.id}/info`)
@@ -547,11 +660,11 @@ describe('Synology asset access', () => {
   });
 
   it('SYNO-031 — GET /assets/info by non-owner of unshared photo returns 403', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
-    addTripPhoto(testDb, trip.id, owner.id, '101_cachekey', 'synologyphotos', { shared: false });
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
+    await addTripPhoto(orm, trip.id, owner.id, '101_cachekey', 'synologyphotos', { shared: false });
 
     const res = await request(app)
       .get(`${SYNO}/assets/${trip.id}/101_cachekey/${owner.id}/info`)
@@ -561,10 +674,10 @@ describe('Synology asset access', () => {
   });
 
   it('SYNO-032 — GET /assets/thumbnail streams image data for own photo', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
-    addTripPhoto(testDb, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    await addTripPhoto(orm, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
 
     const res = await request(app)
       .get(`${SYNO}/assets/${trip.id}/101_cachekey/${user.id}/thumbnail`)
@@ -575,30 +688,50 @@ describe('Synology asset access', () => {
   });
 
   it('SYNO-032b — GET /api/photos/:id/thumbnail uses an allowed Synology thumbnail size', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
-    const insert = testDb.prepare(
-      'INSERT INTO trek_photos (provider, asset_id, owner_id) VALUES (?, ?, ?)'
-    ).run('synologyphotos', '101_cachekey', user.id);
-    const trekPhotoId = Number(insert.lastInsertRowid);
+    const trekPhotoId = await insertRow(orm, TrekPhotos, {
+      provider: 'synologyphotos',
+      asset_id: '101_cachekey',
+      owner: user.id,
+    });
 
     vi.mocked(safeFetch).mockClear();
 
-    const res = await request(app)
-      .get(`/api/photos/${trekPhotoId}/thumbnail`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/photos/${trekPhotoId}/thumbnail`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
   });
 
+  it('SYNO-032c — GET /api/photos/:id/preview asks Synology for its xl rendition (#2874)', async () => {
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const trekPhotoId = await insertRow(orm, TrekPhotos, {
+      provider: 'synologyphotos',
+      asset_id: '101_cachekey',
+      owner: user.id,
+    });
+    vi.mocked(safeFetch).mockClear();
+
+    const res = await request(app).get(`/api/photos/${trekPhotoId}/preview`).set('Cookie', authCookie(user.id));
+
+    expect(res.status).toBe(200);
+    const sizes = vi
+      .mocked(safeFetch)
+      .mock.calls.map((call) => new URL(String(call[0])))
+      .filter((url) => url.searchParams.get('api') === 'SYNO.Foto.Thumbnail')
+      .map((url) => url.searchParams.get('size'));
+    expect(sizes).toEqual(['xl']);
+  });
+
   it('SYNO-033 — GET /assets/original streams image data for shared photo', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    addTripMember(testDb, trip.id, member.id);
-    setSynologyCredentials(testDb, owner.id, 'https://synology.example.com', 'admin', 'pass');
-    addTripPhoto(testDb, trip.id, owner.id, '101_cachekey', 'synologyphotos', { shared: true });
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id);
+    await setSynologyCredentials(orm, owner.id, 'https://synology.example.com', 'admin', 'pass');
+    await addTripPhoto(orm, trip.id, owner.id, '101_cachekey', 'synologyphotos', { shared: true });
 
     const res = await request(app)
       .get(`${SYNO}/assets/${trip.id}/101_cachekey/${owner.id}/original`)
@@ -609,9 +742,9 @@ describe('Synology asset access', () => {
   });
 
   it('SYNO-034 — GET /assets with invalid kind returns 400', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripPhoto(testDb, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripPhoto(orm, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
 
     const res = await request(app)
       .get(`${SYNO}/assets/${trip.id}/101_cachekey/${user.id}/badkind`)
@@ -620,17 +753,25 @@ describe('Synology asset access', () => {
     expect(res.status).toBe(400);
   });
 
-  it('SYNO-035 — GET /assets/info where trip does not exist returns 403', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: member } = createUser(testDb);
+  // A shared photo row whose trip is gone: the foreign key's cascade makes that
+  // impossible on a database that enforces it, so the row is written with
+  // SQLite's foreign keys off, which Postgres has no equivalent of.
+  it.skipIf(ON_POSTGRES)('SYNO-035 — GET /assets/info where trip does not exist returns 403', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
     // Insert a shared photo referencing a trip that doesn't exist (FK disabled temporarily)
-    testDb.exec('PRAGMA foreign_keys = OFF');
-    testDb.prepare('INSERT OR IGNORE INTO trek_photos (provider, asset_id, owner_id) VALUES (?, ?, ?)').run('synologyphotos', '101_cachekey', owner.id);
-    const tkpSyno35 = testDb.prepare('SELECT id FROM trek_photos WHERE provider = ? AND asset_id = ? AND owner_id = ?').get('synologyphotos', '101_cachekey', owner.id) as any;
-    testDb.prepare(
-      'INSERT INTO trip_photos (trip_id, user_id, photo_id, shared) VALUES (?, ?, ?, ?)'
-    ).run(9999, owner.id, tkpSyno35.id, 1);
-    testDb.exec('PRAGMA foreign_keys = ON');
+    // test-sql-allow: the orphaned row this case needs exists only with SQLite's foreign keys switched off.
+    await orm.em.getConnection().execute('PRAGMA foreign_keys = OFF');
+    const known = await findRow(orm, TrekPhotos, {
+      provider: 'synologyphotos',
+      asset_id: '101_cachekey',
+      owner: owner.id,
+    });
+    const tkpSyno35 =
+      known?.id ??
+      (await insertRow(orm, TrekPhotos, { provider: 'synologyphotos', asset_id: '101_cachekey', owner: owner.id }));
+    await insertRow(orm, TripPhotos, { trip: 9999, user: owner.id, photo: tkpSyno35, shared: 1 });
+    await orm.em.getConnection().execute('PRAGMA foreign_keys = ON');
 
     const res = await request(app)
       .get(`${SYNO}/assets/9999/101_cachekey/${owner.id}/info`)
@@ -641,15 +782,16 @@ describe('Synology asset access', () => {
   });
 
   it('SYNO-036 — GET /assets/info when upstream throws propagates 500', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
-    addTripPhoto(testDb, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    await addTripPhoto(orm, trip.id, user.id, '101_cachekey', 'synologyphotos', { shared: false });
 
     // Auth call succeeds, Browse.Item call throws a network error
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
@@ -701,23 +843,18 @@ describe('Synology auth checks', () => {
   });
 });
 
-// ── Album sync ────────────────────────────────────────────────────────────────
-
-import { addAlbumLink } from '../helpers/factories';
-import { encrypt_api_key } from '../../src/nest/common/crypto/apiKeyCrypto';
-
 describe('Synology syncSynologyAlbumLink', () => {
   it('SYNO-050 — POST sync happy path: trip owner with album link saves photos to DB', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
     // The migration inserts synologyphotos with enabled=0; ensure it is enabled for this test.
     // A provider only counts as enabled under an enabled journey addon (also seeded off).
-    testDb.prepare("UPDATE photo_providers SET enabled = 1 WHERE id = 'synologyphotos'").run();
-    setAddonEnabled(testDb, 'journey', true);
+    await updateRows(orm, PhotoProviders, { id: 'synologyphotos' }, { enabled: 1 });
+    await setAddonEnabled(orm, 'journey', true);
     // album_id must be a numeric string so getAlbumIdFromLink returns it and
     // syncSynologyAlbumLink passes Number(album_id) to the API.
-    const link = addAlbumLink(testDb, trip.id, user.id, 'synologyphotos', '1', 'Summer Trip');
+    const link = await addAlbumLink(orm, trip.id, user.id, 'synologyphotos', '1', 'Summer Trip');
 
     const res = await request(app)
       .post(`${SYNO}/trips/${trip.id}/album-links/${link.id}/sync`)
@@ -728,21 +865,17 @@ describe('Synology syncSynologyAlbumLink', () => {
     expect(typeof res.body.total).toBe('number');
 
     // Verify photos were inserted into the DB
-    const photos = testDb.prepare(`
-      SELECT tp.*, tkp.provider FROM trip_photos tp
-      JOIN trek_photos tkp ON tkp.id = tp.photo_id
-      WHERE tp.trip_id = ? AND tp.user_id = ?
-    `).all(trip.id, user.id) as any[];
+    const photos = await tripPhotoRows(trip.id, user.id);
     expect(photos.length).toBeGreaterThan(0);
     expect(photos[0].provider).toBe('synologyphotos');
   });
 
   it('SYNO-051 — POST sync when user is not a trip member returns 404', async () => {
-    const { user: owner } = createUser(testDb);
-    const { user: outsider } = createUser(testDb);
-    const trip = createTrip(testDb, owner.id);
-    setSynologyCredentials(testDb, owner.id, 'https://synology.example.com', 'admin', 'pass');
-    const link = addAlbumLink(testDb, trip.id, owner.id, 'synologyphotos', '1', 'Summer Trip');
+    const { user: owner } = await makeUser(orm);
+    const { user: outsider } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await setSynologyCredentials(orm, owner.id, 'https://synology.example.com', 'admin', 'pass');
+    const link = await addAlbumLink(orm, trip.id, owner.id, 'synologyphotos', '1', 'Summer Trip');
 
     const res = await request(app)
       .post(`${SYNO}/trips/${trip.id}/album-links/${link.id}/sync`)
@@ -752,10 +885,10 @@ describe('Synology syncSynologyAlbumLink', () => {
   });
 
   it('SYNO-052 — POST sync when Synology is not configured returns 400', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     // No credentials — album link still exists for the user
-    const link = addAlbumLink(testDb, trip.id, user.id, 'synologyphotos', '1', 'Summer Trip');
+    const link = await addAlbumLink(orm, trip.id, user.id, 'synologyphotos', '1', 'Summer Trip');
 
     const res = await request(app)
       .post(`${SYNO}/trips/${trip.id}/album-links/${link.id}/sync`)
@@ -770,42 +903,66 @@ describe('Synology syncSynologyAlbumLink', () => {
   });
 
   it('SYNO-054 — POST sync with passphrase link: uses passphrase in item-list call and persists encrypted passphrase on trek_photos', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
-    testDb.prepare("UPDATE photo_providers SET enabled = 1 WHERE id = 'synologyphotos'").run();
-    setAddonEnabled(testDb, 'journey', true);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    await updateRows(orm, PhotoProviders, { id: 'synologyphotos' }, { enabled: 1 });
+    await setAddonEnabled(orm, 'journey', true);
 
     // Insert a link with an encrypted passphrase directly into the DB.
     const rawPassphrase = 'syno-share-pass-abc';
-    const result = testDb.prepare(
-      'INSERT INTO trip_album_links (trip_id, user_id, provider, album_id, album_name, passphrase) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(trip.id, user.id, 'synologyphotos', '99', 'Shared Album', encrypt_api_key(rawPassphrase));
-    const link = testDb.prepare('SELECT * FROM trip_album_links WHERE id = ?').get(result.lastInsertRowid) as any;
+    const link = await createRow(orm, TripAlbumLinks, {
+      trip: trip.id,
+      user: user.id,
+      provider: 'synologyphotos',
+      album_id: '99',
+      album_name: 'Shared Album',
+      passphrase: encrypt_api_key(rawPassphrase),
+    });
 
     // Override safeFetch so browse-item only succeeds when called with the passphrase param.
     vi.mocked(safeFetch).mockImplementation(async (url: any, init?: any) => {
-      const bodyParams = init?.body instanceof URLSearchParams
-        ? init.body
-        : new URLSearchParams(String(init?.body ?? ''));
+      const bodyParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
       const apiName = bodyParams.get('api') || (new URL(String(url)).searchParams.get('api') ?? '');
 
       if (apiName === 'SYNO.API.Auth') {
-        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: true, data: { sid: 'fake-sid-054' } }), body: null } as any;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { sid: 'fake-sid-054' } }),
+          body: null,
+        } as any;
       }
 
       if (apiName === 'SYNO.Foto.Browse.Item') {
         // Only respond successfully when the passphrase param is present.
         if (bodyParams.get('passphrase') !== rawPassphrase) {
-          return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ success: false, error: { code: 105 } }), body: null } as any;
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ success: false, error: { code: 105 } }),
+            body: null,
+          } as any;
         }
         return {
-          ok: true, status: 200,
+          ok: true,
+          status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({
             success: true,
             data: {
-              list: [{ id: 201, filename: 'shared.jpg', filesize: 512000, time: 1717228800, additional: { thumbnail: { cache_key: '201_sharedkey' } } }],
+              list: [
+                {
+                  id: 201,
+                  filename: 'shared.jpg',
+                  filesize: 512000,
+                  time: 1717228800,
+                  additional: { thumbnail: { cache_key: '201_sharedkey' } },
+                },
+              ],
             },
           }),
           body: null,
@@ -823,12 +980,7 @@ describe('Synology syncSynologyAlbumLink', () => {
     expect(res.body.added).toBeGreaterThan(0);
 
     // The trek_photos row for the synced photo must have a non-null passphrase.
-    const photo = testDb.prepare(`
-      SELECT tkp.passphrase FROM trip_photos tp
-      JOIN trek_photos tkp ON tkp.id = tp.photo_id
-      WHERE tp.trip_id = ? AND tp.user_id = ?
-      LIMIT 1
-    `).get(trip.id, user.id) as { passphrase: string | null } | undefined;
+    const [photo] = await tripPhotoRows(trip.id, user.id);
 
     expect(photo).toBeDefined();
     expect(photo!.passphrase).not.toBeNull();
@@ -838,108 +990,75 @@ describe('Synology syncSynologyAlbumLink', () => {
 // ── Session retry logic ───────────────────────────────────────────────────────
 
 describe('Synology session retry on error codes 106/107/119', () => {
-  it('SYNO-060 — request retries with fresh session when API returns error code 119', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+  // The album list asks three sources at once (personal, shared, shared with
+  // me), so the order in which their calls reach safeFetch depends on how the
+  // database reads interleave, which differs between the engines. The fake
+  // therefore answers by API and category, not by call position: logins hand
+  // out a new session id each time, the personal album list fails once with the
+  // given code and then succeeds, and the other two sources fail, which the
+  // service reports as a partial failure.
+  let savedImpl: ((...args: any[]) => any) | undefined;
+  beforeEach(() => {
+    savedImpl = vi.mocked(safeFetch).getMockImplementation();
+  });
+  afterEach(() => {
+    if (savedImpl) vi.mocked(safeFetch).mockImplementation(savedImpl);
+  });
 
-    // Clear previous call history so the count only reflects this test's calls
-    vi.mocked(safeFetch).mockClear();
-
-    // Call sequence:
-    //   1. Auth login (fresh session — no cached SID) → success with sid
-    //   2. SYNO.Foto.Browse.Album call → returns { success: false, error: { code: 119 } }
-    //   3. Auth login again (retry session after clearing SID) → success with new sid
-    //   4. SYNO.Foto.Browse.Album retry call → success
-    vi.mocked(safeFetch)
-      .mockResolvedValueOnce({
-        // call 1: initial login
-        ok: true, status: 200,
+  function sessionExpiringSynology(code: number, album: { id: number; name: string; item_count: number }) {
+    const calls = { logins: 0, personal: [] as string[] };
+    const json = (body: unknown) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
-        json: async () => ({ success: true, data: { sid: 'first-sid' } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        // call 2: album list → session expired (119)
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: false, error: { code: 119 } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        // call 3: retry login after clearing SID
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: true, data: { sid: 'second-sid' } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        // call 4: retry album list → success
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({
-          success: true,
-          data: {
-            list: [{ id: 99, name: 'Retry Album', item_count: 5 }],
-          },
-        }),
+        json: async () => body,
         body: null,
       } as any);
+    vi.mocked(safeFetch).mockImplementation((_url: string, init?: RequestInit) => {
+      const params: URLSearchParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
+      const api = params.get('api') || '';
+      if (api === 'SYNO.API.Auth') {
+        calls.logins++;
+        return json({ success: true, data: { sid: `sid-${calls.logins}` } });
+      }
+      if (api === 'SYNO.Foto.Browse.Album' && !params.get('category')) {
+        calls.personal.push(params.get('_sid') || '');
+        if (calls.personal.length === 1) return json({ success: false, error: { code } });
+        return json({ success: true, data: { list: [album] } });
+      }
+      return json({ success: false, error: { code: 400 } });
+    });
+    return calls;
+  }
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+  it('SYNO-060 — request retries with fresh session when API returns error code 119', async () => {
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const calls = sessionExpiringSynology(119, { id: 99, name: 'Retry Album', item_count: 5 });
+
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.albums)).toBe(true);
     expect(res.body.albums[0]).toMatchObject({ albumName: 'Retry Album' });
-    // Five safeFetch calls: login, failed album list (119), re-login, successful album list retry,
-    // plus one additional call for the shared or shared-with-me source (handled by default mock)
-    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(5);
+    // The personal list was asked twice: with the session that expired, then with one from a fresh login.
+    expect(calls.personal).toHaveLength(2);
+    expect(calls.personal[1]).not.toBe(calls.personal[0]);
   });
 
   it('SYNO-061 — request retries with fresh session when API returns error code 106', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const calls = sessionExpiringSynology(106, { id: 3, name: 'Timeout Album', item_count: 2 });
 
-    vi.mocked(safeFetch).mockClear();
-    vi.mocked(safeFetch)
-      .mockResolvedValueOnce({
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: true, data: { sid: 'sid-one' } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: false, error: { code: 106 } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: true, data: { sid: 'sid-two' } }),
-        body: null,
-      } as any)
-      .mockResolvedValueOnce({
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({
-          success: true,
-          data: { list: [{ id: 3, name: 'Timeout Album', item_count: 2 }] },
-        }),
-        body: null,
-      } as any);
-
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(res.body.albums[0]).toMatchObject({ albumName: 'Timeout Album' });
-    // Five safeFetch calls: login, failed album list (106), re-login, successful album list retry,
-    // plus one additional call for the shared or shared-with-me source (handled by default mock)
-    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(5);
+    expect(calls.personal).toHaveLength(2);
+    expect(calls.personal[1]).not.toBe(calls.personal[0]);
   });
 });
 
@@ -947,25 +1066,26 @@ describe('Synology session retry on error codes 106/107/119', () => {
 
 describe('Synology searchSynologyPhotos date range', () => {
   it('SYNO-070 — POST /search with from/to passes start_time and end_time to Synology API', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     // Capture the body sent on the search call (second safeFetch call after auth)
     let capturedBody: URLSearchParams | null = null;
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
         // login
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
       } as any)
       .mockImplementationOnce((_url: string, init?: any) => {
-        capturedBody = init?.body instanceof URLSearchParams
-          ? init.body
-          : new URLSearchParams(String(init?.body ?? ''));
+        capturedBody =
+          init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
         return Promise.resolve({
-          ok: true, status: 200,
+          ok: true,
+          status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({
             success: true,
@@ -1016,33 +1136,31 @@ describe('Synology searchSynologyPhotos date range', () => {
   });
 
   it('SYNO-071 — POST /search without date range omits start_time and end_time', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     let capturedBody: URLSearchParams | null = null;
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
       } as any)
       .mockImplementationOnce((_url: string, init?: any) => {
-        capturedBody = init?.body instanceof URLSearchParams
-          ? init.body
-          : new URLSearchParams(String(init?.body ?? ''));
+        capturedBody =
+          init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
         return Promise.resolve({
-          ok: true, status: 200,
+          ok: true,
+          status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({ success: true, data: { list: [] } }),
           body: null,
         } as any);
       });
 
-    const res = await request(app)
-      .post(`${SYNO}/search`)
-      .set('Cookie', authCookie(user.id))
-      .send({});
+    const res = await request(app).post(`${SYNO}/search`).set('Cookie', authCookie(user.id)).send({});
 
     expect(res.status).toBe(200);
     expect(capturedBody).not.toBeNull();
@@ -1055,24 +1173,25 @@ describe('Synology searchSynologyPhotos date range', () => {
 
 describe('Synology search pagination', () => {
   it('SYNO-025 — POST /search with { page: 2, size: 50 } sends offset=50 and limit=50 to Synology API', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     let capturedBody: URLSearchParams | null = null;
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
         // login
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
       } as any)
       .mockImplementationOnce((_url: string, init?: any) => {
-        capturedBody = init?.body instanceof URLSearchParams
-          ? init.body
-          : new URLSearchParams(String(init?.body ?? ''));
+        capturedBody =
+          init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
         return Promise.resolve({
-          ok: true, status: 200,
+          ok: true,
+          status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({ success: true, data: { list: [] } }),
           body: null,
@@ -1092,23 +1211,24 @@ describe('Synology search pagination', () => {
   });
 
   it('SYNO-026 — POST /search with { page: 3, size: 25 } sends offset=50 and limit=25 to Synology API', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     let capturedBody: URLSearchParams | null = null;
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({
-        ok: true, status: 200,
+        ok: true,
+        status: 200,
         headers: { get: () => 'application/json' },
         json: async () => ({ success: true, data: { sid: 'fake-sid' } }),
         body: null,
       } as any)
       .mockImplementationOnce((_url: string, init?: any) => {
-        capturedBody = init?.body instanceof URLSearchParams
-          ? init.body
-          : new URLSearchParams(String(init?.body ?? ''));
+        capturedBody =
+          init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
         return Promise.resolve({
-          ok: true, status: 200,
+          ok: true,
+          status: 200,
           headers: { get: () => 'application/json' },
           json: async () => ({ success: true, data: { list: [] } }),
           body: null,
@@ -1132,8 +1252,8 @@ describe('Synology search pagination', () => {
 
 describe('Synology SSRF blocked error handling', () => {
   it('SYNO-080 — safeFetch throwing SsrfBlockedError for private IP URL returns connected: false', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'http://192.168.1.200', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'http://192.168.1.200', 'admin', 'pass');
 
     const { SsrfBlockedError: SsrfErr } = await import('../../src/utils/ssrfGuard');
 
@@ -1142,43 +1262,58 @@ describe('Synology SSRF blocked error handling', () => {
     // getSynologyStatus receives the failure from _getSynologySession and returns { connected: false }.
     vi.mocked(safeFetch).mockRejectedValueOnce(new SsrfErr('Private IP not allowed'));
 
-    const res = await request(app)
-      .get(`${SYNO}/status`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`${SYNO}/status`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     expect(res.body.connected).toBe(false);
   });
 
   it('SYNO-081 — safeFetch throwing SsrfBlockedError during one album source is swallowed; other sources still return albums', async () => {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
 
     const { SsrfBlockedError: SsrfErr } = await import('../../src/utils/ssrfGuard');
 
     const emptyAlbumResponse = {
-      ok: true, status: 200,
+      ok: true,
+      status: 200,
       headers: { get: () => 'application/json' },
-      json: async () => ({ success: true, data: { list: [{ id: 99, name: 'Shared Album', item_count: 2, passphrase: 'pp-test' }] } }),
+      json: async () => ({
+        success: true,
+        data: { list: [{ id: 99, name: 'Shared Album', item_count: 2, passphrase: 'pp-test' }] },
+      }),
       body: null,
     } as any;
 
-    // Auth succeeds, personal album source throws SSRF, shared + shared-with-me succeed.
-    // listSynologyAlbums uses Promise.allSettled so the SSRF failure is logged and skipped.
-    vi.mocked(safeFetch)
-      .mockResolvedValueOnce({
-        ok: true, status: 200,
-        headers: { get: () => 'application/json' },
-        json: async () => ({ success: true, data: { sid: 'sid-x' } }),
-        body: null,
-      } as any)
-      .mockRejectedValueOnce(new SsrfErr('Private IP detected'))
-      .mockResolvedValueOnce(emptyAlbumResponse)
-      .mockResolvedValueOnce(emptyAlbumResponse);
+    // Auth succeeds, the personal album source throws SSRF, shared and shared-with-me succeed.
+    // listSynologyAlbums asks the three sources at once (Promise.allSettled), so which call
+    // reaches the fake first depends on how database reads interleave on each engine: the
+    // fake answers by API and category, not by call position.
+    const savedImpl = vi.mocked(safeFetch).getMockImplementation();
+    vi.mocked(safeFetch).mockImplementation((_url: string, init?: RequestInit) => {
+      const params: URLSearchParams =
+        init?.body instanceof URLSearchParams ? init.body : new URLSearchParams(String(init?.body ?? ''));
+      if (params.get('api') === 'SYNO.API.Auth') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { sid: 'sid-x' } }),
+          body: null,
+        } as any);
+      }
+      if (params.get('api') === 'SYNO.Foto.Browse.Album' && !params.get('category')) {
+        return Promise.reject(new SsrfErr('Private IP detected'));
+      }
+      return Promise.resolve(emptyAlbumResponse);
+    });
 
-    const res = await request(app)
-      .get(`${SYNO}/albums`)
-      .set('Cookie', authCookie(user.id));
+    let res: request.Response;
+    try {
+      res = await request(app).get(`${SYNO}/albums`).set('Cookie', authCookie(user.id));
+    } finally {
+      if (savedImpl) vi.mocked(safeFetch).mockImplementation(savedImpl);
+    }
 
     // Personal failed (SSRF), shared sources returned an album — 200 with non-empty list.
     expect(res.status).toBe(200);
@@ -1187,82 +1322,82 @@ describe('Synology SSRF blocked error handling', () => {
   });
 });
 
-// ── Passphrase persistence fixes ─────────────────────────────────────────────
-
-import { TrekPhotosRepository } from '../../src/nest/photos/trek-photos.repository';
-import { DatabaseService } from '../../src/nest/database/database.service';
-import { db as trekDb } from '../../src/db/database';
-
 // Was photos.bridge, which existed for consumers outside the container and had
-// none left. The repository is what it delegated to.
-const trekPhotos = new TrekPhotosRepository(new DatabaseService(trekDb));
-const getOrCreateTrekPhoto = (...a: Parameters<TrekPhotosRepository['getOrCreate']>) => trekPhotos.getOrCreate(...a);
-const deleteTrekPhotoIfOrphan = (id: number) => trekPhotos.deleteIfOrphan(id);
-import { decrypt_api_key } from '../../src/nest/common/crypto/apiKeyCrypto';
+// none left. The repository is what it delegated to. Resolved off the real,
+// DI-wired container (`nestApp`, built in the file's own `beforeAll` above)
+// rather than hand-constructed — `TrekPhotoRegistrationService` now takes ORM
+// repositories, not a bare `DatabaseService` (Plan 3e Task 6). These helpers
+// call it directly, with no HTTP request around them (unlike the real
+// `syncSynologyAlbum` call chain this pins, which always runs inside one) —
+// `withRequestContext` supplies the same per-call EntityManager fork a real
+// request's `mikroOrmRequestContext` middleware (bootstrap.ts) would.
+let trekPhotos: TrekPhotoRegistrationService;
+beforeAll(() => {
+  trekPhotos = nestApp.get(TrekPhotoRegistrationService);
+});
+const getOrCreateTrekPhoto = (...a: Parameters<TrekPhotoRegistrationService['getOrCreate']>) =>
+  withRequestContext(orm, () => trekPhotos.getOrCreate(...a));
+const deleteTrekPhotoIfOrphan = (id: number) => withRequestContext(orm, () => trekPhotos.deleteIfOrphan(id));
 
 describe('trek_photos passphrase healing (SYNO-090)', () => {
-  it('SYNO-090 — getOrCreateTrekPhoto overwrites an existing bad passphrase when a new one is supplied', () => {
-    const { user } = createUser(testDb);
+  it('SYNO-090 — getOrCreateTrekPhoto overwrites an existing bad passphrase when a new one is supplied', async () => {
+    const { user } = await makeUser(orm);
 
     const wrongPass = 'wrong-passphrase';
     const correctPass = 'correct-passphrase';
 
-    const id1 = getOrCreateTrekPhoto('synologyphotos', 'asset-heal-test', user.id, wrongPass);
-    const row1 = testDb.prepare('SELECT passphrase FROM trek_photos WHERE id = ?').get(id1) as { passphrase: string };
-    expect(decrypt_api_key(row1.passphrase)).toBe(wrongPass);
+    const id1 = await getOrCreateTrekPhoto('synologyphotos', 'asset-heal-test', user.id, wrongPass);
+    const row1 = await findRow(orm, TrekPhotos, { id: id1 });
+    expect(decrypt_api_key(String(row1?.passphrase))).toBe(wrongPass);
 
-    const id2 = getOrCreateTrekPhoto('synologyphotos', 'asset-heal-test', user.id, correctPass);
+    const id2 = await getOrCreateTrekPhoto('synologyphotos', 'asset-heal-test', user.id, correctPass);
     expect(id2).toBe(id1);
-    const row2 = testDb.prepare('SELECT passphrase FROM trek_photos WHERE id = ?').get(id2) as { passphrase: string };
-    expect(decrypt_api_key(row2.passphrase)).toBe(correctPass);
+    const row2 = await findRow(orm, TrekPhotos, { id: id2 });
+    expect(decrypt_api_key(String(row2?.passphrase))).toBe(correctPass);
   });
 });
 
 describe('trek_photos orphan cleanup (SYNO-091)', () => {
-  it('SYNO-091 — deleteTrekPhotoIfOrphan removes the trek_photos row when no trip_photos or journey_photos reference it', () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    testDb.prepare("UPDATE photo_providers SET enabled = 1 WHERE id = 'synologyphotos'").run();
+  it('SYNO-091 — deleteTrekPhotoIfOrphan removes the trek_photos row when no trip_photos or journey_photos reference it', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await updateRows(orm, PhotoProviders, { id: 'synologyphotos' }, { enabled: 1 });
 
-    const trekPhotoId = getOrCreateTrekPhoto('synologyphotos', 'asset-orphan-test', user.id, 'pass-A');
+    const trekPhotoId = await getOrCreateTrekPhoto('synologyphotos', 'asset-orphan-test', user.id, 'pass-A');
 
-    testDb.prepare(
-      'INSERT OR IGNORE INTO trip_photos (trip_id, user_id, photo_id, shared) VALUES (?, ?, ?, 1)'
-    ).run(trip.id, user.id, trekPhotoId);
+    await insertRowIgnoringConflict(orm, TripPhotos, { trip: trip.id, user: user.id, photo: trekPhotoId, shared: 1 });
 
     // Still referenced — must not be deleted.
-    deleteTrekPhotoIfOrphan(trekPhotoId);
-    expect(testDb.prepare('SELECT id FROM trek_photos WHERE id = ?').get(trekPhotoId)).toBeDefined();
+    await deleteTrekPhotoIfOrphan(trekPhotoId);
+    expect(await findRow(orm, TrekPhotos, { id: trekPhotoId })).not.toBeNull();
 
     // Remove the reference, then orphan-cleanup should delete the trek_photos row.
-    testDb.prepare('DELETE FROM trip_photos WHERE photo_id = ?').run(trekPhotoId);
-    deleteTrekPhotoIfOrphan(trekPhotoId);
-    expect(testDb.prepare('SELECT id FROM trek_photos WHERE id = ?').get(trekPhotoId)).toBeUndefined();
+    await deleteRows(orm, TripPhotos, { photo: trekPhotoId });
+    await deleteTrekPhotoIfOrphan(trekPhotoId);
+    expect(await findRow(orm, TrekPhotos, { id: trekPhotoId })).toBeNull();
   });
 
-  it('SYNO-092 — re-adding a previously removed Synology photo stores the new passphrase correctly', () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    testDb.prepare("UPDATE photo_providers SET enabled = 1 WHERE id = 'synologyphotos'").run();
+  it('SYNO-092 — re-adding a previously removed Synology photo stores the new passphrase correctly', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await updateRows(orm, PhotoProviders, { id: 'synologyphotos' }, { enabled: 1 });
 
     const firstPass = 'first-passphrase';
     const secondPass = 'second-passphrase';
 
     // Add with wrong passphrase, then remove (simulating the bug scenario).
-    const id1 = getOrCreateTrekPhoto('synologyphotos', 'asset-readd-test', user.id, firstPass);
-    testDb.prepare(
-      'INSERT OR IGNORE INTO trip_photos (trip_id, user_id, photo_id, shared) VALUES (?, ?, ?, 1)'
-    ).run(trip.id, user.id, id1);
-    testDb.prepare('DELETE FROM trip_photos WHERE photo_id = ?').run(id1);
-    deleteTrekPhotoIfOrphan(id1);
+    const id1 = await getOrCreateTrekPhoto('synologyphotos', 'asset-readd-test', user.id, firstPass);
+    await insertRowIgnoringConflict(orm, TripPhotos, { trip: trip.id, user: user.id, photo: id1, shared: 1 });
+    await deleteRows(orm, TripPhotos, { photo: id1 });
+    await deleteTrekPhotoIfOrphan(id1);
 
     // trek_photos row should be gone.
-    expect(testDb.prepare('SELECT id FROM trek_photos WHERE id = ?').get(id1)).toBeUndefined();
+    expect(await findRow(orm, TrekPhotos, { id: id1 })).toBeNull();
 
     // Re-add with the correct passphrase.
-    const id2 = getOrCreateTrekPhoto('synologyphotos', 'asset-readd-test', user.id, secondPass);
-    const row = testDb.prepare('SELECT passphrase FROM trek_photos WHERE id = ?').get(id2) as { passphrase: string };
-    expect(decrypt_api_key(row.passphrase)).toBe(secondPass);
+    const id2 = await getOrCreateTrekPhoto('synologyphotos', 'asset-readd-test', user.id, secondPass);
+    const row = await findRow(orm, TrekPhotos, { id: id2 });
+    expect(decrypt_api_key(String(row?.passphrase))).toBe(secondPass);
   });
 });
 
@@ -1272,7 +1407,7 @@ describe('Synology skip-SSL forwarding to image fetches (#1611)', () => {
   // Earlier tests queue mock*Once responses on safeFetch that are not always
   // fully consumed — reset to the shared fake so they can't leak in here.
   beforeEach(async () => {
-    const guard = await import('../../src/utils/ssrfGuard') as any;
+    const guard = (await import('../../src/utils/ssrfGuard')) as any;
     vi.mocked(safeFetch).mockReset();
     vi.mocked(safeFetch).mockImplementation(guard.__fakeSynologyFetch);
   });
@@ -1283,28 +1418,28 @@ describe('Synology skip-SSL forwarding to image fetches (#1611)', () => {
   let assetSeq = 0;
   const uniqueAssetId = () => `${Date.now()}${++assetSeq}_test1611`;
 
-  function createSynologyTrekPhoto(skipSsl: 0 | 1) {
-    const { user } = createUser(testDb);
-    setSynologyCredentials(testDb, user.id, 'https://synology.example.com', 'admin', 'pass');
-    testDb.prepare('UPDATE users SET synology_skip_ssl = ? WHERE id = ?').run(skipSsl, user.id);
+  async function createSynologyTrekPhoto(skipSsl: 0 | 1) {
+    const { user } = await makeUser(orm);
+    await setSynologyCredentials(orm, user.id, 'https://synology.example.com', 'admin', 'pass');
+    await updateRows(orm, Users, { id: user.id }, { synology_skip_ssl: skipSsl });
     const assetId = uniqueAssetId();
-    const insert = testDb.prepare(
-      'INSERT INTO trek_photos (provider, asset_id, owner_id) VALUES (?, ?, ?)'
-    ).run('synologyphotos', assetId, user.id);
-    return { user, trekPhotoId: Number(insert.lastInsertRowid) };
+    const trekPhotoId = await insertRow(orm, TrekPhotos, {
+      provider: 'synologyphotos',
+      asset_id: assetId,
+      owner: user.id,
+    });
+    return { user, trekPhotoId };
   }
 
   function thumbnailFetchCalls() {
-    return vi.mocked(safeFetch).mock.calls.filter(call => String(call[0]).includes('SYNO.Foto.Thumbnail'));
+    return vi.mocked(safeFetch).mock.calls.filter((call) => String(call[0]).includes('SYNO.Foto.Thumbnail'));
   }
 
   it('SYNO-100 — thumbnail fetch passes rejectUnauthorized: false when skip-SSL is enabled', async () => {
-    const { user, trekPhotoId } = createSynologyTrekPhoto(1);
+    const { user, trekPhotoId } = await createSynologyTrekPhoto(1);
     vi.mocked(safeFetch).mockClear();
 
-    const res = await request(app)
-      .get(`/api/photos/${trekPhotoId}/thumbnail`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/photos/${trekPhotoId}/thumbnail`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     const calls = thumbnailFetchCalls();
@@ -1315,12 +1450,10 @@ describe('Synology skip-SSL forwarding to image fetches (#1611)', () => {
   });
 
   it('SYNO-101 — original fetch passes rejectUnauthorized: false when skip-SSL is enabled', async () => {
-    const { user, trekPhotoId } = createSynologyTrekPhoto(1);
+    const { user, trekPhotoId } = await createSynologyTrekPhoto(1);
     vi.mocked(safeFetch).mockClear();
 
-    const res = await request(app)
-      .get(`/api/photos/${trekPhotoId}/original`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/photos/${trekPhotoId}/original`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     const calls = thumbnailFetchCalls();
@@ -1331,12 +1464,10 @@ describe('Synology skip-SSL forwarding to image fetches (#1611)', () => {
   });
 
   it('SYNO-102 — image fetches verify TLS when skip-SSL is disabled', async () => {
-    const { user, trekPhotoId } = createSynologyTrekPhoto(0);
+    const { user, trekPhotoId } = await createSynologyTrekPhoto(0);
     vi.mocked(safeFetch).mockClear();
 
-    const res = await request(app)
-      .get(`/api/photos/${trekPhotoId}/thumbnail`)
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get(`/api/photos/${trekPhotoId}/thumbnail`).set('Cookie', authCookie(user.id));
 
     expect(res.status).toBe(200);
     const calls = thumbnailFetchCalls();

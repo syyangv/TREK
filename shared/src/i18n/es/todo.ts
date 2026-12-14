@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Sin lista',
   'todo.namePlaceholder': 'Nombre de la tarea',
   'todo.descriptionPlaceholder': 'Descripción (opcional)',
+  'todo.editDescription': 'Haz clic para editar, los enlaces se abren directamente',
   'todo.unassigned': 'Sin asignar',
   'todo.noCategory': 'Sin lista',
   'todo.hasDescription': 'Con descripción',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Tarea',
   'todo.detail.description': 'Descripción',
   'todo.detail.category': 'Lista',
-  'todo.detail.startDate': 'Fecha de inicio',
   'todo.detail.dueDate': 'Fecha límite',
   'todo.detail.assignedTo': 'Asignado a',
   'todo.detail.delete': 'Eliminar',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Prioridad',
   'todo.detail.noPriority': 'Ninguna',
   'todo.sortByPrio': 'Prioridad',
+  'todo.progressCount': '{done} de {total} hechas',
+  'todo.allDone': '¡Todo hecho!',
+  'todo.filter.myShort': 'Mías',
+  'todo.detail.startDate': 'Fecha de inicio', // en-fallback
 };
 export default todo;

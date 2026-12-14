@@ -1,4 +1,4 @@
-// FE-COMP-MAP-001 to FE-COMP-MAP-035
+// FE-COMP-MAP-001 to FE-COMP-MAP-037
 import { render, screen, waitFor, within, fireEvent } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { useAuthStore } from '../../store/authStore';
@@ -19,8 +19,8 @@ vi.mock('../Map/MapView', () => ({
 // The GL preview boots a real mapbox/maplibre instance; the tab only cares that
 // it gets the right provider/style, so render those as data attributes.
 vi.mock('./MapboxPreview', () => ({
-  default: ({ provider, style, token, enable3d, quality }: {
-    provider?: string; style: string; token?: string; enable3d: boolean; quality?: boolean;
+  default: ({ provider, style, token, enable3d, quality, hidePois }: {
+    provider?: string; style: string; token?: string; enable3d: boolean; quality?: boolean; hidePois?: boolean;
   }) => (
     <div
       data-testid="gl-preview"
@@ -29,8 +29,15 @@ vi.mock('./MapboxPreview', () => ({
       data-token={token}
       data-3d={String(enable3d)}
       data-quality={String(quality)}
+      data-hide-pois={String(hidePois)}
     />
   ),
+}));
+
+// jsdom has no WebGL2; these cases are about a browser that has it.
+vi.mock('../../utils/webgl', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/webgl')>()),
+  hasWebGL: () => true,
 }));
 
 beforeEach(() => {
@@ -380,6 +387,27 @@ describe('MapSettingsTab – CARTO key', () => {
     expect(screen.queryByText('CARTO API key')).not.toBeInTheDocument();
   });
 
+  it('FE-COMP-MAP-032b: a managed instance without an operator token offers no Mapbox and no Amap tiles', async () => {
+    const user = userEvent.setup();
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, managed: true, hasAmapKey: false });
+    seedStore(useSettingsStore, { settings: buildSettings({ map_provider: 'leaflet', mapbox_access_token: '', map_tile_url: '' }) });
+    render(<MapSettingsTab />);
+
+    expect(screen.queryByText('Mapbox GL')).not.toBeInTheDocument();
+    expect(screen.getByText('MapLibre GL')).toBeInTheDocument();
+    await user.click(screen.getByText('Select template...'));
+    expect(screen.queryByText('高德地图 (Amap)')).not.toBeInTheDocument();
+    expect(screen.getByText('OpenStreetMap')).toBeInTheDocument();
+  });
+
+  it('FE-COMP-MAP-032c: the operator token brings Mapbox back on a managed instance', () => {
+    seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true, managed: true });
+    seedStore(useSettingsStore, { settings: buildSettings({ map_provider: 'leaflet', mapbox_access_token: 'pk.operator' }) });
+    render(<MapSettingsTab />);
+
+    expect(screen.getByText('Mapbox GL')).toBeInTheDocument();
+  });
+
   it('FE-COMP-MAP-033: the typed key is part of the save patch', async () => {
     const user = userEvent.setup();
     const updateSettings = vi.fn().mockResolvedValue(undefined);
@@ -439,5 +467,43 @@ describe('MapSettingsTab – CARTO key', () => {
     render(<MapSettingsTab />);
 
     expect(screen.queryByText(/API KEY REQUIRED/)).not.toBeInTheDocument();
+  });
+
+  it('FE-COMP-MAP-036: under Mapbox the basemap points of interest can be hidden, in the preview and on save (#1761)', async () => {
+    const user = userEvent.setup();
+    const updateSettings = vi.fn().mockResolvedValue(undefined);
+    seedStore(useSettingsStore, { settings: buildSettings(), updateSettings });
+    render(<MapSettingsTab />);
+
+    await user.click(screen.getByText('Mapbox GL'));
+    await user.click(screen.getByRole('button', { name: 'Hide Points of Interest' }));
+    expect(await screen.findByTestId('gl-preview')).toHaveAttribute('data-hide-pois', 'true');
+
+    await user.click(screen.getByText('Save Map'));
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ map_hide_basemap_pois: true }));
+  });
+
+  it('FE-COMP-MAP-037: MapLibre picks its own map template from the style picker and saves both keys', async () => {
+    const user = userEvent.setup();
+    const updateSettings = vi.fn().mockResolvedValue(undefined);
+    seedStore(useSettingsStore, { settings: buildSettings({ map_provider: 'maplibre-gl', map_tile_url: '' }), updateSettings });
+    render(<MapSettingsTab />);
+    expect(screen.queryByText('Map Template')).not.toBeInTheDocument();
+
+    await user.click(within(styleDropdown()).getByRole('button'));
+    await user.click(await screen.findByText('My map template'));
+    // The URL box goes, the template field and its picker follow the style picker.
+    expect(screen.queryByDisplayValue('trek:template')).not.toBeInTheDocument();
+    expect(screen.getByText('Map Template')).toBeInTheDocument();
+
+    await user.click(screen.getByText('Select template...'));
+    await user.click(await screen.findByText('OpenStreetMap DE'));
+    await user.click(screen.getByText('Save Map'));
+
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      map_provider: 'maplibre-gl',
+      maplibre_style: 'trek:template',
+      map_tile_url: 'https://tile.openstreetmap.de/{z}/{x}/{y}.png',
+    }));
   });
 });

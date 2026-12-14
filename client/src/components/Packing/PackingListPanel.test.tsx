@@ -1,14 +1,28 @@
+import { useState } from 'react';
 // FE-COMP-PACKING-001 to FE-COMP-PACKING-020
-import { vi } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { vi } from 'vitest';
+import { buildAdmin, buildPackingItem, buildTrip, buildUser } from '../../../tests/helpers/factories';
 import { server } from '../../../tests/helpers/msw/server';
+import { fireEvent, render, screen, waitFor, within } from '../../../tests/helpers/render';
+import { resetAllStores, seedStore } from '../../../tests/helpers/store';
+import { useAddonStore } from '../../store/addonStore';
 import { useAuthStore } from '../../store/authStore';
 import { useTripStore } from '../../store/tripStore';
-import { resetAllStores, seedStore } from '../../../tests/helpers/store';
-import { buildUser, buildAdmin, buildTrip, buildPackingItem } from '../../../tests/helpers/factories';
 import PackingListPanel, { itemWeight } from './PackingListPanel';
+
+/** A resolved companion roster: the shared tab and its controls only exist with one. */
+const COMPANIONS = [
+  { id: 1, username: 'me', avatar: null, is_guest: false },
+  { id: 2, username: 'alice', avatar: null, is_guest: false },
+];
+
+/** Opens an item's window from its name and scopes the queries to it. */
+function openItem(name: string) {
+  fireEvent.click(screen.getByText(name));
+  return within(screen.getByRole('dialog'));
+}
 
 describe('itemWeight (bag total weight calc)', () => {
   it('FE-COMP-PACKING-030: multiplies unit weight by quantity', () => {
@@ -28,26 +42,14 @@ beforeEach(() => {
   resetAllStores();
   // Side-effect APIs PackingListPanel calls on mount
   server.use(
-    http.get('/api/trips/:id/members', () =>
-      HttpResponse.json({ owner: null, members: [], current_user_id: 1 })
-    ),
-    http.get('/api/trips/:id/packing/category-assignees', () =>
-      HttpResponse.json({ assignees: {} })
-    ),
-    http.get('/api/addons', () =>
-      HttpResponse.json({ bagTracking: false, addons: [] })
-    ),
-    http.get('/api/trips/:id/packing/templates', () =>
-      HttpResponse.json({ templates: [] })
-    ),
+    http.get('/api/trips/:id/members', () => HttpResponse.json({ owner: null, members: [], current_user_id: 1 })),
+    http.get('/api/trips/:id/packing/category-assignees', () => HttpResponse.json({ assignees: {} })),
+    http.get('/api/addons', () => HttpResponse.json({ bagTracking: false, addons: [] })),
+    http.get('/api/trips/:id/packing/templates', () => HttpResponse.json({ templates: [] }))
   );
   seedStore(useAuthStore, { user: buildUser(), isAuthenticated: true });
   seedStore(useTripStore, { trip: buildTrip({ id: 1 }) });
 });
-
-// A trip with a travel companion (owner + one member) — used by tests that
-// exercise the shared/personal view split, which only renders with companions.
-const withCompanion = [{ id: 1, username: 'me' }, { id: 2, username: 'alice' }];
 
 describe('PackingListPanel', () => {
   it('FE-COMP-PACKING-001: renders Packing List title', () => {
@@ -71,8 +73,8 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-004: shows items from props grouped by category', () => {
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Passport', category: 'Documents' }),
-      buildPackingItem({ is_private: 1, name: 'Charger', category: 'Electronics' }),
+      buildPackingItem({ name: 'Passport', category: 'Documents' }),
+      buildPackingItem({ name: 'Charger', category: 'Electronics' }),
     ];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Passport')).toBeInTheDocument();
@@ -80,35 +82,39 @@ describe('PackingListPanel', () => {
   });
 
   it('FE-COMP-PACKING-005: shows category group headers', () => {
-    const items = [
-      buildPackingItem({ is_private: 1, name: 'Toothbrush', category: 'Hygiene' }),
-    ];
+    const items = [buildPackingItem({ name: 'Toothbrush', category: 'Hygiene' })];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Hygiene')).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-006: shows progress count in subtitle', () => {
-    const items = [
-      buildPackingItem({ is_private: 1, name: 'Item1', checked: 1 }),
-      buildPackingItem({ is_private: 1, name: 'Item2', checked: 0 }),
-    ];
+    const items = [buildPackingItem({ name: 'Item1', checked: 1 }), buildPackingItem({ name: 'Item2', checked: 0 })];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText(/1 of 2 packed/i)).toBeInTheDocument();
   });
 
-  it('FE-COMP-PACKING-007: shows progress bar for packed items', () => {
+  it('FE-COMP-PACKING-006b: the progress total counts the open list only, not my list as well', () => {
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Item1', checked: 1 }),
+      buildPackingItem({ name: 'Item1', checked: 1 }),
+      buildPackingItem({ name: 'Item2', checked: 0 }),
+      buildPackingItem({ name: 'Mine1', checked: 0, is_private: 1 }),
+      buildPackingItem({ name: 'Mine2', checked: 0, is_private: 1 }),
     ];
+    // Fork invariant: with no companion the two lists are one, so the total
+    // counts every item rather than the shared pool alone.
+    render(<PackingListPanel tripId={1} items={items} />);
+    expect(screen.getByText(/1 of 4 packed/i)).toBeInTheDocument();
+  });
+
+  it('FE-COMP-PACKING-007: shows progress bar for packed items', () => {
+    const items = [buildPackingItem({ name: 'Item1', checked: 1 })];
     render(<PackingListPanel tripId={1} items={items} />);
     // 1/1 = 100% packed shows "All packed!"
     expect(screen.getByText('All packed!')).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-008: items without category are grouped under default category', () => {
-    const items = [
-      buildPackingItem({ is_private: 1, name: 'Sunscreen', category: null }),
-    ];
+    const items = [buildPackingItem({ name: 'Sunscreen', category: null })];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Sunscreen')).toBeInTheDocument();
     // default category is "Other"
@@ -117,7 +123,7 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-009: clicking Add item reveals input form', async () => {
     const user = userEvent.setup();
-    const items = [buildPackingItem({ is_private: 1, name: 'Shorts', category: 'Clothing' })];
+    const items = [buildPackingItem({ name: 'Shorts', category: 'Clothing' })];
     render(<PackingListPanel tripId={1} items={items} />);
     // Click "Add item" button to reveal input
     await user.click(screen.getByText('Add item'));
@@ -126,14 +132,12 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-010: typing in add item input and pressing Enter calls POST', async () => {
     const user = userEvent.setup();
-    const existingItem = buildPackingItem({ is_private: 1, name: 'Existing', category: 'Clothing' });
+    const existingItem = buildPackingItem({ name: 'Existing', category: 'Clothing' });
     let postCalled = false;
-    let postBody: Record<string, unknown> | null = null;
     server.use(
       http.post('/api/trips/1/packing', async ({ request }) => {
         postCalled = true;
-        const body = await request.json() as Record<string, unknown>;
-        postBody = body;
+        const body = (await request.json()) as Record<string, unknown>;
         const item = buildPackingItem({ name: String(body.name), category: String(body.category) });
         return HttpResponse.json({ item });
       })
@@ -143,25 +147,24 @@ describe('PackingListPanel', () => {
     const addInput = screen.getByPlaceholderText('Item name...');
     await user.type(addInput, 'T-Shirt{Enter}');
     await waitFor(() => expect(postCalled).toBe(true));
-    expect(postBody).toMatchObject({ visibility: 'personal' });
   });
 
   it('FE-COMP-PACKING-011: checked item has checked state visually (1=checked)', () => {
-    const items = [buildPackingItem({ is_private: 1, name: 'Packed Item', checked: 1 })];
+    const items = [buildPackingItem({ name: 'Packed Item', checked: 1 })];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Packed Item')).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-012: unchecked item renders in open state', () => {
-    const items = [buildPackingItem({ is_private: 1, name: 'Unpacked Item', checked: 0 })];
+    const items = [buildPackingItem({ name: 'Unpacked Item', checked: 0 })];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Unpacked Item')).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-013: multiple categories render independently', () => {
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Shirt', category: 'Clothing' }),
-      buildPackingItem({ is_private: 1, name: 'Passport', category: 'Documents' }),
+      buildPackingItem({ name: 'Shirt', category: 'Clothing' }),
+      buildPackingItem({ name: 'Passport', category: 'Documents' }),
     ];
     render(<PackingListPanel tripId={1} items={items} />);
     expect(screen.getByText('Clothing')).toBeInTheDocument();
@@ -181,11 +184,10 @@ describe('PackingListPanel', () => {
     expect(await screen.findByPlaceholderText('List name (e.g. Clothing)')).toBeInTheDocument();
   });
 
-  it('FE-COMP-PACKING-016: delete item button exists and triggers API call', async () => {
-    const user = userEvent.setup();
+  it('FE-COMP-PACKING-016: an item is deleted from its window', async () => {
     // Uncategorized item: deleting it is a plain DELETE (a custom category's last
     // item is instead converted to a placeholder — see FE-COMP-PACKING-070).
-    const item = buildPackingItem({ is_private: 1, id: 99, name: 'To Remove', category: null });
+    const item = buildPackingItem({ id: 99, name: 'To Remove', category: null });
     let deleteCalled = false;
     server.use(
       http.delete('/api/trips/1/packing/99', () => {
@@ -194,69 +196,89 @@ describe('PackingListPanel', () => {
       })
     );
     render(<PackingListPanel tripId={1} items={[item]} />);
-    expect(screen.getByText('To Remove')).toBeInTheDocument();
-    // Delete button is in the DOM (opacity 0 on desktop but exists)
-    const deleteBtn = screen.getByTitle('Delete');
-    await user.click(deleteBtn);
+    // The row holds no delete button of its own any more.
+    expect(screen.queryByTitle('Delete')).toBeNull();
+    fireEvent.click(openItem('To Remove').getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(deleteCalled).toBe(true));
   });
 
-  it('FE-COMP-PACKING-017: shows filter buttons (All, Open, Done) when items exist', () => {
+  it('FE-COMP-PACKING-017: the row above the lists carries no filter or sort pills', () => {
     const items = [buildPackingItem({ name: 'Shirt', category: 'Clothing' })];
     render(<PackingListPanel tripId={1} items={items} />);
-    expect(screen.getByText('All')).toBeInTheDocument();
-    expect(screen.getByText('Open')).toBeInTheDocument();
-    expect(screen.getByText('Done')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'A to Z' })).toBeNull();
   });
 
-  it('FE-COMP-PACKING-018: filtering to Done hides unchecked items', async () => {
-    const user = userEvent.setup();
+  it('FE-COMP-PACKING-018: hiding packed items leaves the open ones', () => {
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Done Item', checked: 1, category: 'Test' }),
-      buildPackingItem({ is_private: 1, name: 'Open Item', checked: 0, category: 'Test' }),
+      buildPackingItem({ name: 'Done Item', checked: 1, category: 'Test' }),
+      buildPackingItem({ name: 'Open Item', checked: 0, category: 'Test' }),
     ];
-    render(<PackingListPanel tripId={1} items={items} />);
-    await user.click(screen.getByText('Done'));
-    expect(screen.getByText('Done Item')).toBeInTheDocument();
-    expect(screen.queryByText('Open Item')).not.toBeInTheDocument();
-  });
-
-  it('FE-COMP-PACKING-019: filtering to Open hides checked items', async () => {
-    const user = userEvent.setup();
-    const items = [
-      buildPackingItem({ is_private: 1, name: 'Done Item', checked: 1, category: 'Test' }),
-      buildPackingItem({ is_private: 1, name: 'Open Item', checked: 0, category: 'Test' }),
-    ];
-    render(<PackingListPanel tripId={1} items={items} />);
-    await user.click(screen.getByText('Open'));
+    render(<PackingListPanel tripId={1} items={items} hideDone />);
     expect(screen.queryByText('Done Item')).not.toBeInTheDocument();
     expect(screen.getByText('Open Item')).toBeInTheDocument();
   });
 
-  it('FE-COMP-PACKING-020: renders empty filter message when filter yields nothing', async () => {
-    const user = userEvent.setup();
+  it('FE-COMP-PACKING-019: without hiding, packed and open items both show', () => {
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Open Item', checked: 0, category: 'Test' }),
+      buildPackingItem({ name: 'Done Item', checked: 1, category: 'Test' }),
+      buildPackingItem({ name: 'Open Item', checked: 0, category: 'Test' }),
     ];
-    render(<PackingListPanel tripId={1} items={items} />);
-    await user.click(screen.getByText('Done'));
+    render(<PackingListPanel tripId={1} items={items} hideDone={false} />);
+    expect(screen.getByText('Done Item')).toBeInTheDocument();
+    expect(screen.getByText('Open Item')).toBeInTheDocument();
+  });
+
+  it('FE-COMP-PACKING-020: renders the empty filter message when everything is packed and hidden', () => {
+    const items = [buildPackingItem({ name: 'Done Item', checked: 1, category: 'Test' })];
+    render(<PackingListPanel tripId={1} items={items} hideDone />);
     expect(screen.getByText('No items match this filter')).toBeInTheDocument();
+  });
+
+  it('FE-COMP-PACKING-093: sorted by name each list reads A to Z, and the manual order comes back', () => {
+    const items = [
+      buildPackingItem({ id: 1, name: 'Toothbrush', category: 'Bag' }),
+      buildPackingItem({ id: 2, name: 'adapter', category: 'Bag' }),
+      buildPackingItem({ id: 3, name: 'Shirt', category: 'Bag' }),
+    ];
+    const { rerender } = render(<PackingListPanel tripId={1} items={items} sort="name" />);
+    const order = () =>
+      ['Toothbrush', 'adapter', 'Shirt']
+        .map((n) => [n, screen.getByText(n)] as const)
+        .sort(([, a], [, b]) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+        .map(([n]) => n);
+
+    expect(order()).toEqual(['adapter', 'Shirt', 'Toothbrush']);
+    rerender(<PackingListPanel tripId={1} items={items} sort="manual" />);
+    expect(order()).toEqual(['Toothbrush', 'adapter', 'Shirt']);
+  });
+
+  it('FE-COMP-PACKING-094: sorted A to Z the rows cannot be dragged', () => {
+    const items = [
+      buildPackingItem({ id: 1, name: 'Toothbrush', category: 'Bag' }),
+      buildPackingItem({ id: 2, name: 'adapter', category: 'Bag' }),
+    ];
+    const { container } = render(<PackingListPanel tripId={1} items={items} sort="name" />);
+    // Only the category grip stays: the order of the categories is not the A to Z of their items.
+    const draggable = [...container.querySelectorAll('[draggable="true"]')];
+    expect(draggable.map((el) => el.getAttribute('title'))).toEqual(['Drag to reorder the category']);
   });
 
   it('FE-COMP-PACKING-023: inline edit item name via pencil icon calls PUT', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 42, name: 'Sunscreen', category: 'Toiletries' });
+    const item = buildPackingItem({ id: 42, name: 'Sunscreen', category: 'Toiletries' });
     let patchBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/42', async ({ request }) => {
-        patchBody = await request.json() as Record<string, unknown>;
+        patchBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 42, name: 'Sunblock', category: 'Toiletries' }) });
       })
     );
     render(<PackingListPanel tripId={1} items={[item]} />);
 
-    // Click the rename (pencil) button
-    await user.click(screen.getByTitle('Rename'));
+    // A click on the name opens it for renaming
+    await user.click(screen.getByText('Sunscreen'));
 
     // Input appears pre-filled with 'Sunscreen'
     const input = screen.getByDisplayValue('Sunscreen');
@@ -272,18 +294,18 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-024: toggle item checked state calls PUT', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 50, name: 'Shorts', checked: 0, category: 'Clothing' });
+    const item = buildPackingItem({ id: 50, name: 'Shorts', checked: 0, category: 'Clothing' });
     let patchBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/50', async ({ request }) => {
-        patchBody = await request.json() as Record<string, unknown>;
+        patchBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 50, checked: 1 }) });
       })
     );
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
-    // The toggle button contains the Square icon for unchecked items
-    const toggleBtn = container.querySelector('svg.lucide-square')?.closest('button');
+    // The checkbox is the button marked packing-check
+    const toggleBtn = container.querySelector<HTMLButtonElement>('.packing-check');
     expect(toggleBtn).toBeTruthy();
     await user.click(toggleBtn!);
 
@@ -292,8 +314,8 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-025: "Check all" bulk action calls PUT for all unchecked items', async () => {
     const user = userEvent.setup();
-    const item1 = buildPackingItem({ is_private: 1, id: 60, name: 'Item1', checked: 0, category: 'TestCat' });
-    const item2 = buildPackingItem({ is_private: 1, id: 61, name: 'Item2', checked: 0, category: 'TestCat' });
+    const item1 = buildPackingItem({ id: 60, name: 'Item1', checked: 0, category: 'TestCat' });
+    const item2 = buildPackingItem({ id: 61, name: 'Item2', checked: 0, category: 'TestCat' });
     const patchedIds: number[] = [];
     server.use(
       http.put('/api/trips/1/packing/:itemId', ({ params }) => {
@@ -304,7 +326,7 @@ describe('PackingListPanel', () => {
     const { container } = render(<PackingListPanel tripId={1} items={[item1, item2]} />);
 
     // Open the MoreHorizontal context menu
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
+    const moreBtn = container.querySelector('svg.lucide-ellipsis')?.closest('button');
     expect(moreBtn).toBeTruthy();
     await user.click(moreBtn!);
 
@@ -319,18 +341,18 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-026: quantity input change calls PUT with new quantity', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 70, name: 'T-Shirts', quantity: 2, category: 'Clothing' });
+    const item = buildPackingItem({ id: 70, name: 'T-Shirts', quantity: 2, category: 'Clothing' });
     let patchBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/70', async ({ request }) => {
-        patchBody = await request.json() as Record<string, unknown>;
+        patchBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 70, quantity: 5 }) });
       })
     );
     render(<PackingListPanel tripId={1} items={[item]} />);
 
-    // Find the quantity input showing '2'
-    const qtyInput = screen.getByDisplayValue('2');
+    // The amount is typed in the item's window
+    const qtyInput = openItem('T-Shirts').getByDisplayValue('2');
     await user.clear(qtyInput);
     await user.type(qtyInput, '5');
     await user.tab(); // blur triggers commit
@@ -343,7 +365,7 @@ describe('PackingListPanel', () => {
     let postBody: Record<string, unknown> | null = null;
     server.use(
       http.post('/api/trips/1/packing', async ({ request }) => {
-        postBody = await request.json() as Record<string, unknown>;
+        postBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ name: '...', category: 'Valuables' }) });
       })
     );
@@ -359,7 +381,7 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-028: category group collapse hides items, expand shows them', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, name: 'Sunscreen', category: 'Toiletries' });
+    const item = buildPackingItem({ name: 'Sunscreen', category: 'Toiletries' });
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Item is visible initially
@@ -404,8 +426,8 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-031: "Uncheck All" bulk action calls PUT to uncheck checked items', async () => {
     const user = userEvent.setup();
-    const item1 = buildPackingItem({ is_private: 1, id: 80, name: 'ItemA', checked: 1, category: 'Gear' });
-    const item2 = buildPackingItem({ is_private: 1, id: 81, name: 'ItemB', checked: 1, category: 'Gear' });
+    const item1 = buildPackingItem({ id: 80, name: 'ItemA', checked: 1, category: 'Gear' });
+    const item2 = buildPackingItem({ id: 81, name: 'ItemB', checked: 1, category: 'Gear' });
     const patchedIds: number[] = [];
     server.use(
       http.put('/api/trips/1/packing/:itemId', ({ params }) => {
@@ -416,7 +438,7 @@ describe('PackingListPanel', () => {
     const { container } = render(<PackingListPanel tripId={1} items={[item1, item2]} />);
 
     // Open the MoreHorizontal context menu
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
+    const moreBtn = container.querySelector('svg.lucide-ellipsis')?.closest('button');
     expect(moreBtn).toBeTruthy();
     await user.click(moreBtn!);
 
@@ -439,7 +461,7 @@ describe('PackingListPanel', () => {
         })
       )
     );
-    const item = buildPackingItem({ is_private: 1, name: 'Passport', category: 'Documents' });
+    const item = buildPackingItem({ name: 'Passport', category: 'Documents' });
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
     // UserPlus assignee button should appear in the category header
@@ -468,11 +490,11 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-034: bag tracking enabled shows Bags button and bag sidebar', async () => {
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 1, name: 'Carry-on', color: '#6366f1', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 1, name: 'Carry-on', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
       )
     );
     const items = [buildPackingItem({ name: 'Laptop', category: 'Electronics' })];
@@ -487,18 +509,18 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-035: category rename via context menu calls PUT', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 90, name: 'Shirt', category: 'Clothing' });
+    const item = buildPackingItem({ id: 90, name: 'Shirt', category: 'Clothing' });
     let putBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/90', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 90, name: 'Shirt', category: 'Apparel' }) });
       })
     );
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Open the category context menu
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
+    const moreBtn = container.querySelector('svg.lucide-ellipsis')?.closest('button');
     expect(moreBtn).toBeTruthy();
     await user.click(moreBtn!);
 
@@ -524,7 +546,7 @@ describe('PackingListPanel', () => {
         })
       )
     );
-    const item = buildPackingItem({ is_private: 1, name: 'Camera', category: 'Electronics' });
+    const item = buildPackingItem({ name: 'Camera', category: 'Electronics' });
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Wait for members to load, then click the UserPlus button
@@ -553,8 +575,8 @@ describe('PackingListPanel', () => {
     const textarea = screen.getByPlaceholderText(/Hygiene, Toothbrush/);
     expect(textarea).toBeInTheDocument();
 
-    // "Load CSV/TXT" button is present inside the modal
-    expect(screen.getByText('Load CSV/TXT')).toBeInTheDocument();
+    // "Load CSV/TXT/MD" button is present inside the modal
+    expect(screen.getByText('Load CSV/TXT/MD')).toBeInTheDocument();
 
     // Close by clicking backdrop (covers the onClick on the backdrop div)
     const modalTitle = screen.getByText('Import Packing List');
@@ -567,11 +589,11 @@ describe('PackingListPanel', () => {
   it('FE-COMP-PACKING-039: bag modal opens when Bags button clicked with bag tracking enabled', async () => {
     const user = userEvent.setup();
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 1, name: 'Main Bag', color: '#6366f1', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 1, name: 'Main Bag', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
       )
     );
     const items = [buildPackingItem({ name: 'Charger', category: 'Electronics' })];
@@ -596,11 +618,11 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-040: bag sidebar renders BagCard with bag name when enabled and bags exist', async () => {
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 5, name: 'Backpack', color: '#10b981', weight_limit_grams: 10000, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 5, name: 'Backpack', color: '#10b981', weight_limit_grams: 10000, members: [] }],
+        })
       )
     );
     const items = [buildPackingItem({ name: 'Laptop', category: 'Tech' })];
@@ -677,36 +699,29 @@ describe('PackingListPanel', () => {
     expect(screen.getByText(/Import 1/)).toBeInTheDocument();
   });
 
-  it('FE-COMP-PACKING-044: bag item row shows weight input and bag button when bag tracking enabled', async () => {
+  it('FE-COMP-PACKING-044: with bag tracking the weight is set in the item window, not the row', async () => {
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
-      http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [] })
-      )
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
+      http.get('/api/trips/:id/packing/bags', () => HttpResponse.json({ bags: [] }))
     );
-    const items = [buildPackingItem({ is_private: 1, name: 'Laptop', category: 'Tech' })];
+    const items = [buildPackingItem({ name: 'Laptop', category: 'Tech' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for bag tracking to enable (weight input 'g' label appears)
-    await waitFor(() => {
-      expect(container.querySelector('input[placeholder="—"]')).toBeTruthy();
-    });
-
-    // The 'g' gram label appears next to the weight input
-    expect(container.querySelector('span[style*="g"]')).toBeTruthy();
+    // The row stays quiet; the weight field is in the item's window
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    expect(container.querySelector('input[placeholder="—"]')).toBeNull();
+    const dialog = openItem('Laptop');
+    expect(dialog.getByPlaceholderText('—')).toBeInTheDocument();
+    expect(dialog.getByText('g')).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-045: "Remove checked" button appears when checked items exist', async () => {
     const user = userEvent.setup();
     const items = [
-      buildPackingItem({ is_private: 1, name: 'Done1', checked: 1, category: 'Test' }),
-      buildPackingItem({ is_private: 1, name: 'Done2', checked: 1, category: 'Test' }),
+      buildPackingItem({ name: 'Done1', checked: 1, category: 'Test' }),
+      buildPackingItem({ name: 'Done2', checked: 1, category: 'Test' }),
     ];
-    server.use(
-      http.delete('/api/trips/1/packing/:itemId', () => HttpResponse.json({ success: true }))
-    );
+    server.use(http.delete('/api/trips/1/packing/:itemId', () => HttpResponse.json({ success: true })));
     // Mock window.confirm to return true
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
@@ -732,13 +747,11 @@ describe('PackingListPanel', () => {
     let savedTemplateName = '';
     server.use(
       http.post('/api/trips/1/packing/save-as-template', async ({ request }) => {
-        const body = await request.json() as Record<string, unknown>;
+        const body = (await request.json()) as Record<string, unknown>;
         savedTemplateName = String(body.name);
         return HttpResponse.json({ success: true });
       }),
-      http.get('/api/trips/:id/packing/templates', () =>
-        HttpResponse.json({ templates: [] })
-      )
+      http.get('/api/trips/:id/packing/templates', () => HttpResponse.json({ templates: [] }))
     );
     const items = [buildPackingItem({ name: 'Item', category: 'Test' })];
     render(<PackingListPanel tripId={1} items={items} />);
@@ -755,106 +768,35 @@ describe('PackingListPanel', () => {
     await waitFor(() => expect(savedTemplateName).toBe('My Template'));
   });
 
-  it('FE-COMP-PACKING-046b: category menu saves only that personal list as a template', async () => {
-    seedStore(useAuthStore, { user: buildAdmin(), isAuthenticated: true });
-    const user = userEvent.setup();
-    let savedBody: Record<string, unknown> = {};
-    server.use(
-      http.post('/api/trips/1/packing/save-as-template', async ({ request }) => {
-        savedBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ template: { id: 1, name: savedBody.name } });
-      }),
-    );
-    const items = [buildPackingItem({ is_private: 1, name: 'Turn off AC', category: 'Before departure' })];
-    const { container } = render(<PackingListPanel tripId={1} items={items} />);
-
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
-    expect(moreBtn).toBeTruthy();
-    await user.click(moreBtn!);
-    const saveActions = await screen.findAllByText('Save as template');
-    await user.click(saveActions[saveActions.length - 1]);
-
-    const nameInput = await screen.findByPlaceholderText('Template name');
-    expect(nameInput).toHaveValue('Before departure');
-    await user.keyboard('{Enter}');
-
-    await waitFor(() => expect(savedBody).toMatchObject({
-      name: 'Before departure', category: 'Before departure', visibility: 'personal',
-    }));
-  });
-
-  it('FE-COMP-PACKING-046c: confirms and replaces an existing category template', async () => {
-    seedStore(useAuthStore, { user: buildAdmin(), isAuthenticated: true });
-    const user = userEvent.setup();
-    const requests: Record<string, unknown>[] = [];
-    server.use(
-      http.post('/api/trips/1/packing/save-as-template', async ({ request }) => {
-        const body = await request.json() as Record<string, unknown>;
-        requests.push(body);
-        if (!body.overwrite) {
-          return HttpResponse.json(
-            { error: 'Template already exists', code: 'TEMPLATE_EXISTS', template: { id: 1, name: 'Before departure' } },
-            { status: 409 },
-          );
-        }
-        return HttpResponse.json({ template: { id: 1, name: body.name, overwritten: true } });
-      }),
-    );
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const items = [buildPackingItem({ is_private: 1, name: 'Lock the door', category: 'Before departure' })];
-    const { container } = render(<PackingListPanel tripId={1} items={items} />);
-
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
-    await user.click(moreBtn!);
-    const saveActions = await screen.findAllByText('Save as template');
-    await user.click(saveActions[saveActions.length - 1]);
-    await user.keyboard('{Enter}');
-
-    await waitFor(() => expect(requests).toHaveLength(2));
-    expect(confirmSpy).toHaveBeenCalledWith('A template named "Before departure" already exists. Replace its contents?');
-    expect(requests[1]).toMatchObject({
-      name: 'Before departure', category: 'Before departure', visibility: 'personal', overwrite: true,
-    });
-    confirmSpy.mockRestore();
-  });
-
-  it('FE-COMP-PACKING-047: bag picker in item row opens when clicked with bag tracking enabled', async () => {
+  it('FE-COMP-PACKING-047: the bag choice in the item window lists the trip bags', async () => {
     const user = userEvent.setup();
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 3, name: 'Carry-on', color: '#ec4899', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 3, name: 'Carry-on', color: '#ec4899', weight_limit_grams: null, members: [] }],
+        })
       )
     );
-    const items = [buildPackingItem({ is_private: 1, name: 'Laptop', category: 'Tech' })];
+    const items = [buildPackingItem({ name: 'Laptop', category: 'Tech' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for bag tracking to enable (Package icon button in item row)
-    await waitFor(() => {
-      expect(container.querySelector('svg.lucide-package')).toBeTruthy();
-    });
-
-    // Click the bag button (Package icon) to open bag picker
-    const packageBtn = container.querySelector('svg.lucide-package')?.closest('button');
-    expect(packageBtn).toBeTruthy();
-    await user.click(packageBtn!);
-
-    // Bag picker dropdown shows the bag name (may also appear in sidebar)
-    await waitFor(() => {
-      expect(screen.getAllByText('Carry-on').length).toBeGreaterThan(0);
-    });
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    expect(container).toBeTruthy();
+    await user.click(screen.getByText('Laptop'));
+    const dialog = within(await screen.findByRole('dialog'));
+    await user.click(dialog.getByRole('button', { name: /Unassigned/ }));
+    expect(await dialog.findByRole('button', { name: /Carry-on/ })).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-048: add bag in bag modal opens form when "Add bag" clicked', async () => {
     const user = userEvent.setup();
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 1, name: 'Main Bag', color: '#6366f1', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 1, name: 'Main Bag', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
       )
     );
     const items = [buildPackingItem({ name: 'Jacket', category: 'Clothing' })];
@@ -890,27 +832,19 @@ describe('PackingListPanel', () => {
     let putBody: Record<string, unknown> | null = null;
     const itemId = 120;
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
-      http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
+      http.get('/api/trips/:id/packing/bags', () => HttpResponse.json({ bags: [] })),
       http.put(`/api/trips/1/packing/${itemId}`, async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: itemId }) });
       })
     );
-    const items = [buildPackingItem({ is_private: 1, id: itemId, name: 'Camera', category: 'Electronics' })];
+    const items = [buildPackingItem({ id: itemId, name: 'Camera', category: 'Electronics' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for weight input to appear (bag tracking enabled)
-    await waitFor(() => {
-      expect(container.querySelector('input[placeholder="—"]')).toBeTruthy();
-    });
-
-    // Change the weight input value
-    const weightInput = container.querySelector('input[placeholder="—"]') as HTMLInputElement;
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    expect(container).toBeTruthy();
+    const weightInput = openItem('Camera').getByPlaceholderText('—');
     await user.clear(weightInput);
     await user.type(weightInput, '500');
     await user.tab(); // blur to trigger change
@@ -920,25 +854,18 @@ describe('PackingListPanel', () => {
     });
   });
 
-  it('FE-COMP-PACKING-050: ArtikelZeile category change picker opens on dot button click', async () => {
+  it('FE-COMP-PACKING-050: the List choice in the item window offers the other lists', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, name: 'Camera', category: 'Electronics' });
-    const item2 = buildPackingItem({ is_private: 1, name: 'Passport', category: 'Documents' });
+    const item = buildPackingItem({ name: 'Camera', category: 'Electronics' });
+    const item2 = buildPackingItem({ name: 'Passport', category: 'Documents' });
     const { container } = render(<PackingListPanel tripId={1} items={[item, item2]} />);
 
-    // The category change picker is triggered by a small dot button (no title)
-    // It's rendered inside the action buttons group (sm:opacity-0 sm:group-hover:opacity-100)
-    // In jsdom, CSS classes don't apply so the buttons are accessible
-    // The dot button has a circle span inside with category color
-    // Find all buttons with the 'Move to List' title
-    const catChangeBtn = screen.getAllByTitle('Move to List');
-    expect(catChangeBtn.length).toBeGreaterThan(0);
-    await user.click(catChangeBtn[0]);
-
-    // Category picker shows both category names
-    await waitFor(() => {
-      expect(screen.getAllByText('Electronics').length).toBeGreaterThan(0);
-    });
+    expect(container).toBeTruthy();
+    // Moving an item goes through the List choice of its window.
+    await user.click(screen.getByText('Camera'));
+    const dialog = within(await screen.findByRole('dialog'));
+    await user.click(dialog.getByRole('button', { name: /Electronics/ }));
+    expect(await dialog.findByRole('button', { name: /Documents/ })).toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-051: bag assignment from picker calls PUT with bag_id', async () => {
@@ -946,34 +873,26 @@ describe('PackingListPanel', () => {
     const itemId = 130;
     let putBody: Record<string, unknown> | null = null;
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 7, name: 'Trolley', color: '#10b981', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 7, name: 'Trolley', color: '#10b981', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.put(`/api/trips/1/packing/${itemId}`, async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: itemId }) });
       })
     );
-    const items = [buildPackingItem({ is_private: 1, id: itemId, name: 'Shoes', category: 'Clothing' })];
+    const items = [buildPackingItem({ id: itemId, name: 'Shoes', category: 'Clothing' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for bag tracking to enable (Package icon appears)
-    await waitFor(() => {
-      expect(container.querySelector('svg.lucide-package')).toBeTruthy();
-    });
-
-    // Use fireEvent (no pointer events) to open the picker without triggering mouseLeave
-    const packageBtn = container.querySelector('svg.lucide-package')?.closest('button');
-    fireEvent.click(packageBtn!);
-
-    // Picker is open - find "Trolley" button inside the dropdown. The bag
-    // sidebar carries the same name on its own button, so scope the query to
-    // the picker (the dropdown is a sibling of the package button).
-    const trolleyBtn = await within(packageBtn!.parentElement!).findByRole('button', { name: /Trolley/ });
-    fireEvent.click(trolleyBtn);
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    expect(container).toBeTruthy();
+    // The bag sidebar carries the same name, so the query stays inside the window.
+    const dialog = openItem('Shoes');
+    fireEvent.click(dialog.getByRole('button', { name: /Unassigned/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: /Trolley/ }));
 
     await waitFor(() => expect(putBody).toMatchObject({ bag_id: 7 }));
   });
@@ -984,8 +903,8 @@ describe('PackingListPanel', () => {
         HttpResponse.json({ assignees: { Electronics: [{ user_id: 2, username: 'alice', avatar: null }] } })
       )
     );
-    const item = buildPackingItem({ is_private: 1, name: 'Camera', category: 'Electronics' });
-    render(<PackingListPanel tripId={1} items={[item]} tripMembers={withCompanion} />);
+    const item = buildPackingItem({ name: 'Camera', category: 'Electronics' });
+    render(<PackingListPanel tripId={1} items={[item]} />);
 
     // The assignee chip shows the first letter of username
     await waitFor(() => {
@@ -1004,10 +923,10 @@ describe('PackingListPanel', () => {
     await user.click(importBtn!);
     await screen.findByText('Import Packing List');
 
-    // Click on the backdrop (the outer div that closes the modal)
-    // The backdrop div has no specific identifier so we use the document.body portal
-    const backdrop = document.querySelector('[style*="backdrop-filter"]') as HTMLElement;
+    // A press that starts and ends on the backdrop closes the dialog.
+    const backdrop = document.querySelector('.trek-modal-backdrop') as HTMLElement;
     expect(backdrop).toBeTruthy();
+    fireEvent.mouseDown(backdrop!);
     fireEvent.click(backdrop!);
 
     await waitFor(() => expect(screen.queryByText('Import Packing List')).not.toBeInTheDocument());
@@ -1016,9 +935,7 @@ describe('PackingListPanel', () => {
   it('FE-COMP-PACKING-054: item with assigned bag shows "Unassigned" option in bag picker', async () => {
     const itemId = 140;
     server.use(
-      http.get('/api/addons', () =>
-        HttpResponse.json({ bagTracking: true, addons: [] })
-      ),
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
         HttpResponse.json({ bags: [{ id: 5, name: 'MyBag', color: '#ec4899', weight_limit_grams: null, members: [] }] })
       ),
@@ -1061,8 +978,8 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-037: delete category via context menu calls DELETE for all items', async () => {
     const user = userEvent.setup();
-    const item1 = buildPackingItem({ is_private: 1, id: 100, name: 'Rope', category: 'Gear' });
-    const item2 = buildPackingItem({ is_private: 1, id: 101, name: 'Map', category: 'Gear' });
+    const item1 = buildPackingItem({ id: 100, name: 'Rope', category: 'Gear' });
+    const item2 = buildPackingItem({ id: 101, name: 'Map', category: 'Gear' });
     const deletedIds: number[] = [];
     server.use(
       http.delete('/api/trips/1/packing/:itemId', ({ params }) => {
@@ -1073,7 +990,7 @@ describe('PackingListPanel', () => {
     const { container } = render(<PackingListPanel tripId={1} items={[item1, item2]} />);
 
     // Open context menu and click Delete List
-    const moreBtn = container.querySelector('svg.lucide-more-horizontal')?.closest('button');
+    const moreBtn = container.querySelector('svg.lucide-ellipsis')?.closest('button');
     await user.click(moreBtn!);
     await user.click(await screen.findByText('Delete List'));
 
@@ -1085,17 +1002,17 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-056: pressing Enter in quantity input commits value', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 71, name: 'Socks', quantity: 3, category: 'Clothing' });
+    const item = buildPackingItem({ id: 71, name: 'Socks', quantity: 3, category: 'Clothing' });
     let putBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/71', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 71, quantity: 7 }) });
       })
     );
     render(<PackingListPanel tripId={1} items={[item]} />);
 
-    const qtyInput = screen.getByDisplayValue('3');
+    const qtyInput = openItem('Socks').getByDisplayValue('3');
     await user.clear(qtyInput);
     await user.type(qtyInput, '7');
     await user.keyboard('{Enter}');
@@ -1103,9 +1020,9 @@ describe('PackingListPanel', () => {
     await waitFor(() => expect(putBody).toMatchObject({ quantity: 7 }));
   });
 
-  it('FE-COMP-PACKING-057: clicking unchecked item name enters inline edit mode', async () => {
+  it('FE-COMP-PACKING-057: clicking an item name opens its window with the name ready to edit', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 73, name: 'Jacket', checked: 0, category: 'Clothing' });
+    const item = buildPackingItem({ id: 73, name: 'Jacket', checked: 0, category: 'Clothing' });
     render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Click the item name span (not the Rename button — the name span itself)
@@ -1120,24 +1037,21 @@ describe('PackingListPanel', () => {
   });
 
   it('FE-COMP-PACKING-058: selecting a different category in picker calls PUT with new category', async () => {
-    const itemA = buildPackingItem({ is_private: 1, id: 74, name: 'Camera', category: 'Electronics' });
-    const itemB = buildPackingItem({ is_private: 1, id: 75, name: 'Passport', category: 'Documents' });
+    const itemA = buildPackingItem({ id: 74, name: 'Camera', category: 'Electronics' });
+    const itemB = buildPackingItem({ id: 75, name: 'Passport', category: 'Documents' });
     let putBody: Record<string, unknown> | null = null;
     server.use(
       http.put('/api/trips/1/packing/74', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 74, category: 'Documents' }) });
       })
     );
     render(<PackingListPanel tripId={1} items={[itemA, itemB]} />);
 
-    // Use fireEvent (no pointer events) to open the category picker — avoids mouseLeave closing picker
-    const catChangeBtns = screen.getAllByTitle('Move to List');
-    fireEvent.click(catChangeBtns[0]);
-
-    // Picker shows available categories — find and click the 'Documents' button (role=button, text=Documents)
-    const docBtn = await screen.findByRole('button', { name: 'Documents' });
-    fireEvent.click(docBtn);
+    // The List choice of the item's window opens the lists to move it to
+    const dialog = openItem('Camera');
+    fireEvent.click(dialog.getByRole('button', { name: /Electronics/ }));
+    fireEvent.click(await dialog.findByRole('button', { name: /Documents/ }));
 
     await waitFor(() => expect(putBody).toMatchObject({ category: 'Documents' }));
   });
@@ -1153,11 +1067,11 @@ describe('PackingListPanel', () => {
         })
       ),
       http.put('/api/trips/1/packing/category-assignees/:cat', async ({ request }) => {
-        assignBody = await request.json() as Record<string, unknown>;
+        assignBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ assignees: [{ user_id: 2, username: 'alice', avatar: null }] });
       })
     );
-    const item = buildPackingItem({ is_private: 1, name: 'Tripod', category: 'Electronics' });
+    const item = buildPackingItem({ name: 'Tripod', category: 'Electronics' });
     const { container } = render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Wait for members to load
@@ -1188,11 +1102,11 @@ describe('PackingListPanel', () => {
         })
       ),
       http.put('/api/trips/1/packing/category-assignees/:cat', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ assignees: [] });
       })
     );
-    const item = buildPackingItem({ is_private: 1, name: 'Camera', category: 'Electronics' });
+    const item = buildPackingItem({ name: 'Camera', category: 'Electronics' });
     render(<PackingListPanel tripId={1} items={[item]} />);
 
     // Wait for the assignee chip to appear
@@ -1245,7 +1159,7 @@ describe('PackingListPanel', () => {
         return HttpResponse.json({ items: [], count: 12 });
       })
     );
-    render(<PackingListPanel tripId={1} items={[]} tripMembers={withCompanion} />);
+    render(<PackingListPanel tripId={1} items={[]} />);
 
     await user.click(await screen.findByText('My list'));
     await user.click(await screen.findByText('Apply template'));
@@ -1266,9 +1180,9 @@ describe('PackingListPanel', () => {
         return HttpResponse.json({ items: [], count: 12 });
       })
     );
-    render(<PackingListPanel tripId={1} items={[]} tripMembers={withCompanion} />);
+    // A companion roster is what offers the shared tab at all (fork solo gating).
+    render(<PackingListPanel tripId={1} items={[]} tripMembers={COMPANIONS} view="common" />);
 
-    await user.click(await screen.findByText('Shared'));
     await user.click(await screen.findByText('Apply template'));
     await user.click(await screen.findByText('Beach Trip'));
 
@@ -1280,7 +1194,7 @@ describe('PackingListPanel', () => {
     let importBody: Record<string, unknown> | null = null;
     server.use(
       http.post('/api/trips/1/packing/import', async ({ request }) => {
-        importBody = await request.json() as Record<string, unknown>;
+        importBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ count: 2 });
       })
     );
@@ -1309,19 +1223,24 @@ describe('PackingListPanel', () => {
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       // Start with one bag so the sidebar renders (sidebar requires bags.length > 0)
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 1, name: 'Existing Bag', color: '#6366f1', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 1, name: 'Existing Bag', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.post('/api/trips/1/packing/bags', async ({ request }) => {
-        createBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ bag: { id: 10, name: 'Hiking Pack', color: '#ec4899', weight_limit_grams: null, members: [] } });
+        createBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          bag: { id: 10, name: 'Hiking Pack', color: '#ec4899', weight_limit_grams: null, members: [] },
+        });
       })
     );
     const items = [buildPackingItem({ name: 'Boots', category: 'Clothing' })];
     render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for sidebar "Add bag" button (sidebar renders when bags.length > 0)
-    await waitFor(() => expect(screen.getAllByText('Add bag').length).toBeGreaterThan(0));
-    const addBagBtns = screen.getAllByText('Add bag');
+    // Wait for the sidebar's add button (sidebar renders when bags.length > 0); it
+    // reads just "Bags" and carries "Add bag" as its accessible name.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Add bag' }).length).toBeGreaterThan(0));
+    const addBagBtns = screen.getAllByRole('button', { name: 'Add bag' });
     await user.click(addBagBtns[0]);
 
     // Bag name input appears
@@ -1338,7 +1257,9 @@ describe('PackingListPanel', () => {
     server.use(
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 9, name: 'Old Bag', color: '#6366f1', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 9, name: 'Old Bag', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.delete('/api/trips/1/packing/bags/9', () => {
         deleteCalled = true;
@@ -1366,11 +1287,15 @@ describe('PackingListPanel', () => {
     server.use(
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 11, name: 'Carry-on', color: '#10b981', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 11, name: 'Carry-on', color: '#10b981', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.put('/api/trips/1/packing/bags/11', async ({ request }) => {
-        updateBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ bag: { id: 11, name: 'Luggage', color: '#10b981', weight_limit_grams: null, members: [] } });
+        updateBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          bag: { id: 11, name: 'Luggage', color: '#10b981', weight_limit_grams: null, members: [] },
+        });
       })
     );
     const items = [buildPackingItem({ name: 'Shoes', category: 'Clothing' })];
@@ -1400,11 +1325,15 @@ describe('PackingListPanel', () => {
     server.use(
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 12, name: 'Cabin bag', color: '#10b981', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 12, name: 'Cabin bag', color: '#10b981', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.put('/api/trips/1/packing/bags/12', async ({ request }) => {
-        updateBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ bag: { id: 12, name: 'Cabin bag', color: '#10b981', weight_limit_grams: 8000, members: [] } });
+        updateBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          bag: { id: 12, name: 'Cabin bag', color: '#10b981', weight_limit_grams: 8000, members: [] },
+        });
       })
     );
     render(<PackingListPanel tripId={1} items={[buildPackingItem({ name: 'Jacket', category: 'Clothing' })]} />);
@@ -1426,11 +1355,15 @@ describe('PackingListPanel', () => {
     server.use(
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 13, name: 'Hold bag', color: '#6366f1', weight_limit_grams: 20000, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 13, name: 'Hold bag', color: '#6366f1', weight_limit_grams: 20000, members: [] }],
+        })
       ),
       http.put('/api/trips/1/packing/bags/13', async ({ request }) => {
-        updateBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ bag: { id: 13, name: 'Hold bag', color: '#6366f1', weight_limit_grams: null, members: [] } });
+        updateBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          bag: { id: 13, name: 'Hold bag', color: '#6366f1', weight_limit_grams: null, members: [] },
+        });
       })
     );
     render(<PackingListPanel tripId={1} items={[buildPackingItem({ name: 'Boots', category: 'Clothing' })]} />);
@@ -1458,10 +1391,12 @@ describe('PackingListPanel', () => {
       ),
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 12, name: 'Day Pack', color: '#ec4899', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 12, name: 'Day Pack', color: '#ec4899', weight_limit_grams: null, members: [] }],
+        })
       )
     );
-    const items = [buildPackingItem({ is_private: 1, name: 'Camera', category: 'Electronics' })];
+    const items = [buildPackingItem({ name: 'Camera', category: 'Electronics' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
     // Wait for the BagCard to render in the sidebar
@@ -1499,14 +1434,16 @@ describe('PackingListPanel', () => {
       ),
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () =>
-        HttpResponse.json({ bags: [{ id: 13, name: 'Weekend Bag', color: '#f97316', weight_limit_grams: null, members: [] }] })
+        HttpResponse.json({
+          bags: [{ id: 13, name: 'Weekend Bag', color: '#f97316', weight_limit_grams: null, members: [] }],
+        })
       ),
       http.put('/api/trips/1/packing/bags/13/members', async ({ request }) => {
-        membersBody = await request.json() as Record<string, unknown>;
+        membersBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ members: [{ user_id: 3, username: 'carol', avatar: null }] });
       })
     );
-    const items = [buildPackingItem({ is_private: 1, name: 'Laptop', category: 'Tech' })];
+    const items = [buildPackingItem({ name: 'Laptop', category: 'Tech' })];
     const { container } = render(<PackingListPanel tripId={1} items={items} />);
 
     // Wait for the BagCard to render and tripMembers to load
@@ -1532,42 +1469,50 @@ describe('PackingListPanel', () => {
     await waitFor(() => expect(membersBody).toMatchObject({ user_ids: [3] }));
   });
 
-  it('FE-COMP-PACKING-068: inline bag create in item row picker creates bag and assigns it', async () => {
+  it('FE-COMP-PACKING-068: a bag created from the item window is assigned right away', async () => {
     let createBody: Record<string, unknown> | null = null;
     server.use(
       http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
       http.get('/api/trips/:id/packing/bags', () => HttpResponse.json({ bags: [] })),
       http.post('/api/trips/1/packing/bags', async ({ request }) => {
-        createBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({ bag: { id: 20, name: 'New Bag', color: '#6366f1', weight_limit_grams: null, members: [] } });
+        createBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          bag: { id: 20, name: 'New Bag', color: '#6366f1', weight_limit_grams: null, members: [] },
+        });
       }),
-      http.put('/api/trips/1/packing/150', async () =>
-        HttpResponse.json({ item: buildPackingItem({ id: 150 }) })
-      )
+      http.put('/api/trips/1/packing/150', async () => HttpResponse.json({ item: buildPackingItem({ id: 150 }) }))
     );
-    const items = [buildPackingItem({ is_private: 1, id: 150, name: 'Sunglasses', category: 'Accessories' })];
-    const { container } = render(<PackingListPanel tripId={1} items={items} />);
+    const items = [buildPackingItem({ id: 150, name: 'Sunglasses', category: 'Accessories' })];
+    render(<PackingListPanel tripId={1} items={items} />);
 
-    // Wait for Package icon (bag button in item row)
-    await waitFor(() => expect(container.querySelector('svg.lucide-package')).toBeTruthy());
-
-    // Use fireEvent to open picker (avoids mouseLeave pointer events)
-    const packageBtn = container.querySelector('svg.lucide-package')?.closest('button');
-    fireEvent.click(packageBtn!);
-
-    // Click "Add bag" inside picker to show inline create
-    const addBagInPickerBtns = await screen.findAllByText('Add bag');
-    fireEvent.click(addBagInPickerBtns[addBagInPickerBtns.length - 1]);
-
-    // Inline input appears in picker
-    const inlineInput = await screen.findByPlaceholderText('Bag name...');
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    const dialog = openItem('Sunglasses');
+    fireEvent.click(dialog.getByRole('button', { name: /Unassigned/ }));
+    const inlineInput = dialog.getByRole('textbox', { name: 'Bag name...' });
     fireEvent.change(inlineInput, { target: { value: 'New Bag' } });
     fireEvent.keyDown(inlineInput, { key: 'Enter' });
 
     await waitFor(() => expect(createBody).toMatchObject({ name: 'New Bag' }));
   });
 
-  it('FE-COMP-PACKING-069: Load CSV/TXT button clicks the hidden file input', async () => {
+  it('FE-COMP-PACKING-082: the import dialog explains the Markdown form, takes .md files and counts a pasted checklist (#875)', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<PackingListPanel tripId={1} items={[]} />);
+    await user.click(container.querySelector('svg.lucide-download')!.closest('button')!);
+    await screen.findByText('Import Packing List');
+
+    expect(screen.getByText(/A Markdown list works too/)).toBeInTheDocument();
+    expect(document.querySelector('input[type="file"]')).toHaveAttribute(
+      'accept',
+      '.csv,.txt,.md,.markdown,text/markdown'
+    );
+    fireEvent.change(screen.getByPlaceholderText(/Hygiene, Toothbrush/), {
+      target: { value: '# Packing List\n## Clothing\n- [x] 3x Socks\n- [ ] Rain jacket (350 g)\nA note' },
+    });
+    expect(screen.getByRole('button', { name: 'Import 2' })).toBeInTheDocument();
+  });
+
+  it('FE-COMP-PACKING-069: Load CSV/TXT/MD button clicks the hidden file input', async () => {
     const user = userEvent.setup();
     const { container } = render(<PackingListPanel tripId={1} items={[]} />);
 
@@ -1581,8 +1526,8 @@ describe('PackingListPanel', () => {
     expect(fileInput).toBeTruthy();
     const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
 
-    // Click the "Load CSV/TXT" button
-    await user.click(screen.getByText('Load CSV/TXT'));
+    // Click the "Load CSV/TXT/MD" button
+    await user.click(screen.getByText('Load CSV/TXT/MD'));
 
     expect(clickSpy).toHaveBeenCalled();
     clickSpy.mockRestore();
@@ -1590,7 +1535,7 @@ describe('PackingListPanel', () => {
 
   it('FE-COMP-PACKING-070: deleting the last item of a custom category converts the row to a placeholder so the category persists in place (#1289)', async () => {
     const user = userEvent.setup();
-    const item = buildPackingItem({ is_private: 1, id: 99, name: 'Tent', category: 'Camping Gear' });
+    const item = buildPackingItem({ id: 99, name: 'Tent', category: 'Camping Gear' });
     // handleDeleteItem decides "last in category" from the rendered list.
     seedStore(useTripStore, { packingItems: [item] });
     let deleted = false;
@@ -1601,47 +1546,34 @@ describe('PackingListPanel', () => {
         return HttpResponse.json({ success: true });
       }),
       http.put('/api/trips/1/packing/99', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 99, name: '...', category: 'Camping Gear' }) });
       })
     );
     render(<PackingListPanel tripId={1} items={[item]} />);
 
-    await user.click(screen.getByTitle('Delete'));
+    await user.click(screen.getByText('Tent'));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
 
     // The row is updated in place (same id) rather than deleted, so colour/position hold.
     await waitFor(() => expect(putBody).toMatchObject({ name: '...' }));
     expect(deleted).toBe(false);
   });
 
-  it('FE-COMP-PACKING-071: deleting the placeholder row deletes it, dismissing the empty category (#1289)', async () => {
-    const user = userEvent.setup();
-    const placeholder = buildPackingItem({ is_private: 1, id: 5, name: '...', category: 'Camping Gear' });
+  it('FE-COMP-PACKING-071: the placeholder row of an empty list is typed into, not opened (#1289)', () => {
+    const placeholder = buildPackingItem({ id: 5, name: '...', category: 'Camping Gear' });
     seedStore(useTripStore, { packingItems: [placeholder] });
-    let deleted = false;
-    let converted = false;
-    server.use(
-      http.delete('/api/trips/1/packing/5', () => {
-        deleted = true;
-        return HttpResponse.json({ success: true });
-      }),
-      http.put('/api/trips/1/packing/5', () => {
-        converted = true;
-        return HttpResponse.json({ item: placeholder });
-      })
-    );
     render(<PackingListPanel tripId={1} items={[placeholder]} />);
 
-    await user.click(screen.getByTitle('Delete'));
-
-    await waitFor(() => expect(deleted).toBe(true));
-    // It is the placeholder itself — it must be removed, not re-converted.
-    expect(converted).toBe(false);
+    // The empty list goes with its own menu; the placeholder has no window or delete of its own.
+    expect(screen.getByPlaceholderText('...')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('FE-COMP-PACKING-072: adding an item to an empty category reuses the placeholder row instead of appending (#1289)', async () => {
     const user = userEvent.setup();
-    const placeholder = buildPackingItem({ is_private: 1, id: 5, name: '...', category: 'Camping Gear' });
+    const placeholder = buildPackingItem({ id: 5, name: '...', category: 'Camping Gear' });
     seedStore(useTripStore, { packingItems: [placeholder] });
     let posted = false;
     let putBody: Record<string, unknown> | null = null;
@@ -1651,7 +1583,7 @@ describe('PackingListPanel', () => {
         return HttpResponse.json({ item: buildPackingItem({ id: 6 }) });
       }),
       http.put('/api/trips/1/packing/5', async ({ request }) => {
-        putBody = await request.json() as Record<string, unknown>;
+        putBody = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({ item: buildPackingItem({ id: 5, name: 'Tent', category: 'Camping Gear' }) });
       })
     );
@@ -1674,131 +1606,169 @@ describe('PackingListPanel', () => {
       buildPackingItem({ name: 'Group tent', is_private: 0 }),
       buildPackingItem({ name: 'My diary', is_private: 1, owner_id: 1 }),
     ];
-    render(<PackingListPanel tripId={1} items={items} tripMembers={withCompanion} />);
+    // The split is a companion-trip concern; the view stays controlled here so
+    // the switch is what changes it.
+    function Harness() {
+      const [view, setView] = useState<'common' | 'personal'>('common');
+      return <PackingListPanel tripId={1} items={items} tripMembers={COMPANIONS} view={view} onViewChange={setView} />;
+    }
+    render(<Harness />);
 
-    // Default view = My list → only the personal item.
-    expect(await screen.findByText('My diary')).toBeInTheDocument();
-    expect(screen.queryByText('Group tent')).not.toBeInTheDocument();
-
-    // Switch to the shared list → only the shared item.
-    await userEvent.click(screen.getByText('Shared'));
+    // Start on the Common pool → only the shared item.
     expect(await screen.findByText('Group tent')).toBeInTheDocument();
     expect(screen.queryByText('My diary')).not.toBeInTheDocument();
-  });
 
-  it('FE-COMP-PACKING-082: starts in My list even when it has no items', async () => {
-    const user = userEvent.setup();
-    const sharedItem = buildPackingItem({ name: 'Shared tent', is_private: 0 });
-    render(<PackingListPanel tripId={1} items={[sharedItem]} tripMembers={withCompanion} />);
-
-    expect(screen.queryByText('Shared tent')).not.toBeInTheDocument();
-    expect(screen.getByText('No items match this filter')).toBeInTheDocument();
-
-    await user.click(screen.getByText('Shared'));
-    expect(await screen.findByText('Shared tent')).toBeInTheDocument();
+    // Switch to "My list" → only the personal item.
+    await userEvent.click(screen.getByText('My list'));
+    expect(await screen.findByText('My diary')).toBeInTheDocument();
+    expect(screen.queryByText('Group tent')).not.toBeInTheDocument();
   });
 
   it('FE-COMP-PACKING-081: a shared-to-me item shows the "by <bringer>" badge in My list', async () => {
     seedStore(useAuthStore, { user: buildUser({ id: 1 }), isAuthenticated: true });
     const items = [
-      buildPackingItem({ name: 'Power bank', is_private: 1, owner_id: 2, owner_username: 'Bob', recipients: [{ user_id: 1, username: 'me' }] }),
-    ];
-    render(<PackingListPanel tripId={1} items={items} tripMembers={withCompanion} />);
-    await userEvent.click(screen.getByText('My list'));
-    await screen.findByText('Power bank');
-    // "by Bob" — taken care of by the bringer.
-    expect(screen.getByText('by Bob')).toBeInTheDocument();
-  });
-
-  it('FE-COMP-PACKING-083: hides the shared/personal view tabs when there is no companion', async () => {
-    seedStore(useAuthStore, { user: buildUser({ id: 1 }), isAuthenticated: true });
-    render(<PackingListPanel tripId={1} items={[buildPackingItem({ name: 'Passport', is_private: 1 })]} />);
-
-    // The default handler returns no members → no companion → tabs are hidden.
-    expect(screen.queryByText('Shared')).not.toBeInTheDocument();
-    expect(screen.queryByText('My list')).not.toBeInTheDocument();
-    // The item itself is still visible.
-    expect(await screen.findByText('Passport')).toBeInTheDocument();
-  });
-
-  it('FE-COMP-PACKING-084: shows common and personal items together when there is no companion', async () => {
-    seedStore(useAuthStore, { user: buildUser({ id: 1 }), isAuthenticated: true });
-    const items = [
-      buildPackingItem({ name: 'Group tent', is_private: 0 }),
-      buildPackingItem({ name: 'My diary', is_private: 1, owner_id: 1 }),
+      buildPackingItem({
+        name: 'Power bank',
+        is_private: 1,
+        owner_id: 2,
+        owner_username: 'Bob',
+        recipients: [{ user_id: 1, username: 'me' }],
+      }),
     ];
     render(<PackingListPanel tripId={1} items={items} />);
+    await userEvent.click(screen.getByText('My list'));
+    await screen.findByText('Power bank');
+    // "by Bob" — taken care of by the bringer, as the chip's tooltip and label.
+    expect(screen.getByLabelText('by Bob')).toBeInTheDocument();
+  });
+});
 
-    // Without a companion there is no shared/personal split — both render.
-    expect(await screen.findByText('Group tent')).toBeInTheDocument();
-    expect(await screen.findByText('My diary')).toBeInTheDocument();
-    // And no view tabs are shown.
-    expect(screen.queryByText('Shared')).not.toBeInTheDocument();
-    expect(screen.queryByText('My list')).not.toBeInTheDocument();
+describe('PackingListPanel — under the Lists bar', () => {
+  beforeEach(() => {
+    resetAllStores();
+    seedStore(useAuthStore, { user: buildAdmin({ id: 1 }), isAuthenticated: true });
+    seedStore(useTripStore, { trip: buildTrip({ id: 1 }) });
   });
 
-  it('FE-COMP-PACKING-085: hides the per-item share control and assignee button when there is no companion', async () => {
-    seedStore(useAuthStore, { user: buildUser({ id: 1 }), isAuthenticated: true });
-    const items = [buildPackingItem({ name: 'Passport', is_private: 1 })];
-    const { container } = render(<PackingListPanel tripId={1} items={items} />);
-
-    await screen.findByText('Passport');
-    // No per-item share button (Share2 icon) on the row.
-    expect(container.querySelector('svg.lucide-share-2')).toBeNull();
-    // No assignee button (UserPlus icon) in the category header.
-    expect(container.querySelector('svg.lucide-user-plus')).toBeNull();
-  });
-
-  it('FE-COMP-PACKING-086: keeps shared controls while the page roster is still empty', () => {
-    const items = [
-      buildPackingItem({ name: 'Group tent', is_private: 0 }),
-      buildPackingItem({ name: 'My diary', is_private: 1 }),
-    ];
-    render(<PackingListPanel tripId={1} items={items} tripMembers={[]} />);
-
-    // An empty page-level roster is the loading state. Do not render it as a
-    // solo trip before the owner/member response has hydrated.
-    expect(screen.getByText('Shared')).toBeInTheDocument();
-    expect(screen.getByText('My list')).toBeInTheDocument();
-    expect(screen.getByText('My diary')).toBeInTheDocument();
-    expect(screen.queryByText('Group tent')).not.toBeInTheDocument();
-  });
-
-  it('FE-COMP-PACKING-087: owner-only roster hides shared controls and keeps all items', async () => {
-    const items = [
-      buildPackingItem({ name: 'Group tent', is_private: 0 }),
-      buildPackingItem({ name: 'My diary', is_private: 1 }),
-    ];
-    const { container } = render(
-      <PackingListPanel tripId={1} items={items} tripMembers={[{ id: 1, username: 'owner' }]} />
+  it('FE-COMP-PACKING-090: the progress sits in the view row and the clean-up comes from the Lists menu', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let deleted = false;
+    server.use(
+      http.delete('/api/trips/1/packing/91', () => {
+        deleted = true;
+        return HttpResponse.json({ success: true });
+      })
+    );
+    const items = [buildPackingItem({ id: 91, name: 'Towel', checked: 1 }), buildPackingItem({ id: 92, name: 'Soap' })];
+    const { rerender } = render(
+      <PackingListPanel tripId={1} inlineHeader={false} items={items} clearCheckedSignal={0} />
     );
 
-    expect(screen.queryByText('Shared')).not.toBeInTheDocument();
-    expect(screen.queryByText('My list')).not.toBeInTheDocument();
-    expect(await screen.findByText('Group tent')).toBeInTheDocument();
-    expect(screen.getByText('My diary')).toBeInTheDocument();
-    expect(container.querySelector('svg.lucide-share-2')).toBeNull();
-    expect(container.querySelector('svg.lucide-user-plus')).toBeNull();
+    expect(screen.getByText('1 of 2 packed')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove 1 checked' })).toBeNull();
+    // No dashed Add list under the bar: the Lists bar carries it.
+    expect(screen.queryByRole('button', { name: 'Add list' })).toBeNull();
+
+    rerender(<PackingListPanel tripId={1} inlineHeader={false} items={items} clearCheckedSignal={1} />);
+    await waitFor(() => expect(deleted).toBe(true));
   });
 
-  it('FE-COMP-PACKING-088: companion roster retains shared and personal views', async () => {
-    const items = [
-      buildPackingItem({ name: 'Group tent', is_private: 0 }),
-      buildPackingItem({ name: 'My diary', is_private: 1 }),
-    ];
-    const user = userEvent.setup();
-    render(
+  it('FE-COMP-PACKING-090b: a declined clean-up from the menu deletes nothing', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    let deleted = false;
+    server.use(
+      http.delete('/api/trips/1/packing/91', () => {
+        deleted = true;
+        return HttpResponse.json({ success: true });
+      })
+    );
+    const items = [buildPackingItem({ id: 91, name: 'Towel', checked: 1 })];
+    const { rerender } = render(
+      <PackingListPanel tripId={1} inlineHeader={false} items={items} clearCheckedSignal={0} />
+    );
+    rerender(<PackingListPanel tripId={1} inlineHeader={false} items={items} clearCheckedSignal={1} />);
+    expect(window.confirm).toHaveBeenCalled();
+    expect(deleted).toBe(false);
+    // Everything packed reads as done.
+    expect(screen.getByText('All packed!')).toBeInTheDocument();
+  });
+
+  it('FE-COMP-PACKING-090c: the menu opens the bag overview on a narrow screen', async () => {
+    server.use(
+      http.get('/api/addons', () => HttpResponse.json({ bagTracking: true, addons: [] })),
+      http.get('/api/trips/:id/packing/bags', () =>
+        HttpResponse.json({
+          bags: [{ id: 1, name: 'Main Bag', color: '#6366f1', weight_limit_grams: null, members: [] }],
+        })
+      )
+    );
+    const items = [buildPackingItem({ id: 92, name: 'Soap' })];
+    const { rerender } = render(<PackingListPanel tripId={1} inlineHeader={false} items={items} openBagsSignal={0} />);
+    await waitFor(() => expect(useAddonStore.getState().bagTracking).toBe(true));
+    const before = (await screen.findAllByText('Main Bag')).length;
+    rerender(<PackingListPanel tripId={1} inlineHeader={false} items={items} openBagsSignal={1} />);
+    await waitFor(() => expect(screen.getAllByText('Main Bag').length).toBeGreaterThan(before));
+  });
+
+  it('FE-COMP-PACKING-091: a raised add-list signal opens the name dialog, which creates the list', async () => {
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post('/api/trips/1/packing', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ item: buildPackingItem({ id: 93, name: '...', category: 'Rain kit' }) });
+      })
+    );
+    const { rerender } = render(
       <PackingListPanel
         tripId={1}
-        items={items}
-        tripMembers={[{ id: 1, username: 'owner' }, { id: 2, username: 'friend' }]}
+        inlineHeader={false}
+        items={[buildPackingItem({ id: 92, name: 'Soap' })]}
+        addCategorySignal={0}
+      />
+    );
+    rerender(
+      <PackingListPanel
+        tripId={1}
+        inlineHeader={false}
+        items={[buildPackingItem({ id: 92, name: 'Soap' })]}
+        addCategorySignal={1}
       />
     );
 
-    expect(await screen.findByText('My diary')).toBeInTheDocument();
-    expect(screen.queryByText('Group tent')).not.toBeInTheDocument();
-    await user.click(screen.getByText('Shared'));
-    expect(await screen.findByText('Group tent')).toBeInTheDocument();
-    expect(screen.queryByText('My diary')).not.toBeInTheDocument();
+    fireEvent.change(await screen.findByPlaceholderText('List name (e.g. Clothing)'), {
+      target: { value: 'Rain kit' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(body).toMatchObject({ category: 'Rain kit' }));
+  });
+
+  it('FE-COMP-PACKING-092: Save as template asks for the name in a dialog', async () => {
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.post('/api/trips/1/packing/save-as-template', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ template: { id: 1, name: 'Beach' } });
+      })
+    );
+    const { rerender } = render(
+      <PackingListPanel
+        tripId={1}
+        inlineHeader={false}
+        items={[buildPackingItem({ id: 92, name: 'Soap' })]}
+        saveTemplateSignal={0}
+      />
+    );
+    rerender(
+      <PackingListPanel
+        tripId={1}
+        inlineHeader={false}
+        items={[buildPackingItem({ id: 92, name: 'Soap' })]}
+        saveTemplateSignal={1}
+      />
+    );
+
+    fireEvent.change(await screen.findByPlaceholderText('Template name'), { target: { value: 'Beach' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(body).toMatchObject({ name: 'Beach' }));
   });
 });

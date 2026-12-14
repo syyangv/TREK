@@ -80,30 +80,29 @@ const oauth: TranslationStrings = {
   'oauth.scope.journey:share.label': 'Διαχείριση συνδέσμων ταξιδιών',
   'oauth.scope.journey:share.description':
     'Δημιουργία, ενημέρωση και ανάκληση δημόσιων συνδέσμων κοινής χρήσης για ταξίδια',
-  'oauth.authorize.authorizing': 'Authorizing…', // en-fallback
-  'oauth.authorize.loading': 'Loading…', // en-fallback
-  'oauth.authorize.errorTitle': 'Authorization Error', // en-fallback
-  'oauth.authorize.loginTitle': 'Sign in to continue', // en-fallback
-  'oauth.authorize.loginDescription': '{client} wants access to your TREK account. Please sign in first.', // en-fallback
-  'oauth.authorize.loginButton': 'Sign in to TREK', // en-fallback
-  'oauth.authorize.requestLabel': 'Authorization Request', // en-fallback
-  'oauth.authorize.requestDescription': 'This application is requesting access to your TREK account.', // en-fallback
-  'oauth.authorize.trustNote': 'Only grant access to applications you trust. Your data stays on your server.', // en-fallback
-  'oauth.authorize.selectScope': 'Select at least one scope', // en-fallback
-  'oauth.authorize.approveOneScope': 'Approve ({count} scope)', // en-fallback
-  'oauth.authorize.approveManyScopes': 'Approve ({count} scopes)', // en-fallback
-  'oauth.authorize.approveAccess': 'Approve Access', // en-fallback
-  'oauth.authorize.deny': 'Deny', // en-fallback
-  'oauth.authorize.choosePermissions': 'Choose which permissions to grant', // en-fallback
-  'oauth.authorize.permissionsRequested': 'Permissions requested', // en-fallback
-  'oauth.authorize.alwaysIncluded': 'Always included', // en-fallback
-  'oauth.authorize.alwaysTool.listTrips': 'List your trips so the AI can discover trip IDs', // en-fallback
-  'oauth.authorize.alwaysTool.getTripSummary': 'Read a trip overview needed to use any other tool', // en-fallback
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
+  'oauth.authorize.authorizing': 'Εξουσιοδότηση…',
+  'oauth.authorize.loading': 'Φόρτωση…',
+  'oauth.authorize.errorTitle': 'Σφάλμα εξουσιοδότησης',
+  'oauth.authorize.loginTitle': 'Συνδεθείτε για να συνεχίσετε',
+  'oauth.authorize.loginDescription':
+    'Η εφαρμογή {client} ζητά πρόσβαση στον λογαριασμό σας στο TREK. Συνδεθείτε πρώτα.',
+  'oauth.authorize.loginButton': 'Σύνδεση στο TREK',
+  'oauth.authorize.requestLabel': 'Αίτημα εξουσιοδότησης',
+  'oauth.authorize.requestDescription': 'Αυτή η εφαρμογή ζητά πρόσβαση στον λογαριασμό σας στο TREK.',
+  'oauth.authorize.verifiedHost': 'Επαληθευμένος τομέας: {host}',
+  'oauth.authorize.trustNote':
+    'Δώστε πρόσβαση μόνο σε εφαρμογές που εμπιστεύεστε. Τα δεδομένα σας μένουν στον διακομιστή σας.',
+  'oauth.authorize.selectScope': 'Επιλέξτε τουλάχιστον μία εμβέλεια',
+  'oauth.authorize.approveScopes': 'Έγκριση ({count} δικαιώματα)',
+  'oauth.authorize.approveScopes.one': 'Έγκριση ({count} δικαίωμα)',
+  'oauth.authorize.approveAccess': 'Έγκριση πρόσβασης',
+  'oauth.authorize.deny': 'Απόρριψη',
+  'oauth.authorize.choosePermissions': 'Επιλέξτε ποια δικαιώματα θα δοθούν',
+  'oauth.authorize.permissionsRequested': 'Δικαιώματα που ζητούνται',
+  'oauth.authorize.alwaysIncluded': 'Πάντα συμπεριλαμβάνονται',
+  'oauth.authorize.alwaysTool.listTrips': 'Εμφάνιση των ταξιδιών σας ώστε η AI να βρίσκει τα ID των ταξιδιών',
+  'oauth.authorize.alwaysTool.getTripSummary':
+    'Ανάγνωση της επισκόπησης ενός ταξιδιού, απαραίτητη για κάθε άλλο εργαλείο',
   'oauth.scope.group.files': 'Αρχεία',
   'oauth.scope.group.settings': 'Ρυθμίσεις',
   'oauth.scope.files:read.label': 'Προβολή αρχείων ταξιδιού',
@@ -125,5 +124,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': 'Εκτέλεση εργαλείων προσθέτων',
   'oauth.scope.plugins:use.description':
     'Επιτρέπει σε αυτήν την εφαρμογή να καλεί εργαλεία που δημοσιεύουν τα πρόσθετα που εγκατέστησε και ενέκρινε ένας διαχειριστής. Κάθε πρόσθετο ενεργεί με τα δικαιώματα που του έχουν ήδη δοθεί, όχι με τα εύρη αυτού του διακριτικού',
+  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
+  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
 };
 export default oauth;

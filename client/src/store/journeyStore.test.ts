@@ -1,4 +1,4 @@
-// FE-STORE-JOURNEY-001 to FE-STORE-JOURNEY-015
+// FE-STORE-JOURNEY-001 to FE-STORE-JOURNEY-021
 import { http, HttpResponse } from 'msw';
 import { server } from '../../tests/helpers/msw/server';
 import { journeyApi } from '../api/client';
@@ -152,6 +152,19 @@ describe('journeyStore', () => {
     expect(useJourneyStore.getState().notFound).toBe(true);
   });
 
+  it('FE-STORE-JOURNEY-022: refreshJourney answers whether the read landed and never rejects', async () => {
+    const detail = buildJourneyDetail({ id: 5 });
+    server.use(http.get('/api/journeys/5', () => HttpResponse.json(detail)));
+    await expect(useJourneyStore.getState().refreshJourney(5)).resolves.toBe(true);
+    expect(useJourneyStore.getState().current?.id).toBe(5);
+
+    // A failed read keeps the journal as shown instead of throwing into a view callback.
+    server.use(http.get('/api/journeys/5', () => HttpResponse.json({ error: 'down' }, { status: 500 })));
+    await expect(useJourneyStore.getState().refreshJourney(5)).resolves.toBe(false);
+    expect(useJourneyStore.getState().current?.id).toBe(5);
+    expect(useJourneyStore.getState().notFound).toBe(false);
+  });
+
   // ── createJourney ────────────────────────────────────────────────────────
 
   it('FE-STORE-JOURNEY-005: createJourney adds to store and returns journey', async () => {
@@ -297,6 +310,32 @@ describe('journeyStore', () => {
     spy.mockRestore();
   });
 
+  it('FE-STORE-JOURNEY-013c: a converted HEIC sends the capture it held beside the file, a plain JPEG nothing (#3120)', async () => {
+    useJourneyStore.setState({ current: buildJourneyDetail({ id: 50, entries: [buildEntry({ id: 100, photos: [] })] }) });
+    const entrySpy = vi.spyOn(journeyApi, 'uploadPhotos').mockResolvedValue({ photos: [] } as never);
+    const gallerySpy = vi.spyOn(journeyApi, 'uploadGalleryPhotos').mockResolvedValue({ photos: [] } as never);
+    const converted = Object.assign(new File(['x'], 'IMG_1.jpg', { type: 'image/jpeg' }), {
+      capture: { takenAt: '2026-05-30T13:52:19.000Z', lat: 64.1466, lng: -21.9426 },
+    });
+    const plain = new File(['x'], 'p.jpg', { type: 'image/jpeg' });
+
+    await useJourneyStore.getState().uploadPhotos(100, [converted]);
+    await useJourneyStore.getState().uploadGalleryPhotos(50, [converted, plain]);
+
+    const sent = [entrySpy.mock.calls[0][1], ...gallerySpy.mock.calls.map(call => call[1])] as FormData[];
+    const nameOf = (fd: FormData) => (fd.get('photos') as File).name;
+    for (const fd of sent.filter(fd => nameOf(fd) === 'IMG_1.jpg')) {
+      expect(fd.get('taken_at')).toBe('2026-05-30T13:52:19.000Z');
+      expect(fd.get('lat')).toBe('64.1466000');
+      expect(fd.get('lng')).toBe('-21.9426000');
+    }
+    expect(sent.filter(fd => nameOf(fd) === 'IMG_1.jpg')).toHaveLength(2);
+    const plainSent = sent.find(fd => nameOf(fd) === 'p.jpg');
+    expect(plainSent && [...plainSent.keys()]).toEqual(['photos']);
+    entrySpy.mockRestore();
+    gallerySpy.mockRestore();
+  });
+
   /*
    * A picture uploaded onto an entry is a gallery row as well: the entry only
    * holds a link to it. Studio's content browser reads the gallery, so without
@@ -412,6 +451,50 @@ describe('journeyStore', () => {
     const storedEntry = useJourneyStore.getState().current?.entries.find(e => e.id === 100);
     expect(storedEntry?.photos).toHaveLength(1);
     expect(storedEntry?.photos[0].id).toBe(201);
+  });
+
+  // ── provider photos (#1587) ──────────────────────────────────────────────
+
+  it('FE-STORE-JOURNEY-020: addProviderPhotos sends the group to the entry and answers what was added', async () => {
+    const detail = buildJourneyDetail({ id: 50 });
+    useJourneyStore.setState({ current: detail });
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/journeys/entries/100/provider-photos', async ({ request }) => {
+        bodies.push(await request.json() as Record<string, unknown>);
+        return HttpResponse.json({ photos: [{ id: 1 }], added: 1 });
+      })
+    );
+
+    const result = await useJourneyStore.getState().addProviderPhotos(100, 'immich', {
+      assetIds: ['a1'], passphrase: 'pw', mediaTypes: ['video'],
+    });
+
+    expect(result).toEqual({ photos: [{ id: 1 }], added: 1 });
+    expect(bodies).toEqual([{ provider: 'immich', asset_ids: ['a1'], passphrase: 'pw', media_types: ['video'] }]);
+    // The caller reloads: where the photo sorts is only known once the server
+    // has its capture time.
+    expect(useJourneyStore.getState().current).toBe(detail);
+  });
+
+  it('FE-STORE-JOURNEY-021: addProviderPhotosToGallery sends the group to the gallery, and a failure comes through', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    server.use(
+      http.post('/api/journeys/50/gallery/provider-photos', async ({ request }) => {
+        bodies.push(await request.json() as Record<string, unknown>);
+        return bodies.length === 1
+          ? HttpResponse.json({ photos: [], added: 2 })
+          : new HttpResponse(null, { status: 500 });
+      })
+    );
+
+    const result = await useJourneyStore.getState().addProviderPhotosToGallery(50, 'synologyphotos', { assetIds: ['s1', 's2'] });
+
+    expect(result).toEqual({ photos: [], added: 2 });
+    expect(bodies).toEqual([{ provider: 'synologyphotos', asset_ids: ['s1', 's2'] }]);
+    await expect(
+      useJourneyStore.getState().addProviderPhotosToGallery(50, 'synologyphotos', { assetIds: ['s3'] }),
+    ).rejects.toMatchObject({ response: { status: 500 } });
   });
 
   // ── loadJourney silent refresh ───────────────────────────────────────────

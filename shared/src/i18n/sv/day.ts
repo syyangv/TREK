@@ -7,7 +7,7 @@ const day: TranslationStrings = {
   'day.sunrise': 'Soluppgång',
   'day.sunset': 'Solnedgång',
   'day.hourlyForecast': 'Prognos per timme',
-  'day.climateHint': 'Historiska medelvärden — prognos i realtid tillgänglig inom 16 dagar från detta datum.',
+  'day.climateHint': 'Historiska medelvärden: prognos i realtid tillgänglig inom 16 dagar från detta datum.',
   'day.noWeather': 'Det finns inga väderuppgifter tillgängliga. Lägg till en plats med koordinater.',
   'day.weatherFor': 'Prognos för {name}',
   'day.overview': 'Daglig översikt',
@@ -19,10 +19,9 @@ const day: TranslationStrings = {
   'day.checkIn': 'Incheckning',
   'day.checkInUntil': 'Tills',
   'day.checkOut': 'Utcheckning',
+  'day.openStayBooking': 'Öppna bokning',
   'day.confirmation': 'Bekräftelse',
   'day.editAccommodation': 'Redigera boende',
   'day.reservations': 'Bokningar',
-  'day.plan': 'Plan',
-  'day.noPlannedItems': 'Inget planerat för den här dagen ännu',
 };
 export default day;

@@ -1,3 +1,6 @@
+import { ADDON_IDS } from '../../addons';
+import { PhotoProviders } from '../../db/entities/PhotoProviders.entity';
+import type { PhotoProvidersRepository } from '../../db/repositories/PhotoProviders.repository';
 import {
   McpController,
   Tool,
@@ -6,11 +9,10 @@ import {
   ok,
   type McpContext,
 } from '../../nest-mcp';
-import { ADDON_IDS } from '../../addons';
 import { AddonsService } from '../addons/addons.service';
-import { DatabaseService } from '../database/database.service';
 import { ImmichService } from './immich.service';
 import { SynologyService } from './synology.service';
+import { InjectRepository } from '@mikro-orm/nestjs';
 
 import { z } from 'zod';
 
@@ -43,7 +45,8 @@ const SYNOLOGY_DEFAULT_LIMIT = 100;
  * provider counts as on, whatever its row says. Which of the two providers is
  * on is a per-call question, answered by providerRefusal().
  */
-const anyPhotoProviderEnabled = (_ctx: McpContext, self: MemoriesMcp): boolean => self.enabledProviderIds().length > 0;
+const anyPhotoProviderEnabled = async (_ctx: McpContext, self: MemoriesMcp): Promise<boolean> =>
+  (await self.enabledProviderIds()).length > 0;
 
 /**
  * Memories MCP surface: finding photos in a connected Immich or Synology Photos
@@ -69,17 +72,17 @@ export class MemoriesMcp {
   constructor(
     private readonly immich: ImmichService,
     private readonly synology: SynologyService,
-    private readonly db: DatabaseService,
     private readonly addons: AddonsService,
+    @InjectRepository(PhotoProviders) private readonly photoProviders: PhotoProvidersRepository,
   ) {}
 
   /**
    * Public because the `when:` gate above is a module-level function rather than
    * a method, the same reason the addon gates need a public `addons`.
    */
-  enabledProviderIds(): string[] {
-    if (!this.addons.isAddonEnabled(ADDON_IDS.JOURNEY)) return [];
-    return this.db.all<{ id: string }>('SELECT id FROM photo_providers WHERE enabled = 1').map((row) => row.id);
+  async enabledProviderIds(): Promise<string[]> {
+    if (!(await this.addons.isAddonEnabled(ADDON_IDS.JOURNEY))) return [];
+    return await this.photoProviders.listEnabledIds();
   }
 
   /**
@@ -88,10 +91,10 @@ export class MemoriesMcp {
    * disabled provider refuses the same way on both surfaces. The browse routes
    * themselves never checked it, so this only ever narrows what REST allows.
    */
-  private providerRefusal(provider: ProviderId) {
-    const row = this.db.get<{ enabled: number }>('SELECT enabled FROM photo_providers WHERE id = ?', provider);
+  private async providerRefusal(provider: ProviderId) {
+    const row = await this.photoProviders.findEnabled(provider);
     if (!row) return errorResult(`Provider: "${provider}" is not supported`);
-    if (row.enabled !== 1 || !this.addons.isAddonEnabled(ADDON_IDS.JOURNEY))
+    if (row.enabled !== 1 || !(await this.addons.isAddonEnabled(ADDON_IDS.JOURNEY)))
       return errorResult(`Provider: "${provider}" is not enabled, contact server administrator`);
     return null;
   }
@@ -119,10 +122,19 @@ export class MemoriesMcp {
         .describe(
           `Photos per page, at most ${MAX_PAGE_SIZE}. Defaults to ${IMMICH_DEFAULT_SIZE} for Immich and ${SYNOLOGY_DEFAULT_LIMIT} for Synology Photos, as the REST routes do`,
         ),
+      utc_offset_minutes: z
+        .number()
+        .int()
+        .min(-720)
+        .max(840)
+        .optional()
+        .describe(
+          'Which zone the dates are meant in, as minutes east of UTC (600 for UTC+10, -480 for UTC-8). Omitted means they name UTC days. Only Synology Photos needs it; Immich answers by the local capture date stored on each photo',
+        ),
     },
     annotations: TOOL_ANNOTATIONS_OPEN_WORLD_READONLY,
     when: anyPhotoProviderEnabled,
-    access: { group: 'memories', mode: 'read' },
+    access: { group: 'journey', mode: 'read' },
   })
   async searchProviderPhotos(
     {
@@ -131,11 +143,12 @@ export class MemoriesMcp {
       to,
       page,
       size,
-    }: { provider: ProviderId; from?: string; to?: string; page?: number; size?: number },
+      utc_offset_minutes,
+    }: { provider: ProviderId; from?: string; to?: string; page?: number; size?: number; utc_offset_minutes?: number },
     ctx: McpContext,
   ) {
-    const refused = this.providerRefusal(provider);
-    if (refused) return refused;
+    const refused = await this.providerRefusal(provider);
+    if (await refused) return refused;
 
     if (provider === 'immich') {
       // Same coercion the REST route performs on the body before calling.
@@ -155,12 +168,15 @@ export class MemoriesMcp {
     // meaning the same thing for both providers.
     const limit = size && size > 0 ? size : SYNOLOGY_DEFAULT_LIMIT;
     const pageIndex = (page ?? 1) - 1;
+    // Synology stores instants and knows nothing about the caller's zone, so a
+    // date-only bound is a UTC day unless the caller says which one it meant.
     const result = await this.synology.searchSynologyPhotos(
       ctx.userId,
       from,
       to,
       pageIndex > 0 ? pageIndex * limit : 0,
       limit,
+      utc_offset_minutes ?? 0,
     );
     if ('error' in result) return errorResult(result.error.message);
     return ok({ provider, assets: result.data.assets, total: result.data.total, hasMore: result.data.hasMore });
@@ -175,11 +191,11 @@ export class MemoriesMcp {
     },
     annotations: TOOL_ANNOTATIONS_OPEN_WORLD_READONLY,
     when: anyPhotoProviderEnabled,
-    access: { group: 'memories', mode: 'read' },
+    access: { group: 'journey', mode: 'read' },
   })
   async listProviderAlbums({ provider }: { provider: ProviderId }, ctx: McpContext) {
-    const refused = this.providerRefusal(provider);
-    if (refused) return refused;
+    const refused = await this.providerRefusal(provider);
+    if (await refused) return refused;
 
     if (provider === 'immich') {
       const result = await this.immich.listAlbums(ctx.userId);
@@ -192,13 +208,7 @@ export class MemoriesMcp {
     // A Synology album that was shared with the user carries a passphrase, and
     // list_provider_album_photos cannot open it without one. The REST route
     // hands it to the picker for the same reason.
-    // The provider needs a shared-album passphrase, but it is a credential and
-    // must not be copied into MCP tool history. The follow-up service call
-    // resolves a stored passphrase server-side when the caller omits it.
-    return ok({
-      provider,
-      albums: result.data.albums.map(({ passphrase: _passphrase, ...album }) => album),
-    });
+    return ok({ provider, albums: result.data.albums });
   }
 
   @Tool({
@@ -213,19 +223,19 @@ export class MemoriesMcp {
         .min(1)
         .optional()
         .describe(
-          'Optional Synology Photos shared-album passphrase; omit it when the server can resolve the configured album',
+          'Only for a Synology Photos album that was shared with the user: pass back the passphrase list_provider_albums returned for it, otherwise the album cannot be opened',
         ),
     },
     annotations: TOOL_ANNOTATIONS_OPEN_WORLD_READONLY,
     when: anyPhotoProviderEnabled,
-    access: { group: 'memories', mode: 'read' },
+    access: { group: 'journey', mode: 'read' },
   })
   async listProviderAlbumPhotos(
     { provider, album_id, passphrase }: { provider: ProviderId; album_id: string; passphrase?: string },
     ctx: McpContext,
   ) {
-    const refused = this.providerRefusal(provider);
-    if (refused) return refused;
+    const refused = await this.providerRefusal(provider);
+    if (await refused) return refused;
 
     if (provider === 'immich') {
       const result = await this.immich.getAlbumPhotos(ctx.userId, album_id);

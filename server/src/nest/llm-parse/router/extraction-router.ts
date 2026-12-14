@@ -17,12 +17,22 @@
  * flight take minutes on a CPU host. The flat results map into the kitinerary pipeline via the
  * existing `nuExtractToKiReservations` mapper, so nothing downstream changes.
  */
-
-import { normalizeLocalDateTime, parseMeridiemClock } from '@trek/shared';
+import { airportByCode } from '../../airports/airports.contract';
 import type { KiReservation } from '../../booking-import/kitinerary.types';
 import { nuExtractToKiReservations } from '../clients/nuextract';
-import { FLAT_SCHEMA_BY_TYPE, FLAT_TYPES, FLIGHTS_ARRAY_SCHEMA, UNION_SINGLE_SCHEMA, type FlatType, type FlatLike } from './flat-schemas';
+import { parseLenientJson } from '../lenient-json';
+import { failureOutcome, foundOutcome } from '../llm-outcome';
+import {
+  FLAT_SCHEMA_BY_TYPE,
+  FLAT_TYPES,
+  FLIGHTS_ARRAY_SCHEMA,
+  UNION_SINGLE_SCHEMA,
+  type FlatType,
+  type FlatLike,
+} from './flat-schemas';
+import { legDepartureDates, type LegInText } from './leg-dates';
 import { extractEnforced } from './ollama-format.client';
+import { normalizeLocalDateTime, parseMeridiemClock, type LlmParseOutcome } from '@trek/shared';
 
 export interface RouterContext {
   baseUrl: string;
@@ -35,55 +45,227 @@ const TRANSPORT_TYPES: FlatType[] = ['flight', 'train', 'bus', 'ferry'];
 /** Per-type guidance for the single-reservation prompt. `price`/`currency` are the total
  *  paid and its currency on every type; `address` is the venue street address for stays/venues. */
 const TYPE_HINT: Record<FlatType, string> = {
-  flight: 'flight. vehicle_number = flight number, from_code/to_code = IATA codes, times = full ISO, price/currency = total fare.',
-  train: 'train. from_name/to_name = stations, vehicle_number = train number, times = full ISO, price/currency = total fare.',
+  flight:
+    'flight. vehicle_number = flight number, from_code/to_code = IATA codes, times = full ISO, price/currency = total fare.',
+  train:
+    'train. from_name/to_name = stations, vehicle_number = train number, times = full ISO, price/currency = total fare.',
   bus: 'bus. from_name/to_name = stops, times = full ISO, price/currency = total fare.',
   ferry: 'ferry/cruise. from_name/to_name = terminals/ports, times = full ISO, price/currency = total fare.',
   car: 'rental car. operator = the rental company, from_name = pick-up location, to_name = return location (may differ), departure_time = pick-up, arrival_time = return, times = full ISO (24-hour), price/currency = total rental cost.',
-  hotel: 'hotel stay. name = hotel name, address = the hotel street address, checkin_time/checkout_time = full ISO date-time, price/currency = total paid.',
-  restaurant: 'restaurant booking. name = the restaurant, address = its street address, start_time = the reservation date-time as full ISO (24-hour), price/currency = total if shown.',
-  event: 'event/attraction. name = the event/ticket, address = the venue, start_time/end_time = full ISO, price/currency = ticket price.',
+  hotel:
+    'hotel stay. name = hotel name, address = the hotel street address, checkin_time/checkout_time = full ISO date-time, price/currency = total paid.',
+  restaurant:
+    'restaurant booking. name = the restaurant, address = its street address, start_time = the reservation date-time as full ISO (24-hour), price/currency = total if shown.',
+  event:
+    'event/attraction. name = the event/ticket, address = the venue, start_time/end_time = full ISO, price/currency = ticket price.',
 };
 
 /**
- * Keyword → reservation type, so an obvious document skips the costlier union/strong path.
+ * The union prompt for a photo. Text has keywords that pick a type-specific
+ * schema and hint before the call; a photo has none, so the model gets every
+ * type's field meanings at once. Without them qwen3.5:4b read a train ticket
+ * as bare clock times with no stations, and its price as a JSON object inside
+ * the string.
+ */
+const PHOTO_UNION_HINT = [
+  'Pick the correct "type", then fill its fields:',
+  '- flight: vehicle_number = flight number, from_code/to_code = IATA codes.',
+  '- train, bus, ferry: from_name/to_name = stations, stops or ports, vehicle_number = train or line number.',
+  '- car: operator = rental company, from_name = pick-up location, to_name = return location.',
+  '- hotel: name, address, checkin_time/checkout_time.',
+  '- restaurant, event: name, address = the venue, start_time (and end_time).',
+  "Every time is full ISO 'YYYY-MM-DDTHH:MM:00' (a transport uses departure_time/arrival_time).",
+  'price = the total paid as a plain number like 49.00, currency = its ISO 4217 code.',
+].join('\n');
+
+/**
+ * Keyword → reservation type, so an obvious document skips the union schema.
  *
- * Order is the whole rule: the first pattern that matches wins. Lodging used to be
- * tested second, on a group that included "check-in"/"check-out" — words printed on
- * nearly every ferry, train and bus ticket there is — so a ferry ticket came back as
- * a hotel and the user was handed a booking form with no transport type on it
- * (#2076). Transport is tested first now, and the lodging pattern asks for a word
- * that actually names lodging.
+ * A word that names a type is not proof the document IS that type: a hotel
+ * confirmation names the train station and the airport bus, a ferry ticket lists
+ * its cabin as "accommodation". When the first matching pattern decided, transport
+ * sat first in the table (#2076), so a hotel that named a bus came back a bus or
+ * ferry booking, extracted with a schema that has no hotel name, address or dates,
+ * and the import dropped it. So readType only decides alone when the document names
+ * one type. When it names several, the model picks between exactly those.
  *
- * "pick-up"/"drop-off" are gone from the rental pattern for the same reason: they
- * appear on ferry, bus and airport-transfer vouchers. A rental names its rental.
+ * Lodging asks for a word that names lodging, never "check-in"/"check-out" (printed
+ * on nearly every ticket there is), and the rental pattern never "pick-up"/"drop-off"
+ * (printed on ferry, bus and airport-transfer vouchers). A rental names its rental.
  */
 const TYPE_KEYWORDS: [FlatType, RegExp][] = [
-  ['train', /\b(deutsche\s*bahn|bahn|train|railway|\bice\b|\bzug\b|gleis|sncf|trenitalia|renfe)\b/i],
-  ['bus', /\b(flixbus|\bbus\b|coach|omnibus)\b/i],
+  ['train', /\b(deutsche\s*bahn|bahn|train|railway|ice|zug|gleis|sncf|trenitalia|renfe)\b/i],
+  ['bus', /\b(flixbus|bus|coach|omnibus)\b/i],
   ['ferry', /\b(f(?:ä|ae)hre|ferry|cruise|kreuzfahrt|einschiffung)\b/i],
   ['car', /\b(sixt|europcar|hertz|avis|enterprise|mietwagen|rental\s*car|autovermietung|anmietung)\b/i],
-  ['hotel', /\b(hotel|(?:ü|ue)bernachtung|zimmer|room\s*night|lodging|airbnb|b&b|hostel|pension)\b/i],
-  ['restaurant', /\b(restaurant|\btisch\b|table\s*for|men(?:ü|u)|gedeck)\b/i],
-  ['event', /\b(ticket|concert|konzert|veranstaltung|eintritt|admission)\b/i],
+  [
+    'hotel',
+    /\b(hotels?|motel|(?:ü|ue)bernachtung|unterkunft|ferienwohnung|zimmer|room\s*night|lodging|accommodation|apartment|guest\s*house|airbnb|b&b|hostel|pension)\b/i,
+  ],
+  ['restaurant', /\b(restaurant|tisch|table\s*for|men(?:ü|u)|gedeck)\b/i],
 ];
 
-/** The transport half of the table, for the flight gate below. */
-const TRANSPORT_FLAT_TYPES = new Set<FlatType>(['train', 'bus', 'ferry', 'car']);
+/**
+ * "Ticket" is printed on every train, bus and ferry ticket, so the event words
+ * decide only for a document that names no other type at all.
+ */
+const EVENT_KEYWORDS = /\b(ticket|concert|konzert|veranstaltung|eintritt|admission)\b/i;
 
-function detectType(text: string): FlatType | null {
-  for (const [type, re] of TYPE_KEYWORDS) if (re.test(text)) return type;
-  return null;
+/** "Flight", "Flight No.", "Flight #", "Flt", "Flugnummer", "Vol", "Vuelo", ... right before a number. */
+const FLIGHT_NUMBER_LABEL =
+  /\b(?:(?:flight|flt\.?|vol|vuelo|volo|voo|vlucht)(?:[ \t]+(?:number|no\.?|nr\.?|n[º°]))?|(?:hin|rück|rueck)?flug(?:nummer|nr\.?)?)[ \t\r\n:#]*$/i;
+const BOOKING_REFERENCE_LABEL =
+  /\b(?:(?:trip|booking|reservation)[ \t]+(?:id|ref(?:erence)?|code|no\.?|number)|confirmation(?:[ \t]+(?:id|code|number))?|pnr|reference|buchungs(?:code|nummer|referenz)|reservierungsnummer|reiseplan|best(?:ä|ae)tigungs[- \t]?(?:code|nummer))[ \t\r\n:#]*$/i;
+const AIRPORT_PAIR = /\b([A-Z]{3})[ \t]*(?:->|[–—/→-])[ \t]*([A-Z]{3})\b/g;
+/** An airport printed as "Denver, CO (DEN)". */
+const AIRPORT_IN_PARENS = /\(([A-Z]{3})\)/g;
+/** An airport code opening its line: "DEN Denver 6:05 AM". */
+const AIRPORT_AT_LINE_START = /^[ \t]*([A-Z]{3})\b/gm;
+/**
+ * An airline's name between the label and the digits ("Flight: Frontier 1234") or in
+ * place of the label ("Frontier Airlines 1234"). Case-sensitive on purpose: the name is
+ * capitalised, so prose ("flight time 1234") does not read as one.
+ */
+const AIRLINE_NAME_LABEL =
+  /(?:\b(?:[Ff]light|FLIGHT|[Ff]lt)[ \t]*[:#]?[ \t]*[A-Z][a-z]+(?:[ \t]+Air(?:lines?|ways))?|\b[A-Z][a-z]+[ \t]+Air(?:lines?|ways))[ \t]*$/;
+const FLIGHT_CONTEXT = 64;
+/** How far an itinerary block reaches around its flight number for the airports. */
+const LEG_CONTEXT = 200;
+
+/** Itinerary tables may put their route beside or on the line next to the flight number. */
+function hasNearbyAirportPair(before: string, number: string, after: string): boolean {
+  const context = before.split('\n').slice(-2).join('\n') + number + after.split('\n').slice(0, 2).join('\n');
+  for (const [, from, to] of context.matchAll(AIRPORT_PAIR)) {
+    if (from && to && from !== to && airportByCode(from) && airportByCode(to)) return true;
+  }
+  return false;
 }
 
-/** Detect flight numbers (order-preserving, deduped) — also the "is this a flight doc" test. */
-export function detectFlightNumbers(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/\b([A-Z]{2})\s?(\d{2,4})\b/g)) {
-    const fn = `${m[1]}${m[2]}`;
-    if (!out.includes(fn)) out.push(fn);
+/**
+ * A leg block names its airports: as a pair ("DEN-LAS") beside the number, or as two
+ * different known codes in parentheses ("Denver, CO (DEN)" ... "Las Vegas, NV (LAS)")
+ * within the lines around it.
+ */
+function hasNearbyAirports(text: string, start: number, end: number): boolean {
+  const before = text.slice(Math.max(0, start - LEG_CONTEXT), start);
+  const after = text.slice(end, end + LEG_CONTEXT);
+  if (hasNearbyAirportPair(before.slice(-FLIGHT_CONTEXT), text.slice(start, end), after.slice(0, FLIGHT_CONTEXT))) {
+    return true;
   }
-  return out;
+  const around = `${before}\n${after}`;
+  const codes = new Set<string>();
+  for (const pattern of [AIRPORT_IN_PARENS, AIRPORT_AT_LINE_START]) {
+    for (const [, code] of around.matchAll(pattern)) {
+      if (code && airportByCode(code)) codes.add(code);
+    }
+  }
+  return codes.size >= 2;
+}
+
+/** The transport half of the table, for the flight gate in readType. */
+const TRANSPORT_FLAT_TYPES = new Set<FlatType>(['train', 'bus', 'ferry', 'car']);
+
+/**
+ * What the keywords say about a document: the one type it names, or the types it
+ * names, in table order, for the model to choose between. Both empty means it names
+ * none, and the model picks from every type.
+ */
+interface TypeReading {
+  type: FlatType | null;
+  candidates: FlatType[];
+}
+
+/** Read the reservation type off the document's own words; see TYPE_KEYWORDS. */
+function readType(text: string): TypeReading {
+  const named = TYPE_KEYWORDS.filter(([, re]) => re.test(text)).map(([type]) => type);
+  const mentions = flightNumberMentions(text, named.length > 0);
+  if (mentions.length > 0) {
+    // The flight path forces type 'flight' on everything it returns, so it must not
+    // claim another transport booking (#2076). A code alone cannot override a
+    // named non-transport type either: it may be that booking's reference (#3271),
+    // and a hotel prints the guest's arrival flight. One number without an airline
+    // code is that; a flight itinerary prints a number per leg. Where the document
+    // stays unclear, the model picks between the named types and a flight, and a
+    // flight it picks is read again leg by leg (#3327: a rental car upsell in an
+    // airline mail).
+    const transport = named.some((type) => TRANSPORT_FLAT_TYPES.has(type));
+    const legs = new Set(mentions.map((mention) => mention.code)).size;
+    const certain = named.length === 0 || (!transport && (mentions.some((m) => m.airlineCode) || legs >= 2));
+    return certain ? { type: 'flight', candidates: [] } : { type: null, candidates: [...named, 'flight'] };
+  }
+  if (named.length > 1) return { type: null, candidates: named };
+  if (named.length === 1) return { type: named[0], candidates: [] };
+  return { type: EVENT_KEYWORDS.test(text) ? 'event' : null, candidates: [] };
+}
+
+/** One printed flight number: the code it is read as, its bare digits and where it stands. */
+interface FlightNumberMention {
+  code: string;
+  digits: string;
+  index: number;
+  end: number;
+  /** Printed with a two-letter airline code ("LH 400"), the form that has always counted. */
+  airlineCode: boolean;
+}
+
+const withoutLeadingZeros = (digits: string) => digits.replace(/^0+(?=\d)/, '');
+
+/**
+ * Every flight number the text prints, in document order, repeats included.
+ *
+ * A two-letter airline code ("LH 400") is a flight number on its own. Many itineraries
+ * print the number without the airline (Frontier's "Flight 1234", #3327) or with a code
+ * that holds a digit ("F9 1234", "U2 8412"). Digits alone are everywhere in a booking, so
+ * such a number counts only beside a flight label AND the airports of its leg; one with a
+ * digit in its airline code needs one of the two.
+ */
+function flightNumberMentions(text: string, requireDetails: boolean): FlightNumberMention[] {
+  const out: FlightNumberMention[] = [];
+  const accept = (match: RegExpMatchArray, designator: string, digits: string, lettersOnly: boolean) => {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const before = text.slice(Math.max(0, start - FLIGHT_CONTEXT), start);
+    if (BOOKING_REFERENCE_LABEL.test(before)) return;
+    const labelled = FLIGHT_NUMBER_LABEL.test(before) || AIRLINE_NAME_LABEL.test(before);
+    const after = text.slice(end, end + FLIGHT_CONTEXT);
+    // A numeric segment joined by a hyphen usually belongs to a compound reference.
+    // An explicit flight label still allows a number followed by a date.
+    if (!labelled && (/\d-$/.test(before) || /^-\d/.test(after))) return;
+    if (lettersOnly) {
+      if (requireDetails && !labelled && !hasNearbyAirportPair(before, match[0], after)) return;
+    } else if (designator) {
+      if (!labelled && !hasNearbyAirports(text, start, end)) return;
+    } else if (!labelled || !hasNearbyAirports(text, start, end)) return;
+    out.push({
+      code: `${designator}${digits}`,
+      digits: withoutLeadingZeros(digits),
+      index: start,
+      end,
+      airlineCode: lettersOnly,
+    });
+  };
+  // The space between code and digits stays on the line: "7:40 AM\n5678" is a clock and
+  // a flight number, not flight AM5678.
+  for (const match of text.matchAll(/\b([A-Z]{2})[ \t]?(\d{2,4})\b/g)) accept(match, match[1], match[2], true);
+  for (const match of text.matchAll(/\b(?:([A-Z]\d|\d[A-Z])[ \t]?)?(\d{1,4})\b/g)) {
+    accept(match, match[1] ?? '', match[2], false);
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+/** Flight numbers in document order. When another type is named, require evidence beside each code. */
+export function detectFlightNumbers(text: string, requireDetails = false): string[] {
+  return [...new Set(flightNumberMentions(text, requireDetails).map((mention) => mention.code))];
+}
+
+/** Each leg's departure and every place its flight number is printed, matched by its digits. */
+function legsInText(legs: FlatLike[], text: string): LegInText[] {
+  const mentions = flightNumberMentions(text, false);
+  return legs.map((leg) => {
+    const digits = /(\d{1,4})\s*$/.exec(String(leg.vehicle_number ?? ''))?.[1];
+    const own = digits ? withoutLeadingZeros(digits) : undefined;
+    return { departure: leg.departure_time, mentions: mentions.filter((m) => m.digits === own) };
+  });
 }
 
 /**
@@ -167,7 +349,14 @@ export function fixArrivalDate(flat: FlatLike): FlatLike {
   return flat;
 }
 
-const DATE_FIELDS = ['departure_time', 'arrival_time', 'checkin_time', 'checkout_time', 'start_time', 'end_time'] as const;
+const DATE_FIELDS = [
+  'departure_time',
+  'arrival_time',
+  'checkin_time',
+  'checkout_time',
+  'start_time',
+  'end_time',
+] as const;
 
 /**
  * Coerce a date value to ISO 8601. Models occasionally ignore the format instruction and
@@ -196,7 +385,8 @@ function toIso(value: unknown): unknown {
 
 /** Normalize every date-ish field on a flat reservation to ISO before mapping. */
 function normalizeDates(flat: FlatLike): FlatLike {
-  for (const f of DATE_FIELDS) if (f in flat) (flat as Record<string, unknown>)[f] = toIso((flat as Record<string, unknown>)[f]);
+  for (const f of DATE_FIELDS)
+    if (f in flat) (flat as Record<string, unknown>)[f] = toIso((flat as Record<string, unknown>)[f]);
   return flat;
 }
 
@@ -206,28 +396,76 @@ async function extractFlights(text: string, ctx: RouterContext): Promise<FlatLik
     'Extract EVERY flight segment in the document (each flight number is one segment; a round trip has the ' +
     'outbound AND the return legs). vehicle_number = the flight number, from_code/to_code = 3-letter IATA codes, ' +
     "departure_time/arrival_time = full ISO 'YYYY-MM-DDTHH:MM:00' using the date of the section heading each flight is listed under.";
-  const out = await extractEnforced({ baseUrl: ctx.baseUrl, model: ctx.model, apiKey: ctx.apiKey, system, user: `Document:\n${text}`, schema: FLIGHTS_ARRAY_SCHEMA, numPredict: 900 });
-  const legs = Array.isArray((out as { flights?: unknown })?.flights) ? (out as { flights: Record<string, unknown>[] }).flights : [];
-  return legs.map((leg) => fixArrivalDate(normalizeDates({ ...leg, type: 'flight' as FlatType })));
+  const out = await extractEnforced({
+    baseUrl: ctx.baseUrl,
+    model: ctx.model,
+    apiKey: ctx.apiKey,
+    system,
+    user: `Document:\n${text}`,
+    schema: FLIGHTS_ARRAY_SCHEMA,
+    numPredict: 900,
+  });
+  const legs = Array.isArray((out as { flights?: unknown })?.flights)
+    ? (out as { flights: Record<string, unknown>[] }).flights
+    : [];
+  const flats = legs.map((leg): FlatLike => ({ ...leg, type: 'flight' }));
+  // A leg whose model day fails takes the day the document prints beside it (#3327).
+  const days = legDepartureDates(text, legsInText(flats, text));
+  return flats.map((flat, i) => {
+    const departure = days[i];
+    return fixArrivalDate(normalizeDates(departure ? { ...flat, departure_time: departure } : flat));
+  });
 }
 
-/** One enforced call for a single reservation — a type-specific schema when the type is
- *  obvious from keywords, else a union schema the model fills with the type it picks. */
-async function extractSingle(text: string, ctx: RouterContext): Promise<FlatLike> {
-  const known = detectType(text);
+/** The union schema with its type narrowed to the given candidates. */
+function unionSchemaFor(candidates: FlatType[]): Record<string, unknown> {
+  const properties = UNION_SINGLE_SCHEMA.properties as Record<string, unknown>;
+  return { ...UNION_SINGLE_SCHEMA, properties: { ...properties, type: { type: 'string', enum: candidates } } };
+}
+
+/** The union hint for a document that names several types: only those, each with its field meanings. */
+function candidateHint(candidates: FlatType[]): string {
+  return [
+    `Pick the correct "type", one of: ${candidates.join(', ')}. Then fill its fields:`,
+    ...candidates.map((type) => `- ${type}: ${TYPE_HINT[type]}`),
+  ].join('\n');
+}
+
+/** One enforced call for a single reservation — a type-specific schema when the keywords
+ *  name one type, a union narrowed to the named types when they name several, else a
+ *  union over every type that the model fills with the type it picks. */
+async function extractSingle(
+  text: string,
+  ctx: RouterContext,
+  reading: TypeReading,
+  images?: Buffer[],
+): Promise<FlatLike> {
+  const known = reading.type;
   const call = (schema: Record<string, unknown>, hint: string) =>
     extractEnforced({
-      baseUrl: ctx.baseUrl, model: ctx.model, apiKey: ctx.apiKey,
+      baseUrl: ctx.baseUrl,
+      model: ctx.model,
+      apiKey: ctx.apiKey,
       system: `Extract the single reservation from the document into the flat fields. ${hint} Omit any field that is truly absent.`,
-      user: `Document:\n${text}`,
+      user: images?.length ? 'The document is the attached photo.' : `Document:\n${text}`,
       schema,
+      // A photo costs far more prompt tokens than the text of the same page.
+      ...(images?.length ? { images: images.map((image) => image.toString('base64')), numCtx: 16384 } : {}),
     });
 
   if (known) {
     const out = (await call(FLAT_SCHEMA_BY_TYPE[known], `It is a ${TYPE_HINT[known]}`)) ?? {};
     return fixArrivalDate(normalizeDates({ ...out, type: known }));
   }
-  const out = (await call(UNION_SINGLE_SCHEMA, 'Pick the correct "type".')) ?? {};
+  if (reading.candidates.length > 0) {
+    const out = (await call(unionSchemaFor(reading.candidates), candidateHint(reading.candidates))) ?? {};
+    const raw = typeof out.type === 'string' ? out.type.toLowerCase().trim() : '';
+    // A server without grammar enforcement can still answer outside the list. The
+    // document named the candidates, so the first of them is the best reading left.
+    const type = reading.candidates.find((candidate) => candidate === raw) ?? reading.candidates[0];
+    return fixArrivalDate(normalizeDates({ ...out, type }));
+  }
+  const out = (await call(UNION_SINGLE_SCHEMA, images?.length ? PHOTO_UNION_HINT : 'Pick the correct "type".')) ?? {};
   // "I could not tell" used to be written down as "hotel", and a hotel is a
   // booking, so a ferry voucher imported from the Transport tab opened the
   // booking form with no transport type to pick and stayed 'other' (#2076).
@@ -239,9 +477,7 @@ async function extractSingle(text: string, ctx: RouterContext): Promise<FlatLike
   // out loud that the type was guessed. Only here: a valid pick by the model is
   // a real answer, and flagging it would push AI-parsed hotels into the
   // transport form whenever the document never says the word "hotel".
-  const flat: FlatLike = picked
-    ? { ...out, type: picked }
-    : { ...out, type: 'hotel' as FlatType, type_guessed: true };
+  const flat: FlatLike = picked ? { ...out, type: picked } : { ...out, type: 'hotel' as FlatType, type_guessed: true };
   return fixArrivalDate(normalizeDates(flat));
 }
 
@@ -269,32 +505,87 @@ function fillBookingWideFields(flats: Record<string, unknown>[], text: string): 
   });
 }
 
+/** What the router read, and how the reading ended (a failed model call is `[]` with its outcome). */
+interface RoutedExtraction {
+  kiItems: KiReservation[];
+  warnings: string[];
+  outcome: LlmParseOutcome;
+}
+
 /**
  * Run the router on extracted document text and return schema.org KiReservation nodes.
  * Returns `[]` (never throws for content reasons) so the caller degrades gracefully.
  */
-export async function routeExtraction(text: string, ctx: RouterContext): Promise<{ kiItems: KiReservation[]; warnings: string[] }> {
+export async function routeExtraction(text: string, ctx: RouterContext): Promise<RoutedExtraction> {
   const warnings: string[] = [];
 
   // Schicht 1 — exactly one model call.
   let flats: FlatLike[];
   try {
-    // The flight path forces type 'flight' on everything it returns, so it must not
-    // claim a document that already names another kind of transport: a German rail
-    // ticket carries numbers like "IC 2023" or "RE 4711", which the two-letters-plus-
-    // digits test cannot tell from an airline code, and the ticket came back a flight
-    // without detectType ever running (#2076).
-    const named = detectType(text);
-    const looksLikeFlight = detectFlightNumbers(text).length > 0
-      && !(named && TRANSPORT_FLAT_TYPES.has(named));
-    flats = looksLikeFlight ? await extractFlights(text, ctx) : [await extractSingle(text, ctx)];
+    const reading = readType(text);
+    flats = reading.type === 'flight' ? await extractFlights(text, ctx) : [await extractSingle(text, ctx, reading)];
+    // The keywords found no flight number, but the model read a flight: the single
+    // reservation call carries one leg, so a round trip lost its return and the
+    // leg its date. Read it again the way a flight itinerary is read (#3327).
+    if (reading.type !== 'flight' && flats[0]?.type === 'flight') {
+      const legs = await extractFlights(text, ctx);
+      if (legs.length > 0) flats = legs;
+    }
   } catch (err) {
-    return { kiItems: [], warnings: [`AI parsing failed — ${err instanceof Error ? err.message : String(err)}`] };
+    return {
+      kiItems: [],
+      warnings: [`AI parsing failed: ${err instanceof Error ? err.message : String(err)}`],
+      outcome: failureOutcome(err),
+    };
   }
 
   // Schicht 2 — deterministic booking-wide fields the per-call schema doesn't carry.
   fillBookingWideFields(flats, text);
 
-  const kiItems = nuExtractToKiReservations(flats as unknown as Record<string, unknown>[]) as unknown as KiReservation[];
-  return { kiItems, warnings };
+  const kiItems = nuExtractToKiReservations(
+    flats as unknown as Record<string, unknown>[],
+  ) as unknown as KiReservation[];
+  return { kiItems, warnings, outcome: foundOutcome(kiItems) };
+}
+
+/**
+ * The router for a photographed document: one enforced call with the photo
+ * attached, or the pages of a scanned PDF, one image each. There is no text to
+ * spot a flight number or a vendor in, so the model picks the type, and the
+ * booking-wide fields come from its answer alone.
+ */
+export async function routeImageExtraction(images: Buffer[], ctx: RouterContext): Promise<RoutedExtraction> {
+  let flat: FlatLike;
+  try {
+    flat = unwrapPrice(await extractSingle('', ctx, { type: null, candidates: [] }, images));
+  } catch (err) {
+    return {
+      kiItems: [],
+      warnings: [`AI parsing failed: ${err instanceof Error ? err.message : String(err)}`],
+      outcome: failureOutcome(err),
+    };
+  }
+  const kiItems = nuExtractToKiReservations([flat] as unknown as Record<
+    string,
+    unknown
+  >[]) as unknown as KiReservation[];
+  return { kiItems, warnings: [], outcome: foundOutcome(kiItems) };
+}
+
+/**
+ * The price as the amount alone. With no document text to take the total from,
+ * the model's `price` is all there is, and qwen3.5:4b writes it as an object
+ * inside the string (`{"amount": 49.00, "currency": "EUR"}`), which the amount
+ * parser then reads as 4900.
+ */
+function unwrapPrice(flat: FlatLike): FlatLike {
+  if (typeof flat.price !== 'string' || !flat.price.trim().startsWith('{')) return flat;
+  const inner = parseLenientJson(flat.price);
+  if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return flat;
+  const { amount, currency } = inner as { amount?: unknown; currency?: unknown };
+  const out: FlatLike = { ...flat };
+  if (typeof amount === 'number' || typeof amount === 'string') out.price = String(amount);
+  else delete out.price;
+  if (!out.currency && typeof currency === 'string') out.currency = currency;
+  return out;
 }

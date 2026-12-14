@@ -1,12 +1,14 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Criar',
   'common.save': 'Salvar',
   'common.showMore': 'Mostrar mais',
   'common.showLess': 'Mostrar menos',
   'common.cancel': 'Cancelar',
   'common.clear': 'Limpar',
   'common.delete': 'Excluir',
+  'common.remove': 'Remover',
   'common.preview': 'Prévia',
   'common.edit': 'Editar',
   'common.add': 'Adicionar',
@@ -35,7 +37,11 @@ const common: TranslationStrings = {
   'common.rename': 'Renomear',
   'common.discardChanges': 'Descartar alterações',
   'common.discard': 'Descartar',
+  'common.unsavedTitle': 'Descartar suas alterações?',
+  'common.unsavedMessage': 'O que você inseriu aqui ainda não foi salvo.',
+  'common.keepEditing': 'Continuar editando',
   'common.name': 'Nome',
+  'common.title': 'Título',
   'common.email': 'E-mail',
   'common.password': 'Senha',
   'common.saving': 'Salvando...',
@@ -43,38 +49,42 @@ const common: TranslationStrings = {
   'common.expand': 'Expandir',
   'common.collapse': 'Recolher',
   'common.update': 'Atualizar',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Alterar',
   'common.uploading': 'Enviando…',
   'common.backToPlanning': 'Voltar ao planejamento',
-  'common.reset': 'Redefinir',
   'common.copy': 'Copiar',
   'common.copied': 'Copiado',
   'common.justNow': 'agora mesmo',
   'common.hoursAgo': 'há {count}h',
+  'common.hoursAgo.one': 'há {count}h',
   'common.daysAgo': 'há {count}d',
-  'common.datepicker.prevMonth': 'Previous month', // en-fallback
-  'common.datepicker.nextMonth': 'Next month', // en-fallback
-  'common.datepicker.prevYear': 'Previous year', // en-fallback
-  'common.datepicker.nextYear': 'Next year', // en-fallback
-  'common.datepicker.prevYears': 'Previous years', // en-fallback
-  'common.datepicker.nextYears': 'Next years', // en-fallback
-  'common.datepicker.selectMonth': 'Select month', // en-fallback
-  'common.datepicker.selectYear': 'Select year', // en-fallback
-  'common.datepicker.enterManually': 'Enter date manually', // en-fallback
-  'common.datepicker.typeDate': 'Type a date', // en-fallback
-  'common.datepicker.dialog': 'Date picker', // en-fallback
-  'common.datepicker.clearDate': 'Clear date', // en-fallback
-  'common.errorTitle': 'Un dra bennak a zo aet a-dreuz',
-  'common.errorBody': "Al lodenn-mañ eus an arload n'a ket en-dro ken. Hoc'h roadennoù a zo diarvar.",
-  'common.errorPanelTitle': "N'eus ket bet gallet diskwel al lodenn-mañ",
-  'common.errorPanelBody': 'Peurrest ar bajenn a ya en-dro atav.',
-  'common.errorRetry': 'Klask en-dro',
-  'common.errorReload': 'Adkargañ ar bajenn',
-  'common.errorUpdateTitle': 'Un handelv nevez a zo hegerz',
+  'common.daysAgo.one': 'há {count}d',
+  'common.datepicker.prevMonth': 'Mês anterior',
+  'common.datepicker.nextMonth': 'Próximo mês',
+  'common.datepicker.prevYear': 'Ano anterior',
+  'common.datepicker.nextYear': 'Próximo ano',
+  'common.datepicker.prevYears': 'Anos anteriores',
+  'common.datepicker.nextYears': 'Próximos anos',
+  'common.datepicker.selectMonth': 'Selecionar mês',
+  'common.datepicker.selectYear': 'Selecionar ano',
+  'common.datepicker.enterManually': 'Digitar a data manualmente',
+  'common.datepicker.typeDate': 'Digite uma data',
+  'common.datepicker.dialog': 'Seletor de data',
+  'common.datepicker.clearDate': 'Limpar data',
+  'common.errorTitle': 'Algo deu errado',
+  'common.errorBody': 'Esta parte do aplicativo parou de funcionar. Seus dados estão seguros.',
+  'common.errorPanelTitle': 'Não foi possível exibir esta seção',
+  'common.errorPanelBody': 'O restante da página continua funcionando.',
+  'common.errorRetry': 'Tentar novamente',
+  'common.errorReload': 'Recarregar página',
+  'common.errorUpdateTitle': 'Uma nova versão está disponível',
   'common.errorUpdateBody':
-    'TREK a zo bet hizivaet e-pad ma oa digor an ivinell-mañ. Adkargit evit kaout an handelv nevez.',
-  'common.errorPluginTitle': "N'eus ket bet gallet diskwel an enlugellad-mañ",
+    'O TREK foi atualizado enquanto esta aba estava aberta. Recarregue para obter a nova versão.',
+  'common.errorPluginTitle': 'Não foi possível exibir este plugin',
+  'common.needsConnection': 'Isso precisa de conexão. Tente de novo quando o TREK voltar a ficar online.',
+  'common.errorDetails': 'Detalhes',
+  'common.share': 'Compartilhar',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

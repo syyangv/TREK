@@ -3,7 +3,7 @@ import React from 'react';
 import { render, screen, waitFor, act, fireEvent } from '../../tests/helpers/render';
 import { Routes, Route } from 'react-router';
 import { resetAllStores, seedStore } from '../../tests/helpers/store';
-import { buildUser, buildTrip, buildDay, buildPlace, buildAssignment } from '../../tests/helpers/factories';
+import { buildUser, buildTrip, buildDay, buildPlace, buildAssignment, buildReservation } from '../../tests/helpers/factories';
 import { useAuthStore } from '../store/authStore';
 import { useTripStore } from '../store/tripStore';
 import { usePluginStore } from '../store/pluginStore';
@@ -87,10 +87,6 @@ vi.mock('../components/Planner/DayDetailPanel', () => ({
   },
 }));
 
-vi.mock('../components/Memories/MemoriesPanel', () => ({
-  default: () => React.createElement('div', { 'data-testid': 'memories-panel' }),
-}));
-
 vi.mock('../components/Collab/CollabPanel', () => ({
   default: () => React.createElement('div', { 'data-testid': 'collab-panel' }),
 }));
@@ -112,16 +108,12 @@ vi.mock('../components/Files/FileManager', () => ({
   },
 }));
 
-const capturedPackingListPanelProps: { current: Record<string, any> } = { current: {} };
 vi.mock('../components/Budget/CostsPanel', () => ({
   default: () => React.createElement('div', { 'data-testid': 'costs-panel' }),
 }));
 
 vi.mock('../components/Packing/PackingListPanel', () => ({
-  default: (props: Record<string, any>) => {
-    capturedPackingListPanelProps.current = props;
-    return React.createElement('div', { 'data-testid': 'packing-list-panel' });
-  },
+  default: () => React.createElement('div', { 'data-testid': 'packing-list-panel' }),
 }));
 
 vi.mock('../components/Todo/TodoListPanel', () => ({
@@ -154,10 +146,21 @@ vi.mock('../components/Planner/ReservationModal', () => ({
 }));
 
 const capturedConfirmDialogProps: { current: Record<string, any> } = { current: {} };
+// Every dialog the page renders, by title: the page holds several, and the last
+// one rendered is not always the one a case is about. An open one draws its
+// extra content, so a case can read the list it carries.
+interface ConfirmDialogStub {
+  isOpen?: boolean
+  message?: string
+  confirmLabel?: string
+  onConfirm?: () => unknown
+}
+const capturedConfirmDialogsByTitle: { current: Record<string, ConfirmDialogStub> } = { current: {} };
 vi.mock('../components/shared/ConfirmDialog', () => ({
   default: (props: Record<string, any>) => {
     capturedConfirmDialogProps.current = props;
-    return null;
+    capturedConfirmDialogsByTitle.current[String(props.title)] = props as ConfirmDialogStub;
+    return props.isOpen ? React.createElement('div', { 'data-testid': 'confirm-dialog' }, props.children) : null;
   },
 }));
 
@@ -175,6 +178,24 @@ vi.mock('../components/Trips/TripMembersModal', () => ({
     capturedTripMembersModalProps.current = props;
     return null;
   },
+}));
+
+// The road-trip rail. It captures its props so a case can drive its handlers.
+type RoadtripSidebarStubProps = { onOpenBooking?: (reservationId: number) => void; canEditBookings?: boolean };
+const capturedRoadtripSidebarProps: { current: RoadtripSidebarStubProps } = { current: {} };
+vi.mock('../components/Roadtrip/RoadtripSidebar', () => ({
+  default: (props: RoadtripSidebarStubProps) => {
+    capturedRoadtripSidebarProps.current = props;
+    return React.createElement('div', { 'data-testid': 'roadtrip-sidebar' });
+  },
+}));
+
+vi.mock('../components/Roadtrip/RoadtripCorridorPanel', () => ({
+  default: () => React.createElement('div', { 'data-testid': 'roadtrip-corridor-panel' }),
+}));
+
+vi.mock('../components/Roadtrip/RoadtripLimitsCard', () => ({
+  default: () => null,
 }));
 
 // Configurable usePlaceSelection mock — lets tests set a specific selected place
@@ -252,12 +273,13 @@ beforeEach(() => {
   capturedPlaceFormModalProps.current = {};
   capturedReservationModalProps.current = {};
   capturedConfirmDialogProps.current = {};
+  capturedConfirmDialogsByTitle.current = {};
   capturedDayDetailPanelProps.current = {};
   capturedTripFormModalProps.current = {};
   capturedTripMembersModalProps.current = {};
   capturedFileManagerProps.current = {};
   capturedPlaceInspectorProps.current = {};
-  capturedPackingListPanelProps.current = {};
+  capturedRoadtripSidebarProps.current = {};
   seedStore(useAuthStore, { isAuthenticated: true, user: buildUser() });
 });
 
@@ -279,7 +301,7 @@ describe('TripPlannerPage', () => {
   });
 
   describe('FE-PAGE-PLANNER-002: Loading state shown while loadTrip in progress', () => {
-    it('shows loading animation when isLoading is true', () => {
+    it('shows loading animation when isLoading is true', async () => {
       seedStore(useTripStore, {
         trip: null,
         isLoading: true,
@@ -293,8 +315,9 @@ describe('TripPlannerPage', () => {
 
       renderPlannerPage(99);
 
-      // Loading state: shows the trip-open loading splash
-      expect(screen.getByTestId('trip-loading-splash')).toBeInTheDocument();
+      // A quick open shows nothing but the page's ground; a slow one gets the splash.
+      expect(screen.queryByTestId('trip-loading-splash')).not.toBeInTheDocument();
+      expect(await screen.findByTestId('trip-loading-splash', {}, { timeout: 2000 })).toBeInTheDocument();
     });
   });
 
@@ -385,7 +408,7 @@ describe('TripPlannerPage', () => {
       renderPlannerPage(15);
 
       await waitFor(() => {
-        expect(mockUseTripWebSocket).toHaveBeenCalledWith(15);
+        expect(mockUseTripWebSocket).toHaveBeenCalledWith(15, expect.any(Function));
       });
     });
   });
@@ -420,7 +443,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const bookingsTab = await screen.findByTitle('Bookings');
+      const bookingsTab = await screen.findByRole('button', { name: 'Bookings' });
       fireEvent.click(bookingsTab);
 
       await waitFor(() => {
@@ -433,7 +456,7 @@ describe('TripPlannerPage', () => {
     it('shows PackingListPanel after clicking the Lists tab with packing addon enabled', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'packing', type: 'packing' }] })
+          HttpResponse.json({ addons: [{ id: 'packing', type: 'trip', enabled: true }] })
         )
       );
 
@@ -447,14 +470,12 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const listsTab = await screen.findByTitle('Lists');
+      const listsTab = await screen.findByRole('button', { name: 'Lists' });
       fireEvent.click(listsTab);
 
       await waitFor(() => {
         expect(screen.getByTestId('packing-list-panel')).toBeInTheDocument();
       });
-
-      expect(capturedPackingListPanelProps.current.view).toBe('personal');
     });
   });
 
@@ -462,7 +483,7 @@ describe('TripPlannerPage', () => {
     it('shows CostsPanel after clicking the Costs tab with budget addon enabled', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'budget', type: 'budget' }] })
+          HttpResponse.json({ addons: [{ id: 'budget', type: 'trip', enabled: true }] })
         )
       );
 
@@ -476,7 +497,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const costsTab = await screen.findByTitle('Costs');
+      const costsTab = await screen.findByRole('button', { name: 'Costs' });
       fireEvent.click(costsTab);
 
       await waitFor(() => {
@@ -489,7 +510,7 @@ describe('TripPlannerPage', () => {
     it('shows FileManager after clicking the Files tab with documents addon enabled', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'documents', type: 'documents' }] })
+          HttpResponse.json({ addons: [{ id: 'documents', type: 'trip', enabled: true }] })
         )
       );
 
@@ -503,7 +524,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const filesTab = await screen.findByTitle('Files');
+      const filesTab = await screen.findByRole('button', { name: 'Files' });
       fireEvent.click(filesTab);
 
       await waitFor(() => {
@@ -513,13 +534,10 @@ describe('TripPlannerPage', () => {
   });
 
   describe('FE-PAGE-PLANNER-014: Collab tab renders CollabPanel', () => {
-    it('hides Collab tab when trip has no companions even if collab addon is enabled', async () => {
+    it('shows CollabPanel after clicking the Collab tab with collab addon enabled', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'collab', type: 'collab' }] })
-        ),
-        http.get('/api/trips/:id/members', () =>
-          HttpResponse.json({ owner: buildUser({ id: 1, username: 'alice' }), members: [] })
+          HttpResponse.json({ addons: [{ id: 'collab', type: 'trip', enabled: true }] })
         )
       );
 
@@ -533,89 +551,8 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      expect(screen.queryByTitle('Collab')).not.toBeInTheDocument();
-    });
-
-    it('shows CollabPanel after clicking the Collab tab with collab addon enabled and companions present', async () => {
-      server.use(
-        http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'collab', type: 'collab' }] })
-        ),
-        http.get('/api/trips/:id/members', () =>
-          HttpResponse.json({
-            owner: buildUser({ id: 1, username: 'alice' }),
-            members: [buildUser({ id: 2, username: 'bob' })],
-          })
-        )
-      );
-
-      vi.useFakeTimers();
-
-      seedTripStore({ id: 42 });
-
-      renderPlannerPage(42);
-
-      act(() => { vi.runAllTimers(); });
-
-      vi.useRealTimers();
-
-      const collabTab = await screen.findByTitle('Collab');
+      const collabTab = await screen.findByRole('button', { name: 'Collab' });
       fireEvent.click(collabTab);
-
-      await waitFor(() => {
-        expect(screen.getByTestId('collab-panel')).toBeInTheDocument();
-      });
-    });
-
-    it('evicts saved collab tab to plan when loaded trip has no companions', async () => {
-      sessionStorage.setItem('trip-tab-42', 'collab');
-      server.use(
-        http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'collab', type: 'collab' }] })
-        ),
-        http.get('/api/trips/:id/members', () =>
-          HttpResponse.json({ owner: buildUser({ id: 1, username: 'alice' }), members: [] })
-        )
-      );
-
-      vi.useFakeTimers();
-
-      seedTripStore({ id: 42 });
-
-      renderPlannerPage(42);
-
-      act(() => { vi.runAllTimers(); });
-
-      vi.useRealTimers();
-
-      await waitFor(() => {
-        expect(sessionStorage.getItem('trip-tab-42')).toBe('plan');
-      });
-    });
-
-    it('preserves saved collab tab when loaded trip has companions', async () => {
-      sessionStorage.setItem('trip-tab-42', 'collab');
-      server.use(
-        http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'collab', type: 'collab' }] })
-        ),
-        http.get('/api/trips/:id/members', () =>
-          HttpResponse.json({
-            owner: buildUser({ id: 1, username: 'alice' }),
-            members: [buildUser({ id: 2, username: 'bob' })],
-          })
-        )
-      );
-
-      vi.useFakeTimers();
-
-      seedTripStore({ id: 42 });
-
-      renderPlannerPage(42);
-
-      act(() => { vi.runAllTimers(); });
-
-      vi.useRealTimers();
 
       await waitFor(() => {
         expect(screen.getByTestId('collab-panel')).toBeInTheDocument();
@@ -635,7 +572,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const bookingsTab = await screen.findByTitle('Bookings');
+      const bookingsTab = await screen.findByRole('button', { name: 'Bookings' });
       fireEvent.click(bookingsTab);
 
       await waitFor(() => {
@@ -668,6 +605,30 @@ describe('TripPlannerPage', () => {
       await waitFor(() => {
         expect(sidebarContainer).toHaveStyle('opacity: 0');
       });
+    });
+  });
+
+  describe('FE-PAGE-PLANNER-016b: both plan view panel tabs say whether their panel is open', () => {
+    it('gives the left and right tab aria-expanded and a focus ring, and flips it when a panel closes', async () => {
+      vi.useFakeTimers();
+      seedTripStore({ id: 42 });
+      renderPlannerPage(42);
+      act(() => { vi.runAllTimers(); });
+      vi.useRealTimers();
+
+      await waitFor(() => {
+        expect(screen.getAllByRole('button', { name: 'Collapse' })).toHaveLength(2);
+      });
+      for (const tab of screen.getAllByRole('button', { name: 'Collapse' })) {
+        expect(tab).toHaveAttribute('aria-expanded', 'true');
+        expect(tab).toHaveClass('focus-visible:outline');
+      }
+
+      const rightTab = screen.getAllByRole('button', { name: 'Collapse' })[1];
+      fireEvent.click(rightTab);
+      await waitFor(() => expect(rightTab).toHaveAttribute('aria-expanded', 'false'));
+      expect(rightTab).toHaveAccessibleName('Places');
+      expect(rightTab).toHaveClass('focus-visible:outline');
     });
   });
 
@@ -704,7 +665,7 @@ describe('TripPlannerPage', () => {
     it('shows TodoListPanel after switching to the Todo subtab inside Lists', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'packing', type: 'packing' }] })
+          HttpResponse.json({ addons: [{ id: 'packing', type: 'trip', enabled: true }] })
         )
       );
 
@@ -719,7 +680,7 @@ describe('TripPlannerPage', () => {
       vi.useRealTimers();
 
       // Navigate to the Lists tab first
-      const listsTab = await screen.findByTitle('Lists');
+      const listsTab = await screen.findByRole('button', { name: 'Lists' });
       fireEvent.click(listsTab);
 
       // Find the Todo subtab button inside ListsContainer and click it
@@ -1037,10 +998,8 @@ describe('TripPlannerPage', () => {
       vi.useFakeTimers();
 
       const place = buildPlace({ id: 1, trip_id: 42, lat: 48.8566, lng: 2.3522 });
-      const { day } = seedTripStore({ id: 42 });
-      const assignment = buildAssignment({ id: 10, day_id: day.id, place });
-      seedStore(useTripStore, { places: [place], assignments: { [String(day.id)]: [assignment] } } as any);
-      server.use(http.put('/api/trips/42/assignments/10/time', () => HttpResponse.json({})));
+      seedTripStore({ id: 42 });
+      seedStore(useTripStore, { places: [place] } as any);
 
       renderPlannerPage(42);
 
@@ -1054,10 +1013,7 @@ describe('TripPlannerPage', () => {
 
       // Set editingPlace via captured props (uses the inline lambda that calls setEditingPlace)
       await act(async () => {
-        capturedDayPlanSidebarProps.current.onEditPlace?.(place, assignment.id);
-      });
-      await waitFor(() => {
-        expect(capturedPlaceFormModalProps.current.assignmentId).toBe(assignment.id);
+        capturedDayPlanSidebarProps.current.onEditPlace?.(place, null);
       });
 
       // Now onSave uses the edit path (editingPlace is set)
@@ -1137,7 +1093,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const bookingsTab = await screen.findByTitle('Bookings');
+      const bookingsTab = await screen.findByRole('button', { name: 'Bookings' });
       fireEvent.click(bookingsTab);
 
       await waitFor(() => {
@@ -1354,7 +1310,7 @@ describe('TripPlannerPage', () => {
       vi.useRealTimers();
 
       // Navigate to Bookings tab so ReservationsPanel is rendered
-      const bookingsTab = await screen.findByTitle('Bookings');
+      const bookingsTab = await screen.findByRole('button', { name: 'Bookings' });
       fireEvent.click(bookingsTab);
 
       await waitFor(() => {
@@ -1437,7 +1393,7 @@ describe('TripPlannerPage', () => {
     it('calls FileManager onUpload/onDelete/onUpdate to cover inline lambda bodies', async () => {
       server.use(
         http.get('/api/addons', () =>
-          HttpResponse.json({ addons: [{ id: 'documents', type: 'documents' }] })
+          HttpResponse.json({ addons: [{ id: 'documents', type: 'trip', enabled: true }] })
         )
       );
 
@@ -1451,7 +1407,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const filesTab = await screen.findByTitle('Files');
+      const filesTab = await screen.findByRole('button', { name: 'Files' });
       fireEvent.click(filesTab);
 
       await waitFor(() => {
@@ -1486,7 +1442,7 @@ describe('TripPlannerPage', () => {
 
       vi.useRealTimers();
 
-      const bookingsTab = await screen.findByTitle('Bookings');
+      const bookingsTab = await screen.findByRole('button', { name: 'Bookings' });
       fireEvent.click(bookingsTab);
 
       await waitFor(() => {
@@ -1529,11 +1485,11 @@ describe('TripPlannerPage', () => {
 
       // the plugin tab is present, the replaced Transports tab is not (the splash
       // screen holds the page for 1.5s, so give the query room)
-      const pluginTab = await screen.findByTitle('Transit Pro', {}, { timeout: 4000 });
+      const pluginTab = await screen.findByRole('button', { name: 'Transit Pro' }, { timeout: 4000 });
       expect(pluginTab).toBeInTheDocument();
-      expect(screen.queryByTitle('Transports')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Transports' })).not.toBeInTheDocument();
       // an unreplaced core tab stays reachable
-      expect(screen.getByTitle('Bookings')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Bookings' })).toBeInTheDocument();
     });
 
     it('a saved session tab that a plugin replaced resets to plan once plugins load', async () => {
@@ -1662,9 +1618,9 @@ describe('TripPlannerPage', () => {
       });
 
       // The mobile portal buttons are rendered to document.body.
-      // The "Plan" tab button has title="Plan"; the mobile portal button does not.
+      // The "Plan" tab button carries aria-label="Plan"; the portal button does not.
       const mobilePlanBtn = Array.from(document.body.querySelectorAll('button')).find(
-        b => b.textContent === 'Plan' && !b.getAttribute('title'),
+        b => b.textContent === 'Plan' && !b.getAttribute('aria-label'),
       );
 
       if (mobilePlanBtn) {
@@ -1706,7 +1662,7 @@ describe('TripPlannerPage', () => {
 
       // "Places" tab doesn't exist; the mobile portal "Places" button has no title
       const mobilePlacesBtn = Array.from(document.body.querySelectorAll('button')).find(
-        b => b.textContent === 'Places' && !b.getAttribute('title'),
+        b => b.textContent === 'Places' && !b.getAttribute('aria-label'),
       );
 
       if (mobilePlacesBtn) {
@@ -1745,7 +1701,7 @@ describe('TripPlannerPage', () => {
 
       // Open the mobile Plan portal via the bottom-nav Plan button (selector mirrors FE-PAGE-PLANNER-049).
       const mobilePlanBtn = Array.from(document.body.querySelectorAll('button')).find(
-        b => b.textContent === 'Plan' && !b.getAttribute('title'),
+        b => b.textContent === 'Plan' && !b.getAttribute('aria-label'),
       );
       expect(mobilePlanBtn).toBeTruthy();
       await act(async () => { fireEvent.click(mobilePlanBtn!); });
@@ -1767,47 +1723,6 @@ describe('TripPlannerPage', () => {
       // Pre-fix: collapses to 1 (setMobileSidebarOpen(null) destroyed scroll container).
       // Post-fix: stays at 2, browser preserves scrollTop on the living DOM node.
       expect(screen.getAllByTestId('day-plan-sidebar').length).toBe(2);
-
-      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
-    });
-  });
-
-  describe('FE-PAGE-PLANNER-052: mobile day-context place editor keeps Assignment identity', () => {
-    it('passes the mobile Assignment ID into PlaceFormModal so Time Slot fields remain available', async () => {
-      vi.useFakeTimers();
-      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 375 });
-
-      const place = buildPlace({ id: 1, trip_id: 42, lat: 48.8566, lng: 2.3522 });
-      const { day } = seedTripStore({ id: 42 });
-      const assignment = buildAssignment({ id: 10, day_id: day.id, place, order_index: 0 });
-      seedStore(useTripStore, {
-        places: [place],
-        assignments: { [String(day.id)]: [assignment] },
-      } as any);
-
-      renderPlannerPage(42);
-      act(() => { vi.runAllTimers(); });
-      vi.useRealTimers();
-
-      await waitFor(() => {
-        expect(screen.getByTestId('day-plan-sidebar')).toBeInTheDocument();
-      });
-      const mobilePlanButton = Array.from(document.body.querySelectorAll('button')).find(
-        button => button.textContent === 'Plan' && !button.getAttribute('title'),
-      );
-      expect(mobilePlanButton).toBeTruthy();
-      await act(async () => { fireEvent.click(mobilePlanButton!); });
-
-      await waitFor(() => {
-        expect(screen.getAllByTestId('day-plan-sidebar')).toHaveLength(2);
-      });
-      await act(async () => {
-        capturedDayPlanSidebarProps.current.onEditPlace?.(place, assignment.id);
-      });
-      await waitFor(() => {
-        expect(capturedPlaceFormModalProps.current.assignmentId).toBe(assignment.id);
-        expect(capturedPlaceFormModalProps.current.isMobile).toBe(true);
-      });
 
       Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1024 });
     });
@@ -1844,6 +1759,137 @@ describe('TripPlannerPage', () => {
       await act(async () => {
         capturedDayPlanSidebarProps.current.onExpandedDaysChange?.(new Set([day.id]));
       });
+    });
+  });
+
+  describe('FE-PAGE-PLANNER-053: Deleting a day from the reorder dialog', () => {
+    it('asks with the list of what goes with the day, then deletes through the store', async () => {
+      vi.useFakeTimers();
+      seedTripStore({ id: 42 });
+      const deleteDay = vi.fn().mockResolvedValue(undefined);
+      const harbour = buildDay({ id: 902, trip_id: 42, day_number: 2, date: null, title: 'Harbour day' });
+      useTripStore.setState({
+        days: [buildDay({ id: 901, trip_id: 42, day_number: 1, date: null }), harbour],
+        dayNotes: {},
+        deleteDay,
+      });
+
+      renderPlannerPage(42);
+      act(() => { vi.runAllTimers(); });
+      vi.useRealTimers();
+      await waitFor(() => {
+        expect(screen.getByTestId('day-plan-sidebar')).toBeInTheDocument();
+      });
+
+      // The sidebar hands the reorder dialog its delete action; no question is open until it is used.
+      expect(typeof capturedDayPlanSidebarProps.current.onDeleteDay).toBe('function');
+      expect(capturedDayPlanSidebarProps.current.deleteDayQuestion).toBeNull();
+
+      await act(async () => { capturedDayPlanSidebarProps.current.onDeleteDay(harbour.id); });
+
+      // The question goes to the reorder dialog, which asks it in place of its
+      // list; the page stacks no second dialog on top of it.
+      await waitFor(() => {
+        expect(capturedDayPlanSidebarProps.current.deleteDayQuestion?.dayId).toBe(harbour.id);
+      });
+      expect(capturedConfirmDialogsByTitle.current['Delete Harbour day?']).toBeUndefined();
+      const question = capturedDayPlanSidebarProps.current.deleteDayQuestion;
+      expect(question.title).toBe('Delete Harbour day?');
+      expect(question.lines.map((l: { text: string }) => l.text)).toContain('Day titles and descriptions: 1');
+
+      await act(async () => { question.onConfirm(); });
+      expect(deleteDay).toHaveBeenCalledWith(42, harbour.id);
+      await waitFor(() => {
+        expect(capturedDayPlanSidebarProps.current.deleteDayQuestion).toBeNull();
+      });
+    });
+  });
+
+  describe('FE-PAGE-PLANNER-054: Adding the next date from the reorder dialog', () => {
+    it('hands the sidebar the planner add controls, whose dated add goes through the store', async () => {
+      vi.useFakeTimers();
+      seedTripStore({ id: 42 });
+      const appendDatedDay = vi.fn().mockResolvedValue({ id: 903, date: '2025-06-06' });
+      useTripStore.setState({
+        trip: buildTrip({ id: 42, start_date: '2025-06-01', end_date: '2025-06-05' }),
+        days: [buildDay({ id: 901, trip_id: 42, day_number: 1, date: '2025-06-01' })],
+        appendDatedDay,
+      });
+
+      renderPlannerPage(42);
+      act(() => { vi.runAllTimers(); });
+      vi.useRealTimers();
+      await waitFor(() => {
+        expect(screen.getByTestId('day-plan-sidebar')).toBeInTheDocument();
+      });
+
+      const { dayAdd } = capturedDayPlanSidebarProps.current;
+      expect(dayAdd).toMatchObject({ nextDate: '2025-06-06', blocked: null, datedBlocked: null, busy: false });
+      await act(async () => { dayAdd.onAddDated(); });
+      expect(appendDatedDay).toHaveBeenCalledWith(42);
+      await waitFor(() => {
+        expect(capturedDayPlanSidebarProps.current.dayAdd.busy).toBe(false);
+      });
+    });
+  });
+
+  describe('FE-PAGE-PLANNER-052: Road trip mode opens a booking the way the day plan does (#2428)', () => {
+    // The rail is mounted only with the addon on and the mode on for this trip; the
+    // road-trip hooks then read their own endpoints, answered empty here.
+    const enterRoadtrip = () => {
+      server.use(
+        http.get('/api/addons', () => HttpResponse.json({ addons: [{ id: 'roadtrip', type: 'trip', enabled: true }] })),
+        http.get('/api/trips/42/roadtrip/vias', () => HttpResponse.json({ vias: [], tracks: [] })),
+        http.get('/api/trips/42/roadtrip/preferences', () => HttpResponse.json({ tripId: 42, preferences: {} })),
+      );
+      sessionStorage.setItem('trip-roadtrip-42', '1');
+    };
+
+    it('a flight and a table both open the booking detail, and its Edit opens their editors', async () => {
+      enterRoadtrip();
+      server.use(http.get('/api/view-contributions/:view/:tripId', () => HttpResponse.json({ contributions: [] })));
+      vi.useFakeTimers();
+      seedTripStore({ id: 42 });
+      const flight = buildReservation({ id: 70, trip_id: 42, type: 'flight', title: 'LH 2020' });
+      const table = buildReservation({ id: 11, trip_id: 42, type: 'restaurant', title: 'Tisch Bullerei' });
+      seedStore(useTripStore, { reservations: [flight, table] });
+
+      renderPlannerPage(42);
+
+      act(() => { vi.runAllTimers(); });
+
+      vi.useRealTimers();
+
+      await waitFor(() => {
+        expect(screen.getByTestId('roadtrip-sidebar')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('day-plan-sidebar')).not.toBeInTheDocument();
+
+      // Without this the rail cannot tell a chip that opens from one that does not, and
+      // every table and ticket becomes a button that no-ops.
+      expect(capturedRoadtripSidebarProps.current.canEditBookings).toBe(true);
+
+      // A terminal row, a ride pill or a booking chip shows the booking first, as the
+      // day plan does; the editor is behind its Edit.
+      act(() => { capturedRoadtripSidebarProps.current.onOpenBooking?.(70); });
+      expect(await screen.findByRole('dialog', { name: 'LH 2020' })).toBeInTheDocument();
+      expect(capturedReservationModalProps.current.isOpen).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'LH 2020' })).not.toBeInTheDocument());
+
+      act(() => { capturedRoadtripSidebarProps.current.onOpenBooking?.(11); });
+      expect(await screen.findByRole('dialog', { name: 'Tisch Bullerei' })).toBeInTheDocument();
+      expect(capturedReservationModalProps.current.isOpen).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+      await waitFor(() => {
+        expect(capturedReservationModalProps.current.isOpen).toBe(true);
+      });
+      expect(capturedReservationModalProps.current.reservation).toMatchObject({ id: 11 });
+      expect(screen.queryByRole('dialog', { name: 'Tisch Bullerei' })).not.toBeInTheDocument();
+
+      // A booking the trip does not hold opens nothing.
+      act(() => { capturedRoadtripSidebarProps.current.onOpenBooking?.(999); });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
   });
 });

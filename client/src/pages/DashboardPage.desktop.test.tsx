@@ -1,4 +1,3 @@
-import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { render, screen, fireEvent, waitFor, within } from '../../tests/helpers/render';
@@ -68,6 +67,8 @@ beforeEach(() => {
   installMatchMedia();
   resetAllStores();
   seedStore(useAuthStore, { isAuthenticated: true, user: buildUser() });
+  // The currency tool waits for the saved pair (#3009); the page renders with settings in place.
+  useSettingsStore.setState({ isLoaded: true });
   usePluginStore.setState({ plugins: [], loaded: true });
   onlyTrips([TRIP]);
   stats({ totalTrips: 3, totalDays: 21, totalPlaces: 9, totalDistanceKm: 0, countries: [] });
@@ -203,7 +204,10 @@ describe('DashboardPage (desktop)', () => {
     // Only the unconfirmed one is marked.
     const pending = container.querySelectorAll('.upc-pending');
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toHaveTextContent('Pending');
+    // A letter on the type icon's corner, the word as its name and tooltip.
+    expect(pending[0]).toHaveTextContent(/^P$/);
+    expect(pending[0]).toHaveAttribute('aria-label', 'Pending');
+    expect(pending[0].closest('.upc-type')).not.toBeNull();
   });
 
   it('FE-PAGE-DESKDASH-009: the currency tool converts and swaps the pair', async () => {
@@ -347,10 +351,10 @@ describe('DashboardPage (desktop)', () => {
     render(<DashboardPage />);
     await waitFor(() => expect(screen.getAllByText('Paris Adventure').length).toBeGreaterThan(0));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Subscribe to all trips calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subscribe to all trips' }));
     const description = await screen.findByText(/One calendar feed for all your active trips/);
 
-    fireEvent.click((description.parentElement as HTMLElement).querySelector('button') as HTMLElement);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
 
     await waitFor(() =>
       expect(screen.queryByText(/One calendar feed for all your active trips/)).not.toBeInTheDocument());

@@ -9,15 +9,29 @@
  * MUST NOT import any privileged server module (db, config, websocket). Its only
  * imports are the pure protocol + SDK.
  */
-
-import path from 'node:path';
-import net from 'node:net';
-import dns from 'node:dns';
-import dgram from 'node:dgram';
-import { createRequire } from 'node:module';
-import { createPluginContext, definePlugin, PLUGIN_API_VERSION, type ChildTransport, type PluginContext, type PluginDefinition } from './plugin-sdk';
-import { isBlockedIp, makeHostAllow, classifyConnect, unwrapConnectArgs, dgramSendTarget, dgramConnectTarget } from './egress-policy';
 import type { Envelope, RpcError } from '../protocol/envelope';
+import {
+  makeHostAllow,
+  guardSocketConnect,
+  guardDnsLookup,
+  guardDatagramCall,
+  dgramSendTarget,
+  dgramConnectTarget,
+} from './egress-policy';
+import {
+  createPluginContext,
+  definePlugin,
+  PLUGIN_API_VERSION,
+  type ChildTransport,
+  type PluginContext,
+  type PluginDefinition,
+} from './plugin-sdk';
+
+import dgram from 'node:dgram';
+import dns from 'node:dns';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+import path from 'node:path';
 
 const pluginId = process.argv[2] || process.env.TREK_PLUGIN_ID || 'unknown';
 const pluginDir = process.argv[3] || '';
@@ -33,8 +47,7 @@ let seq = 0;
 // Capture the raw IPC write ONCE, before installIpcGuard() locks `process.send`
 // to a throwing stub. The transport keeps sending through this closure; plugin
 // code no longer has any path to the channel. See installIpcGuard().
-const realSend: (msg: Envelope) => void =
-  typeof process.send === 'function' ? process.send.bind(process) : () => {};
+const realSend: (msg: Envelope) => void = typeof process.send === 'function' ? process.send.bind(process) : () => {};
 function send(msg: Envelope): void {
   realSend(msg);
 }
@@ -79,6 +92,31 @@ function installSdkInjection(requirePlugin: NodeJS.Require): void {
   };
 }
 
+/**
+ * The function names one hook object carries, inherited ones included: a hook written
+ * as a class instance keeps its methods on the prototype, and the dispatch below finds
+ * them there, so this has to as well.
+ *
+ * Read off the property descriptors, so no getter of the plugin's runs here, and any
+ * failure (a revoked Proxy, say) reports no functions rather than failing the load: a
+ * plugin that loaded before this report existed must still load.
+ */
+function functionsOf(impl: unknown): string[] {
+  if (!impl || typeof impl !== 'object') return [];
+  const names = new Set<string>();
+  try {
+    for (let o: object | null = impl; o && o !== Object.prototype; o = Object.getPrototypeOf(o) as object | null) {
+      for (const key of Object.getOwnPropertyNames(o)) {
+        if (key !== 'constructor' && typeof Object.getOwnPropertyDescriptor(o, key)?.value === 'function')
+          names.add(key);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return [...names];
+}
+
 // True once the plugin has loaded successfully. A subsequent async throw is then a
 // runtime crash (supervisor restarts with backoff), not a load failure — so we don't
 // send 'load-error' after activation, which the supervisor treats as a terminal disable.
@@ -104,7 +142,11 @@ async function boot(config: Record<string, unknown>): Promise<void> {
     // the manifest.
     const routes = (def.routes ?? []).map((r, i) => ({ i, method: r.method, path: r.path, auth: r.auth !== false }));
     const jobs = (def.jobs ?? []).map((j) => ({ id: j.id, schedule: j.schedule }));
-    const hooks = Object.keys((def.hooks ?? {}) as Record<string, unknown>);
+    const hookImpls = (def.hooks ?? {}) as Record<string, unknown>;
+    const hooks = Object.keys(hookImpls);
+    // Which functions each hook answers to, so the host can leave a plugin out of an
+    // optional one (searchProvider.suggest) instead of calling it into an error.
+    const hookFns = Object.fromEntries(hooks.map((h) => [h, functionsOf(hookImpls[h])]));
     const events = (def.events ?? []).map((e) => e.on);
     // Inter-plugin surface: the callable exports this plugin implements, and the
     // other-plugin events it subscribes to (so the host can route fan-out).
@@ -114,7 +156,11 @@ async function boot(config: Record<string, unknown>): Promise<void> {
     // synchronous: the host never asks the child what tools it has, it
     // intersects this with the signed manifest.
     const mcpTools = (def.hooks?.mcpToolProvider?.tools ?? []).filter((t) => typeof t === 'string');
-    send({ k: 'evt', topic: 'loaded', data: { routes, jobs, hooks, events, exports: exportNames, subscriptions, mcpTools } });
+    send({
+      k: 'evt',
+      topic: 'loaded',
+      data: { routes, jobs, hooks, hookFns, events, exports: exportNames, subscriptions, mcpTools },
+    });
     activated = true; // past load: a later async throw is a runtime CRASH, not a load failure
     // An immediate first heartbeat confirms liveness without waiting a full interval.
     send({ k: 'evt', topic: 'heartbeat', data: { rss: process.memoryUsage().rss } });
@@ -290,7 +336,7 @@ process.on('message', (raw: unknown) => {
  * THIS process and shares the global `process`, so without this it could bypass
  * the SDK entirely and talk to the host directly:
  *  - `process.send(...)` — forge lifecycle/RPC envelopes (fake `loaded`/`heartbeat`,
- *    or a `req` carrying another invocation's `_inv` to act as that user).
+ *    or a `req` naming another invocation's `_inv`).
  *  - `process.on('message', ...)` — eavesdrop on every host→child `req`/`res`
  *    (other invocations' request bodies, user objects, DB results).
  *  - `process.removeAllListeners('message')` — kill the trusted handler and hijack.
@@ -308,6 +354,13 @@ process.on('message', (raw: unknown) => {
  * lock in installEgressGuard: same `Object.defineProperty(..., writable:false,
  * configurable:false)` idiom, same "already locked" swallow. This is a JS-level
  * defense-in-depth layer; in prod the OS `--permission` model is the real jail.
+ *
+ * It is not what keeps one invocation from acting as another's user. Plugin code
+ * shares this process with the SDK, so it can learn every invocation id the child
+ * holds (a kept ctx, a wrapped `process.emit`) and write a frame to the channel's
+ * file descriptor directly. The host answers that instead: a child that can act as a
+ * user runs the invocations of one identity at a time, and an id it no longer runs
+ * acts as no user (see InvocationGate in the supervisor).
  *
  * MUST run once, before the plugin module is required.
  */
@@ -331,9 +384,9 @@ function installIpcGuard(): void {
   // NOTE: we intentionally do NOT lock `process.channel`/`process._channel`.
   // Node's own outbound send (`realSend`, the bound original) reads the pipe
   // handle back off `process`, so overriding it to `undefined` breaks the
-  // legitimate transport (verified: child→host RPC hangs). Without a working
-  // `process.send`, framing raw IPC through the handle directly is impractical,
-  // so leaving it readable costs nothing.
+  // legitimate transport (verified: child→host RPC hangs). A plugin can still
+  // write a raw frame to the handle's file descriptor; the host treats such a
+  // frame like any other call from the plugin (see the header comment).
 
   // Inbound: the trusted 'message' listener is already installed. Forbid the
   // plugin adding/removing/replacing a 'message' listener so it can't eavesdrop
@@ -344,8 +397,14 @@ function installIpcGuard(): void {
   const GUARDED = new Set(['message', 'internalMessage']);
   const ee = process as unknown as Record<string, (...a: unknown[]) => unknown>;
   const emitterMethods = [
-    'on', 'addListener', 'prependListener', 'once', 'prependOnceListener',
-    'off', 'removeListener', 'removeAllListeners',
+    'on',
+    'addListener',
+    'prependListener',
+    'once',
+    'prependOnceListener',
+    'off',
+    'removeListener',
+    'removeAllListeners',
   ] as const;
   for (const m of emitterMethods) {
     const real = ee[m].bind(process);
@@ -391,6 +450,14 @@ function installIpcGuard(): void {
 function installEgressGuard(egress: string[]): void {
   const allowed = makeHostAllow(egress);
   const blockPrivate = (process.env.TREK_PLUGIN_ALLOW_PRIVATE_EGRESS ?? '').toLowerCase() !== 'on';
+  const apply = Reflect.apply;
+  const isIP = net.isIP;
+  const networkPolicy = {
+    allowed,
+    refuse: (host: string) => new Error(`egress: ${host} is not in the plugin's declared hosts`),
+    isIp: (host: string) => isIP(host) !== 0,
+    blockPrivate,
+  };
 
   // The wrappers below are the ONLY egress choke point (the OS --permission model
   // does not restrict the network). Deny the low-level escape hatch a plugin could
@@ -400,16 +467,21 @@ function installEgressGuard(egress: string[]): void {
   for (const name of ['binding', '_linkedBinding'] as const) {
     try {
       Object.defineProperty(process, name, {
-        value: () => { throw new Error(`egress: process.${name} is disabled for plugins`); },
-        writable: false, configurable: false,
+        value: () => {
+          throw new Error(`egress: process.${name} is disabled for plugins`);
+        },
+        writable: false,
+        configurable: false,
       });
-    } catch { /* already locked / non-configurable */ }
+    } catch {
+      /* already locked / non-configurable */
+    }
   }
 
   const realFetch = globalThis.fetch;
   if (typeof realFetch === 'function') {
     globalThis.fetch = ((input: unknown, init?: unknown) => {
-      const url = typeof input === 'string' ? input : (input as { url?: string })?.url ?? String(input);
+      const url = typeof input === 'string' ? input : ((input as { url?: string })?.url ?? String(input));
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^\[/, '').replace(/\]$/, '');
@@ -421,100 +493,28 @@ function installEgressGuard(egress: string[]): void {
     }) as typeof fetch;
   }
 
-  // Capture the real resolvers before we patch the dns module below, so the
-  // connect guard keeps resolving even though direct dns.* calls get gated.
-  const realLookup = dns.lookup.bind(dns);
-
-  // A DNS lookup that refuses to resolve a name to a blocked address; injected
-  // into every hostname connect so the socket only ever reaches a vetted IP.
-  const guardedLookup = (
-    hostname: string,
-    options: unknown,
-    cb: (err: Error | null, address?: unknown, family?: number) => void,
-  ): void => {
-    const opts = typeof options === 'function' ? {} : options;
-    if (typeof options === 'function') cb = options as typeof cb;
-    realLookup(hostname, opts as dns.LookupOptions, (err, address, family) => {
-      if (err) return cb(err, address as unknown, family);
-      const list = Array.isArray(address) ? address : [{ address: address as string }];
-      for (const a of list) {
-        if (blockPrivate && isBlockedIp((a as { address: string }).address)) {
-          return cb(new Error(`egress: ${hostname} resolves to a blocked address (${(a as { address: string }).address})`));
-        }
-      }
-      cb(null, address as unknown, family);
-    });
-  };
-
+  const guardedLookup = guardDnsLookup(dns.lookup.bind(dns), blockPrivate);
   const proto = net.Socket.prototype as unknown as { connect: (...a: unknown[]) => unknown };
-  const realConnect = proto.connect;
-  proto.connect = function (this: unknown, ...rawArgs: unknown[]): unknown {
-    // Node hands the pre-normalised [options, cb] array in as a single argument on the
-    // net.connect() path (undici uses it for plain HTTP). Work from the unwrapped list,
-    // or the rebuild below spreads an array into {0: options, 1: cb} and Node rejects it.
-    const args = unwrapConnectArgs(rawArgs);
-    const target = classifyConnect(args, (s) => net.isIP(s) !== 0);
-    if (target.kind === 'local') {
-      // A unix-socket / named-pipe connect is a host-local pivot — a malicious plugin
-      // could reach docker.sock or a local DB socket, exactly what the private-IP block
-      // exists to stop, and Node's --permission model doesn't gate socket connects.
-      // Refuse it under the SAME policy: blocked by default, allowed only when the
-      // operator explicitly opted into private egress.
-      if (blockPrivate) throw new Error(`egress: connecting to a local socket/pipe (${target.host}) is not allowed`);
-      return realConnect.apply(this, rawArgs);
-    }
-    if (!allowed(target.host)) {
-      throw new Error(`egress: ${target.host} is not in the plugin's declared hosts`);
-    }
-    if (target.kind === 'literal-ip') {
-      if (blockPrivate && isBlockedIp(target.host)) {
-        throw new Error(`egress: ${target.host} is a blocked address`);
-      }
-      return realConnect.apply(this, rawArgs);
-    }
-    // Hostname: inject the resolving guard. Preserve an existing lookup by
-    // wrapping the args' options object.
-    const first = args[0];
-    const options = first && typeof first === 'object' ? { ...(first as object) } : { host: target.host, port: args[0] };
-    (options as { lookup?: unknown }).lookup = guardedLookup;
-    const rest = first && typeof first === 'object' ? args.slice(1) : args.slice(typeof args[1] === 'string' ? 2 : 1);
-    return realConnect.call(this, options, ...rest);
-  };
-
-  // Refuse an outbound UDP target the plugin never declared, or a private one.
-  // A null target means "no explicit address" (connected remote / localhost
-  // default) — the connect wrapper below already vetted connected sockets.
-  const guardDatagram = (host: string | null): void => {
-    if (host === null) return;
-    if (!allowed(host)) throw new Error(`egress: ${host} is not in the plugin's declared hosts`);
-    if (blockPrivate && net.isIP(host) !== 0 && isBlockedIp(host)) {
-      throw new Error(`egress: ${host} is a blocked address`);
-    }
-  };
+  proto.connect = guardSocketConnect(proto.connect, { ...networkPolicy, lookup: guardedLookup });
   const dgramProto = dgram.Socket.prototype as unknown as {
     send: (...a: unknown[]) => unknown;
     connect: (...a: unknown[]) => unknown;
   };
-  const realSend = dgramProto.send;
-  dgramProto.send = function (this: unknown, ...args: unknown[]): unknown {
-    guardDatagram(dgramSendTarget(args));
-    return realSend.apply(this, args);
-  };
-  const realDgramConnect = dgramProto.connect;
-  dgramProto.connect = function (this: unknown, ...args: unknown[]): unknown {
-    guardDatagram(dgramConnectTarget(args));
-    return realDgramConnect.apply(this, args);
-  };
+  dgramProto.send = guardDatagramCall(dgramProto.send, dgramSendTarget, networkPolicy);
+  dgramProto.connect = guardDatagramCall(dgramProto.connect, dgramConnectTarget, networkPolicy);
   // A dgram HOSTNAME target is resolved via the socket's `lookup` before the packet
   // is sent; force the IP-vetting guardedLookup so a declared name that resolves to
   // a private/metadata address is refused (the TCP path's rebind backstop, for UDP).
   const injectLookup = (arg: unknown): { type?: unknown; lookup: unknown } =>
     typeof arg === 'string' ? { type: arg, lookup: guardedLookup } : { ...(arg as object), lookup: guardedLookup };
-  const dgramApi = dgram as unknown as { createSocket: (...a: unknown[]) => unknown; Socket: new (o?: unknown, cb?: unknown) => unknown };
+  const dgramApi = dgram as unknown as {
+    createSocket: (...a: unknown[]) => unknown;
+    Socket: new (o?: unknown, cb?: unknown) => unknown;
+  };
   const realCreateSocket = dgramApi.createSocket;
   dgramApi.createSocket = function (this: unknown, ...args: unknown[]): unknown {
     args[0] = injectLookup(args[0]);
-    return realCreateSocket.apply(this, args);
+    return apply(realCreateSocket, this, args);
   };
   // Also cover `new dgram.Socket(...)`, which bypasses createSocket entirely.
   const RealDgramSocket = dgramApi.Socket;
@@ -525,7 +525,11 @@ function installEgressGuard(egress: string[]): void {
 
   // Lock the wrapped choke points so a plugin can't restore the originals.
   const lock = (obj: object, key: string, value: unknown) => {
-    try { Object.defineProperty(obj, key, { value, writable: false, configurable: false }); } catch { /* noop */ }
+    try {
+      Object.defineProperty(obj, key, { value, writable: false, configurable: false });
+    } catch {
+      /* noop */
+    }
   };
   lock(proto, 'connect', proto.connect);
   lock(dgramProto, 'send', dgramProto.send);
@@ -533,36 +537,64 @@ function installEgressGuard(egress: string[]): void {
   lock(dgramApi as unknown as object, 'createSocket', dgramApi.createSocket);
   lock(dgramApi as unknown as object, 'Socket', GuardedDgramSocket);
 
+  const processApi = process as unknown as Record<string, unknown>;
+  const ownPid = process.pid;
+  for (const name of ['kill', '_kill']) {
+    const signalProcess = processApi[name];
+    if (typeof signalProcess !== 'function') continue;
+    lock(process, name, (pid: unknown, signal: unknown) => {
+      if (pid !== ownPid) throw new Error('plugins cannot signal other processes');
+      return apply(signalProcess, process, [pid, signal]);
+    });
+  }
+  lock(process, '_debugProcess', () => {
+    throw new Error('plugins cannot debug other processes');
+  });
+
   // Gate the dns resolver family: a forward lookup for an undeclared name is a
   // DNS-tunnel exfiltration channel even when no socket is ever opened. The name
   // itself must be a declared host. Covers the callback module fns, the promise
   // API, and per-Resolver instances (which share Resolver.prototype).
   const DNS_METHODS = [
-    'lookup', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCaa', 'resolveCname',
-    'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa', 'resolveSrv', 'resolveTxt',
+    'lookup',
+    'resolve',
+    'resolve4',
+    'resolve6',
+    'resolveAny',
+    'resolveCaa',
+    'resolveCname',
+    'resolveMx',
+    'resolveNaptr',
+    'resolveNs',
+    'resolvePtr',
+    'resolveSoa',
+    'resolveSrv',
+    'resolveTxt',
   ];
   const gateDnsMethods = (obj: Record<string, unknown> | undefined): void => {
     if (!obj) return;
     for (const name of DNS_METHODS) {
       const real = obj[name];
       if (typeof real !== 'function') continue;
-      obj[name] = function (this: unknown, hostname: unknown, ...rest: unknown[]): unknown {
+      lock(obj, name, function (this: unknown, hostname: unknown, ...rest: unknown[]): unknown {
         if (typeof hostname === 'string' && !allowed(hostname)) {
           const err = new Error(`egress: DNS lookup for ${hostname} is not in the plugin's declared hosts`);
           const cb = rest.find((a) => typeof a === 'function') as ((e: Error) => void) | undefined;
           if (cb) return cb(err); // callback API
           return Promise.reject(err); // promise API (dns.promises / Resolver)
         }
-        return (real as (...a: unknown[]) => unknown).call(this, hostname, ...rest);
-      };
+        return apply(real, this, [hostname, ...rest]);
+      });
     }
   };
   gateDnsMethods(dns as unknown as Record<string, unknown>);
   gateDnsMethods(dns.promises as unknown as Record<string, unknown>);
   const resolverProto = (dns as unknown as { Resolver?: { prototype: Record<string, unknown> } }).Resolver?.prototype;
   gateDnsMethods(resolverProto);
-  const promisesResolverProto = (dns.promises as unknown as { Resolver?: { prototype: Record<string, unknown> } })?.Resolver?.prototype;
+  const promisesResolverProto = (dns.promises as unknown as { Resolver?: { prototype: Record<string, unknown> } })
+    ?.Resolver?.prototype;
   gateDnsMethods(promisesResolverProto);
+  syncBuiltinESMExports();
 }
 
 // Ask the host for the init payload (instance config), then wait for it.

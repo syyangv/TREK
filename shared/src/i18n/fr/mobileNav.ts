@@ -4,6 +4,10 @@ const mobileNav: TranslationStrings = {
   'mobileNav.journeySub': 'Carnet de voyage',
   'mobileNav.collectionsSub': 'Lieux enregistrés',
   'mobileNav.more': 'Plus',
+  'mobileNav.navigation': 'Navigation', // same-as-en
+  'mobileNav.railSettings': 'Paramètres',
+  'mobileNav.railAdmin': 'Admin', // same-as-en
+  'mobileNav.railCollections': 'Mes lieux',
 };
 
 export default mobileNav;

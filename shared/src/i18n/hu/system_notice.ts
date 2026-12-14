@@ -9,16 +9,17 @@ const system_notice: TranslationStrings = {
   'system_notice.welcome_v1.highlight_plan': 'Napi útvonalak minden utazáshoz',
   'system_notice.welcome_v1.highlight_share': 'Együttműködés utazótársakkal',
   'system_notice.welcome_v1.highlight_offline': 'Mobilon offline is működik',
-  'system_notice.dev_test_modal.title': '[Dev] Test notice',
-  'system_notice.dev_test_modal.body': 'This is a dev-only test notice.',
+  'system_notice.dev_test_modal.title': '[Dev] Teszt értesítés',
+  'system_notice.dev_test_modal.body': 'Ez egy csak fejlesztői teszt értesítés.',
   'system_notice.thank_you_support.title': 'Köszönöm, hogy a TREK-et használod',
   'system_notice.thank_you_support.body':
     'Gyors köszönet, hogy telepítetted a TREK-et — őszintén sokat jelent.\n\nEgyedül fejlesztek, és a szabadidőmben építem a TREK-et. Egy kis eszközként indult, csak a saját utazásaimhoz, és azóta őszintén lenyűgöz a közösség támogatása és érdeklődése. A TREK sok szívvel készül a részemről — de annak a sok csodálatos külső közreműködőnek is köszönhetően, akik segítettek formálni.\n\n**A TREK nyílt forráskódú és teljesen ingyenes — és ez örökre így is marad. Nincsenek fizetős csomagok, nincsenek előfizetések, nincs semmi átverés. Ígérem.**\n\nHa a TREK hasznos számodra, és szeretnéd támogatni a fejlesztését, egy kis kávé őszintén segít, hogy tovább építhessem — semmi nyomás, de minden csésze átsegít a késő éjszakákon.\n\nKöszönöm, hogy itt vagy.\n\n— Maurice',
   'system_notice.thank_you_support.highlight_opensource': '100% nyílt forráskódú a GitHubon',
   'system_notice.thank_you_support.highlight_free': 'Örökre ingyenes — soha semmi fizetős csomag',
   'system_notice.thank_you_support.highlight_community': 'A közösséggel együtt épült',
-  'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
+  'system_notice.thank_you_support.cta_bmc': 'Vegyél nekem egy kávét',
   'system_notice.thank_you_support.cta_kofi': 'Támogass a Ko-fi-n',
+  'system_notice.thank_you_support.cta_patreon': 'Havonta a Patreonon',
   'system_notice.pager.prev': 'Előző értesítés',
   'system_notice.pager.next': 'Következő értesítés',
   'system_notice.pager.counter': '{current} / {total}',
@@ -54,40 +55,42 @@ const system_notice: TranslationStrings = {
   'system_notice.v3014_whitespace_collision.title': 'Szükséges beavatkozás: felhasználói fiókütközés',
   'system_notice.v3014_whitespace_collision.body':
     'A 3.0.14-es frissítés egy vagy több felhasználónév- vagy e-mail-ütközést észlelt, amelyeket a tárolt értékek elején vagy végén lévő szóközök okoztak. Az érintett fiókok automatikusan át lettek nevezve. Ellenőrizze a szervernaplókat a **[migration] WHITESPACE COLLISION** kezdetű soroknál a felülvizsgálatot igénylő fiókok azonosításához.',
-  'system_notice.release_400.eyebrow': 'Frissítés telepítve',
-  'system_notice.release_400.tag': 'Kiadás',
-  'system_notice.release_400.headline': 'A TREK eddigi legnagyobb kiadása.',
-  'system_notice.release_400.intro':
-    'A TREK kap egy telefont és egy könyvet. Ezt tizenkilencen írták — és nagyjából százötven bejelentett hiba ment vele.',
-  'system_notice.release_400.feature_mobile_title': 'A TREK mobilon',
-  'system_notice.release_400.feature_mobile_body':
-    'Minden 768px alatt már saját felület — üveg dokk, saját panelek, saját utazástervező. Nyisd meg a TREK-et a telefonodon.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'A Journey PDF fotókönyv-tervezővé vált. Megszerkeszti a könyvet, ha kéred, aztán félreáll.',
-  'system_notice.release_400.feature_vacay_title': 'A Vacay megtanulja a többit',
-  'system_notice.release_400.feature_vacay_body':
-    'Fél napok, csúsztatott és rugalmas napok, iskolai szünetek a naptárban — és szabadságév, aminek nem kell januárban kezdődnie.',
-  'system_notice.release_400.feature_places_title': 'Helyek megmutatkoznak, fájlok költöznek',
-  'system_notice.release_400.feature_places_body':
-    'Képek és leírás maguktól kitöltődnek, mielőtt mentenél egy helyet. A feltöltéseidnek pedig már nem kell azon a lemezen lakniuk, amin a TREK fut.',
-  'system_notice.release_400.footnote':
-    'És ez négy közülük. A 4.0.0 több száz további változást hoz, a Collections-től és az Atlastól az egész alatta futó szerverig.',
-  'system_notice.release_400.note_eyebrow': 'Egy szó a fejlesztőtől',
-  'system_notice.release_400.note_title': 'Köszönöm, hogy a TREK-et használod.',
-  'system_notice.release_400.note_body':
-    'A TREK egy kis eszközként indult a saját utazásaimhoz, a szabadidőmben írva. Ma is az: esték, hétvégék, a teljes állás melletti órák.\n\nEgy ideig csak én voltam. Már nem — ezt a kiadást tizenkilencen szállították, és több ezren érkeztetek csillagokkal, issue-kkal, fordításokkal és pull requestekkel. Mindegyikért hálás vagyok.',
-  'system_notice.release_400.promise_label': 'Az ígéret',
-  'system_notice.release_400.promise_text':
-    'A TREK nyílt forráskódú oldala ingyenes marad, örökre. Nincsenek fizetős csomagok, nincsenek előfizetések, nincs átverés. Ígérem.',
-  'system_notice.release_400.note_body_after':
-    'A 4.0.0 heteknyi késő éjszakába került — egy telefonos felület, egy könyvtervező, egy szerverköltözés, java része éjfél és kettő között írva. Nem panasz: szeretem építeni. Csak az őszinte válasz arra, hogyan születik ekkora kiadás egy szabadidős projektből.',
-  'system_notice.release_400.note_closing': 'Köszönöm, hogy itt vagy.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'A támogatás tartja életben — szerverek, domainek, és a késő éjszakák, amikből ilyen kiadások lesznek. Ha a TREK ér neked valamit, egy kávé a legközvetlenebb módja, hogy tovább menjen.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Támogass a Ko-fi-n',
+  'system_notice.release_notes.eyebrow': 'Frissítés telepítve',
+  'system_notice.release_notes.headline': 'A helyeid, a világod, a történeteid.',
+  'system_notice.release_notes.intro':
+    'A gyűjteményekből Helyeim lett, az utazásaid egy földgömbön forognak, az útinaplóid pedig most már olvasókra is találhatnak.',
+  'system_notice.release_notes.features_label': 'A fő újdonságok',
+  'system_notice.release_notes.features_aside': 'És ez még nem minden',
+  'system_notice.release_notes.feature_places_title': 'Minden hely egy könyvtárban',
+  'system_notice.release_notes.feature_places_body':
+    'Helyek az összes utazásodból és listádból, jegyzetekkel, látogatásokkal és fotókkal. A duplikátumok visszavonható módon egyesülnek.',
+  'system_notice.release_notes.feature_atlas_title': 'Az Atlaszod egy 3D földgömbön',
+  'system_notice.release_notes.feature_atlas_body':
+    'Repülőútvonalak a foglalásaidból, régiók, jelvények és egy idővonal arról, hol jártál.',
+  'system_notice.release_notes.feature_journey_title': 'Útinaplók az olvasóidnak',
+  'system_notice.release_notes.feature_journey_body':
+    'Nyilvános linkek jelszóval és lejárattal, megtekintésszámláló és vendéghozzászólások.',
+  'system_notice.release_notes.footnote':
+    'Ezen túl MapLibre térképek, PostgreSQL 19, megújult alkalmazás telefonon és asztali gépen, valamint 19 biztonsági javítás.',
+  'system_notice.release_notes.notes_label': 'Kiadási jegyzetek',
+  'system_notice.release_notes.note_eyebrow': 'Egy szó a fejlesztőtől',
+  'system_notice.release_notes.note_title': 'Miattad építem tovább a TREK-et.',
+  'system_notice.release_notes.note_body':
+    'A TREK egy kis eszközként indult a saját utazásaimhoz, munka után készítettem. Szinte minden, amit ma használsz, késő este, hétvégén vagy vonaton született, egy teljes munkaidős állás mellett, és gyakran azon tűnődtem, hogy vajon valaki egyáltalán megnyitja-e.',
+  'system_notice.release_notes.promise_label': 'Az ígéret',
+  'system_notice.release_notes.promise_lead': 'A TREK ingyenes marad, örökre.',
+  'system_notice.release_notes.promise_text':
+    'Minden funkció, minden frissítés, mindenkinek. Nincsenek fizetős csomagok, nincsenek előfizetések, nincs átverés.',
+  'system_notice.release_notes.note_body_after':
+    'Aztán megjöttetek ti, ezrével: csillagokkal, hibajelentésekkel, fordításokkal és olyan emberek pull requestjeivel, akiket sosem ismertem. Még mindig nem tűnik teljesen valóságosnak.',
+  'system_notice.release_notes.note_closing': 'Köszönöm, hogy itt vagy. Maurice',
+  'system_notice.release_notes.support_label': 'Általad válik lehetővé',
+  'system_notice.release_notes.support_lead': 'A TREK csak az adományoknak köszönhetően létezik.',
+  'system_notice.release_notes.support_text':
+    'Ezekből fizetem a szervereket, és ezek adják az időt, hogy tovább építsem. Már egyetlen kávé is segít, hogy a TREK mindenkinek ingyenes maradjon.',
+  'system_notice.release_notes.cta_bmc': 'Vegyél nekem egy kávét',
+  'system_notice.release_notes.cta_kofi': 'Támogass a Ko-fi-n',
+  'system_notice.release_notes.cta_patreon': 'Havonta a Patreonon',
+  'system_notice.release_notes.apps_title': 'A TREK már a telefonodon is ott van',
 };
 export default system_notice;

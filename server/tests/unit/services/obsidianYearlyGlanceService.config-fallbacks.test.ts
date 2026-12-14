@@ -1,3 +1,5 @@
+import { loadObsidianPublicHolidaysForYear } from '../../../src/nest/common/obsidianYearlyGlanceService';
+
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const { vaultPath } = vi.hoisted(() => {
@@ -7,13 +9,11 @@ const { vaultPath } = vi.hoisted(() => {
   return { vaultPath: fs.mkdtempSync(path.join(os.tmpdir(), 'trek-obsidian-config-fallback-')) };
 });
 
-vi.mock('../../../src/config', () => ({
-  OBSIDIAN_VAULT_PATH: vaultPath,
-  OBSIDIAN_DAILY_NOTES_FOLDER: '',
-  OBSIDIAN_DAILY_NOTES_FORMAT: 'YYYY-MM-DD',
-}));
-
-import { loadObsidianPublicHolidaysForYear } from '../../../src/nest/common/obsidianYearlyGlanceService';
+// The Obsidian paths come from app-config now, read per call: the environment
+// the suite pins is the configuration the service sees.
+vi.stubEnv('OBSIDIAN_VAULT_PATH', vaultPath);
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FOLDER', '');
+vi.stubEnv('OBSIDIAN_DAILY_NOTES_FORMAT', 'YYYY-MM-DD');
 
 const fs = require('node:fs') as typeof import('node:fs');
 

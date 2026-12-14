@@ -1,11 +1,14 @@
+import { normalizeBookDocument } from './book-normalize';
 import {
+  MAX_BOOK_LAYOUTS,
   MAX_SPREAD_ELEMENTS,
+  bookLayoutSchema,
   bookBadgeElementSchema,
   bookIconElementSchema,
+  bookMapElementSchema,
   bookSpreadSchema,
   bookStatsElementSchema,
   bookTextElementSchema,
-  normalizeBookDocument,
 } from './book.schema';
 
 import { describe, expect, it } from 'vitest';
@@ -153,6 +156,44 @@ describe('the figures a stats element carries', () => {
   });
 });
 
+describe('the layouts a book keeps (#2316)', () => {
+  const layout = (over: Record<string, unknown> = {}) => ({
+    id: 'l1',
+    name: 'Two up',
+    pageWidth: 210,
+    pageHeight: 210,
+    elements: [text({ id: 'a' })],
+    ...over,
+  });
+
+  it('is optional, so a document from before reads unchanged', () => {
+    expect(normalizeBookDocument(doc([text()])).layouts).toBeUndefined();
+  });
+
+  it('reads a layout back with its defaults', () => {
+    const out = normalizeBookDocument({ ...doc([]), layouts: [layout()] });
+    expect(out.layouts).toEqual([
+      expect.objectContaining({ id: 'l1', name: 'Two up', role: 'inner', background: null }),
+    ]);
+  });
+
+  it('drops a layout it cannot read and keeps the book and the others', () => {
+    const out = normalizeBookDocument({
+      ...doc([text({ id: 'kept' })]),
+      layouts: [layout({ id: 'bad', name: '' }), layout({ id: 'good' })],
+    });
+    expect(out.spreads[0]!.elements.map((el) => el.id)).toEqual(['kept']);
+    expect(out.layouts!.map((l) => l.id)).toEqual(['good']);
+  });
+
+  it('refuses more layouts than the cap in one parse, and keeps the first ones on salvage', () => {
+    const many = Array.from({ length: MAX_BOOK_LAYOUTS + 2 }, (_, i) => layout({ id: `l${i}` }));
+    expect(bookLayoutSchema.array().max(MAX_BOOK_LAYOUTS).safeParse(many).success).toBe(false);
+    const out = normalizeBookDocument({ ...doc([unreadable]), layouts: many });
+    expect(out.layouts).toHaveLength(MAX_BOOK_LAYOUTS);
+  });
+});
+
 describe('normalizeBookDocument', () => {
   it('keeps the nine elements it can read when the tenth is from another version', () => {
     const nine = Array.from({ length: 9 }, (_, i) => text({ id: `t${i + 1}`, text: `line ${i + 1}` }));
@@ -239,5 +280,44 @@ describe('MAX_SPREAD_ELEMENTS', () => {
     expect(bookSpreadSchema.safeParse({ id: 's1', elements: many(MAX_SPREAD_ELEMENTS + 1) }).success).toBe(false);
     expect(bookSpreadSchema.safeParse({ id: 's1', parked: many(MAX_SPREAD_ELEMENTS) }).success).toBe(true);
     expect(bookSpreadSchema.safeParse({ id: 's1', parked: many(MAX_SPREAD_ELEMENTS + 1) }).success).toBe(false);
+  });
+});
+
+describe('what a map is of and shows (revision 12)', () => {
+  const frame = { x: 0, y: 0, w: 100, h: 80 };
+  const map = (over: Record<string, unknown> = {}) =>
+    bookMapElementSchema.parse({ id: 'm', kind: 'map', frame, ...over });
+
+  it('leaves the fields out of a map saved before them, so its scope can still be read off what it holds', () => {
+    const old = map();
+    for (const key of ['view', 'stop', 'country', 'dayDate', 'coastDetail']) expect(old).not.toHaveProperty(key);
+  });
+
+  it('keeps null as said, and a view across the antimeridian as one box', () => {
+    expect(map({ view: null, stop: null, country: null, dayDate: null, coastDetail: null })).toMatchObject({
+      view: null,
+      stop: null,
+      country: null,
+      dayDate: null,
+      coastDetail: null,
+    });
+    const fiji = { west: 176, south: -20, east: 185, north: -15 };
+    expect(map({ view: fiji }).view).toEqual(fiji);
+    expect(map({ stop: { lat: 1, lng: 2 } }).stop).toEqual({ entryId: null, lat: 1, lng: 2 });
+  });
+
+  it('drops a field that does not read rather than the map, and so rather than the book', () => {
+    const odd = map({
+      view: { west: 20, south: 0, east: 10, north: 5 },
+      stop: { lat: 200, lng: 0 },
+      country: 'ISL',
+      dayDate: '1.7.2026',
+      coastDetail: 'very',
+    });
+    for (const key of ['view', 'stop', 'country', 'dayDate', 'coastDetail']) {
+      expect(odd[key as keyof typeof odd], key).toBeUndefined();
+    }
+    expect(map({ view: { west: -180, south: -10, east: 540, north: 10 } }).view).toBeUndefined();
+    expect(map({ view: { west: -170, south: -10, east: 190, north: 10 } }).view).toMatchObject({ east: 190 });
   });
 });

@@ -9,8 +9,9 @@ import { useTripStore } from '../../../../src/store/tripStore'
 import type { Accommodation, Assignment, Day, DayNote, Reservation } from '../../../../src/types'
 import { resetAllStores, seedStore } from '../../../helpers/store'
 import { act, fireEvent, render, screen, waitFor } from '../../../helpers/render'
+import { isBlurred } from '../../../helpers/bookingCodeBlur'
 
-// FE-MOB-DAYSH-001 to FE-MOB-DAYSH-028
+// FE-MOB-DAYSH-001 to FE-MOB-DAYSH-031
 
 const DAYS = [
   { id: 1, trip_id: 5, day_number: 1, date: '2026-05-01', title: null },
@@ -150,6 +151,16 @@ describe('MDaySheet', () => {
     expect(screen.getByText('Friday, May 1')).toBeInTheDocument()
   })
 
+  it('lets roadtrip editors add a stop from the day sheet', async () => {
+    const openNewPlaceForDay = vi.fn()
+    const shell = makeShell({ trTab: 'roadtrip', sheet: { id: 'day', payload: { dayId: 2 } } })
+    await renderSheet(makePlanner({ openNewPlaceForDay }), shell)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add place to this day' }))
+    expect(shell.closeSheet).toHaveBeenCalledOnce()
+    expect(openNewPlaceForDay).toHaveBeenCalledWith(2)
+  })
+
   it('FE-MOB-DAYSH-003: renders the day title and its formatted date', async () => {
     await renderSheet()
     expect(screen.getByRole('dialog', { name: 'Old Town' })).toBeInTheDocument()
@@ -161,7 +172,7 @@ describe('MDaySheet', () => {
     await renderSheet()
     expect(weatherApi.getDetailed).toHaveBeenCalledWith(48.21, 16.36, '2026-05-02', 'en')
     expect(screen.getByText('20°')).toBeInTheDocument()
-    expect(screen.getByRole('dialog').textContent).toContain('24° / 12° ·')
+    expect(screen.getByText('24° / 12°')).toBeInTheDocument()
     expect(screen.getByText('light rain')).toBeInTheDocument()
     // #2167 (mrwulf) — the block names the place the forecast is anchored to.
     expect(screen.getByText('Forecast for Museum')).toBeInTheDocument()
@@ -175,11 +186,11 @@ describe('MDaySheet', () => {
     expect(screen.getByText('68°')).toBeInTheDocument()
   })
 
-  it('FE-MOB-DAYSH-006: marks a climate fallback with the average sign and the hint', async () => {
+  it('FE-MOB-DAYSH-006: marks a climate fallback with the average sign in the mobile summary', async () => {
     vi.mocked(weatherApi.getDetailed).mockResolvedValue({ ...FORECAST, type: 'climate' })
     await renderSheet()
     expect(screen.getByText('Ø 20°')).toBeInTheDocument()
-    expect(screen.getByText(/Historical averages/)).toBeInTheDocument()
+    expect(screen.queryByText(/Historical averages/)).not.toBeInTheDocument()
   })
 
   it('FE-MOB-DAYSH-007: shows the empty state when the service reports an error', async () => {
@@ -207,6 +218,20 @@ describe('MDaySheet', () => {
     const input = screen.getByPlaceholderText('Day 2')
     expect(input).toHaveValue('Old Town')
     fireEvent.change(input, { target: { value: '  Ringstrasse  ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(planner.handleUpdateDayTitle).toHaveBeenCalledWith(2, 'Ringstrasse')
+  })
+
+  it('FE-MOB-DAYSH-031: with the date first the pencil and the input sit on the name line under the date (#2921)', async () => {
+    seedStore(useSettingsStore, { settings: { ...useSettingsStore.getState().settings, day_date_first: true } })
+    const { planner } = await renderSheet()
+    const pencil = screen.getByRole('button', { name: 'Rename day' })
+    expect(pencil.parentElement?.textContent).toBe('Old Town')
+    fireEvent.click(pencil)
+    const input = screen.getByPlaceholderText('Day 2')
+    expect(input).toHaveValue('Old Town')
+    expect(screen.getByText(/May 2/)).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'Ringstrasse' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(planner.handleUpdateDayTitle).toHaveBeenCalledWith(2, 'Ringstrasse')
   })
@@ -251,6 +276,7 @@ describe('MDaySheet', () => {
       }],
     })
     const { planner } = await renderSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
     expect(screen.getByRole('button', { name: 'Driving' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Walking' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(screen.getByRole('button', { name: 'Bike' }))
@@ -259,7 +285,8 @@ describe('MDaySheet', () => {
 
   it('FE-MOB-DAYSH-016: exports the day stops plus the evening hotel to Google Maps', async () => {
     await renderSheet()
-    fireEvent.click(screen.getByRole('button', { name: 'Open in Google Maps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Maps' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Google Maps' }))
     expect(window.open).toHaveBeenCalledTimes(1)
     const url = String(vi.mocked(window.open).mock.calls[0][0])
     expect(url).toContain('https://www.google.com/maps/dir/48.21,16.36/48.22,16.37/48.23,16.38')
@@ -268,6 +295,7 @@ describe('MDaySheet', () => {
 
   it('FE-MOB-DAYSH-017: optimizes the day order and toasts the hotel variant', async () => {
     const { planner } = await renderSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
     fireEvent.click(screen.getByRole('button', { name: 'Optimize' }))
     expect(planner.handleReorder).toHaveBeenCalledTimes(1)
     const [dayId, order] = vi.mocked(planner.handleReorder).mock.calls[0]
@@ -276,14 +304,25 @@ describe('MDaySheet', () => {
     expect(planner.toast.success).toHaveBeenCalledWith('Route optimized from your accommodation')
   })
 
-  it('FE-MOB-DAYSH-018: hides Optimize below three stops but keeps the route pill', async () => {
-    await renderSheet(makePlanner({ assignments: { '2': [MUSEUM, PARK] } }))
-    expect(screen.queryByRole('button', { name: 'Optimize' })).not.toBeInTheDocument()
+  it('can optimize exactly two flexible stops from the overview', async () => {
+    const planner = makePlanner({ assignments: { '2': [PARK, MUSEUM] } })
+    await renderSheet(planner)
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Optimize' }))
+    expect(planner.handleReorder).toHaveBeenCalledWith(2, expect.arrayContaining([11, 12]))
+  })
+
+  it('FE-MOB-DAYSH-018: keeps the route visible when fewer than two stops can be moved', async () => {
+    const timed = { ...MUSEUM, place: { ...MUSEUM.place, place_time: '10:00' } }
+    await renderSheet(makePlanner({ assignments: { '2': [timed, PARK] } }))
     expect(screen.getByRole('button', { name: 'Route' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(screen.queryByRole('button', { name: 'Optimize' })).not.toBeInTheDocument()
   })
 
   it('FE-MOB-DAYSH-019: opens the automated transport modal for public transit', async () => {
     const { planner, shell } = await renderSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
     fireEvent.click(screen.getByRole('button', { name: 'Public transit' }))
     expect(planner.setTransportModalDayId).toHaveBeenCalledWith(2)
     expect(planner.setEditingTransport).toHaveBeenCalledWith(null)
@@ -300,14 +339,14 @@ describe('MDaySheet', () => {
     expect(screen.queryByText('Opera (other day)')).not.toBeInTheDocument()
     expect(screen.queryByText('Hotel Sacher booking')).not.toBeInTheDocument()
 
+    // Each booking opens its detail sheet first, with the pencil there, as on the desktop.
     fireEvent.click(screen.getByText('Train to Salzburg'))
-    expect(planner.setEditingTransport).toHaveBeenCalledWith(expect.objectContaining({ id: 22 }))
-    expect(planner.setShowTransportModal).toHaveBeenCalledWith(true)
+    expect(shell.openSheet).toHaveBeenCalledWith('transport', { reservationId: 22 })
 
     fireEvent.click(screen.getByText('Dinner at Figlmueller'))
-    expect(planner.setEditingReservation).toHaveBeenCalledWith(expect.objectContaining({ id: 21 }))
-    expect(planner.setShowReservationModal).toHaveBeenCalledWith(true)
-    expect(shell.closeSheet).toHaveBeenCalledTimes(2)
+    expect(shell.openSheet).toHaveBeenCalledWith('transport', { reservationId: 21 })
+    expect(planner.setShowTransportModal).not.toHaveBeenCalled()
+    expect(planner.setShowReservationModal).not.toHaveBeenCalled()
   })
 
   it('FE-MOB-DAYSH-021: a booking row does nothing without the matching permission', async () => {
@@ -317,7 +356,7 @@ describe('MDaySheet', () => {
     fireEvent.click(screen.getByText('Train to Salzburg'))
     expect(planner.setShowReservationModal).not.toHaveBeenCalled()
     expect(planner.setShowTransportModal).not.toHaveBeenCalled()
-    expect(shell.closeSheet).not.toHaveBeenCalled()
+    expect(shell.openSheet).not.toHaveBeenCalled()
   })
 
   it('FE-MOB-DAYSH-022: renders notes sorted, splits a leading time off the detail line, and routes taps', async () => {
@@ -340,11 +379,13 @@ describe('MDaySheet', () => {
     expect(screen.getByText('Hotel Sacher')).toBeInTheDocument()
     expect(screen.getByText('Philharmonikerstrasse 4')).toBeInTheDocument()
     expect(screen.getByText('15:00 – 18:00')).toBeInTheDocument()
-    expect(screen.getByText('11:00')).toBeInTheDocument()
+    // The arrival day names the desk time that matters that day, not the departure (#2393).
+    expect(screen.queryByText('11:00')).not.toBeInTheDocument()
     expect(screen.getByText('ABC123')).toBeInTheDocument()
     expect(screen.getByText('Confirmed · #X9')).toBeInTheDocument()
-    // start_day_id is this day, end_day_id a later one → check-in badge plus the stat label.
-    expect(screen.getAllByText('Check-in')).toHaveLength(2)
+    // start_day_id is this day, end_day_id a later one → the check-in time carries the
+    // state in its own label, so the head drops the badge (#2393).
+    expect(screen.getAllByText('Check-in')).toHaveLength(1)
 
     // Tapping the stay edits the stay; the place is one tap further right (#2001).
     fireEvent.click(screen.getByText('Hotel Sacher'))
@@ -358,8 +399,16 @@ describe('MDaySheet', () => {
     expect(shell.openSheet).toHaveBeenCalledWith('accommodation', { dayId: 2 })
   })
 
-  it('FE-MOB-DAYSH-024: labels a stay that both starts and ends on this day', async () => {
+  it('FE-MOB-DAYSH-024: a stay that both starts and ends on this day shows both desk times', async () => {
     const acc = [{ ...ACCOMMODATIONS[0], end_day_id: 2 }] as unknown as Accommodation[]
+    await renderSheet(makePlanner({ tripAccommodations: acc }))
+    expect(screen.getByText('15:00 – 18:00')).toBeInTheDocument()
+    expect(screen.getByText('11:00')).toBeInTheDocument()
+    expect(screen.queryByText('Check-in & Check-out')).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-DAYSH-024b: a stay without desk times keeps its badge in the head', async () => {
+    const acc = [{ ...ACCOMMODATIONS[0], end_day_id: 2, check_in: null, check_in_end: null, check_out: null }] as unknown as Accommodation[]
     await renderSheet(makePlanner({ tripAccommodations: acc }))
     expect(screen.getByText('Check-in & Check-out')).toBeInTheDocument()
   })
@@ -367,8 +416,10 @@ describe('MDaySheet', () => {
   it('FE-MOB-DAYSH-025: labels the check-out day and a plain mid-stay day', async () => {
     const checkOutDay = [{ ...ACCOMMODATIONS[0], start_day_id: 1, end_day_id: 2 }] as unknown as Accommodation[]
     const { unmount } = await renderSheet(makePlanner({ tripAccommodations: checkOutDay }))
-    // Badge plus the check-out stat label.
-    expect(screen.getAllByText('Check-out')).toHaveLength(2)
+    // Only the check-out stat, which carries the state itself.
+    expect(screen.getAllByText('Check-out')).toHaveLength(1)
+    expect(screen.getByText('11:00')).toBeInTheDocument()
+    expect(screen.queryByText('15:00 – 18:00')).not.toBeInTheDocument()
     expect(screen.queryByText('Stay')).not.toBeInTheDocument()
     unmount()
 
@@ -402,12 +453,13 @@ describe('MDaySheet', () => {
   it('FE-MOB-DAYSH-027: hides every editing affordance for a read-only member', async () => {
     await renderSheet(makePlanner({ can: () => false }))
     expect(screen.queryByRole('button', { name: 'Rename day' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Optimize' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Public transit' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add Note' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Add accommodation/ })).not.toBeInTheDocument()
     // The route pill is a view toggle, not an edit — it survives.
     expect(screen.getByRole('button', { name: 'Route' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(screen.queryByRole('button', { name: 'Optimize' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Public transit' })).not.toBeInTheDocument()
   })
 
   it('FE-MOB-DAYSH-028: numbers an untitled day by its position when day_number is 0', async () => {
@@ -417,5 +469,23 @@ describe('MDaySheet', () => {
     ] as unknown as Day[]
     await renderSheet(makePlanner({ days, tripAccommodations: [] }))
     expect(screen.getByRole('dialog', { name: 'Day 2' })).toBeInTheDocument()
+  })
+
+  // ── Blur booking codes on the stay tile (#2457) ────────────────────────────
+
+  it('FE-MOB-DAYSH-029: with the blur on, the linked booking code under the stay is blurred like the stay code', async () => {
+    seedStore(useSettingsStore, { settings: { blur_booking_codes: true } })
+    await renderSheet()
+    // The stay's own code already honours the setting ...
+    expect(isBlurred(screen.getByText('ABC123'))).toBe(true)
+    // ... the linked booking's code right below it did not.
+    expect(isBlurred(screen.getByText(/#X9/))).toBe(true)
+  })
+
+  it('FE-MOB-DAYSH-030: with the blur off both codes stay plain', async () => {
+    seedStore(useSettingsStore, { settings: { blur_booking_codes: false } })
+    await renderSheet()
+    expect(isBlurred(screen.getByText('ABC123'))).toBe(false)
+    expect(isBlurred(screen.getByText(/#X9/))).toBe(false)
   })
 })

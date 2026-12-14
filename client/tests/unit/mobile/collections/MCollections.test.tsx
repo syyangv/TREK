@@ -1,15 +1,20 @@
-// FE-MOB-COLSCR-001 to FE-MOB-COLSCR-031
-import React from 'react'
+// FE-MOB-COLSCR-001 to FE-MOB-COLSCR-039
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '../../../helpers/render'
+import { render, screen, fireEvent, waitFor, within } from '../../../helpers/render'
+import { setSizeClass } from '../../../helpers/sizeClass'
 import MCollections from '../../../../src/mobile/screens/collections/MCollections'
 import { ALL_SAVED } from '../../../../src/store/collectionStore'
 
 const mocks = vi.hoisted(() => ({ coll: {} as Record<string, unknown> }))
 
+const routeTransition = vi.hoisted(() => ({ skipNextRouteTransition: vi.fn() }))
+vi.mock('../../../../src/mobile/routeTransition', () => routeTransition)
 vi.mock('../../../../src/pages/collections/useCollections', () => ({
   useCollections: () => mocks.coll,
 }))
+const touch = vi.hoisted(() => ({ isTouch: false, bridge: vi.fn() }))
+vi.mock('../../../../src/hooks/useIsTouch', () => ({ useIsTouch: () => touch.isTouch }))
+vi.mock('../../../../src/hooks/useTouchDragBridge', () => ({ useTouchDragBridge: touch.bridge }))
 
 // Keep the Leaflet/MapLibre stack out of jsdom, but keep its contract.
 vi.mock('../../../../src/components/Collections/CollectionMap', () => ({
@@ -138,7 +143,7 @@ const place = (id: number, name: string, over: Record<string, unknown> = {}) => 
 
 function makeHook(over: Record<string, unknown> = {}): Record<string, unknown> {
   const noop = vi.fn()
-  return {
+  const hook: Record<string, unknown> = {
     t: (key: string) => key,
     language: 'en',
     dark: false,
@@ -146,6 +151,7 @@ function makeHook(over: Record<string, unknown> = {}): Record<string, unknown> {
     categories: [],
     collections: [list(1, 'Hamburg')],
     ownedLists: [list(1, 'Hamburg')],
+    writableLists: [list(1, 'Hamburg')],
     sharedLists: [],
     activeCollection: list(1, 'Hamburg'),
     isAllSaved: false,
@@ -159,11 +165,15 @@ function makeHook(over: Record<string, unknown> = {}): Record<string, unknown> {
     mappable: [place(10, 'Elbphilharmonie', { lat: 53.5, lng: 10 })],
     members: [],
     incomingInvites: [],
-    counts: { all: 1, idea: 1, want: 0, visited: 0 },
+    orderedInvites: [],
+    routeInvite: null,
+    counts: { all: 1, idea: 1, want: 0, visited: 0, revisit: 0 },
     view: 'list',
     statusFilter: 'all',
     categoryFilter: 'all',
+    categoryOptions: [],
     ratingFilter: 'all',
+    sortMode: 'default',
     search: '',
     selectedPlaceId: null,
     selectMode: false,
@@ -174,7 +184,7 @@ function makeHook(over: Record<string, unknown> = {}): Record<string, unknown> {
     loading: false,
     placesLoading: false,
     setView: vi.fn(), setStatusFilter: vi.fn(), setCategoryFilter: vi.fn(), setRatingFilter: vi.fn(),
-    setLabelFilter: vi.fn(), setSearch: vi.fn(), setSelectedPlaceId: vi.fn(), setSelectMode: vi.fn(),
+    setLabelFilter: vi.fn(), setSortMode: vi.fn(), setSearch: vi.fn(), setSelectedPlaceId: vi.fn(), setSelectMode: vi.fn(),
     toggleSelect: vi.fn(), updatePlace: vi.fn(), uploadPlaceImage: vi.fn(),
     showLabelManager: false, setShowLabelManager: vi.fn(), labelPickerOpen: false, setLabelPickerOpen: vi.fn(),
     handleCreateLabel: vi.fn(), handleUpdateLabel: vi.fn(), handleDeleteLabel: vi.fn(), handleBulkAssignLabels: vi.fn(),
@@ -186,37 +196,51 @@ function makeHook(over: Record<string, unknown> = {}): Record<string, unknown> {
     copyIds: null, openCopyForSelectedPlace: vi.fn(), openCopyForSelection: vi.fn(), closeCopy: vi.fn(), handleCopyToTrip: vi.fn(),
     handleSelectList: vi.fn(), handleDeleteList: vi.fn(),
     handleStatusChange: vi.fn(), handleRatePlace: vi.fn(), handleDeleteSelected: vi.fn(),
+    handleAcceptInvite: vi.fn(), handleDeclineInvite: vi.fn(),
     allVisibleSelected: false, handleSelectAll: vi.fn(),
     listPickerMode: null, setListPickerMode: vi.fn(), handleMoveToList: vi.fn(), handleDuplicateToList: vi.fn(),
     ...over,
   }
+  const selectedId = () => (hook.selectedPlace as { id: number } | null)?.id
+  const fnOf = (key: string) => hook[key] as (...args: unknown[]) => unknown
+  hook.placeDetailProps = {
+    onClose: hook.handleCloseDetail, onSetStatus: hook.handleDetailStatus,
+    onSave: (patch: unknown) => fnOf('updatePlace')(selectedId(), patch),
+    onUploadImage: (file: unknown) => fnOf('uploadPlaceImage')(selectedId(), file),
+    onCopyToTrip: hook.openCopyForSelectedPlace, onRemove: hook.handleDetailRemove,
+    onRate: (rating: unknown) => fnOf('handleRatePlace')(selectedId(), rating),
+  }
+  return hook
 }
 
 const fn = (key: string) => mocks.coll[key] as ReturnType<typeof vi.fn>
 
 /** The list switcher is the first control in the header. */
 const switcher = () => screen.getAllByRole('button')[0]
+const openFilters = () => fireEvent.click(screen.getByRole('button', { name: 'places.filters' }))
+const filterSection = (label: string, value: string) => screen.getByRole('button', { name: `${label}, ${value}` })
 
 describe('MCollections', () => {
   beforeEach(() => {
     mocks.coll = makeHook()
   })
 
-  it('FE-MOB-COLSCR-001: shows only the spinner while the first load is in flight', () => {
+  it('FE-MOB-COLSCR-001: shows only the placeholders while the first load is in flight', () => {
     mocks.coll = makeHook({ loading: true, collections: [], places: [], visiblePlaces: [] })
     render(<MCollections />)
 
     expect(screen.queryByPlaceholderText('collections.search')).not.toBeInTheDocument()
-    expect(document.querySelector('.animate-spin')).not.toBeNull()
+    expect(document.querySelector('[data-skeleton]')).not.toBeNull()
   })
 
-  it('FE-MOB-COLSCR-002: with no lists at all it offers the first-list CTA', () => {
+  it('FE-MOB-COLSCR-002: with no lists at all the dock + button starts the first one; the screen has no button of its own', async () => {
     mocks.coll = makeHook({ collections: [], ownedLists: [], activeCollection: null, activeId: null, canShare: false })
-    render(<MCollections />)
+    render(<MCollections />, { initialEntries: ['/places?create=place'] })
 
     expect(screen.getByText('collections.empty.firstTitle')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /collections.newList/ }))
-    expect(fn('setEditorTarget')).toHaveBeenCalledWith('new')
+    expect(screen.queryByRole('button', { name: /^collections.newList$/ })).not.toBeInTheDocument()
+    await waitFor(() => expect(fn('setEditorTarget')).toHaveBeenCalledWith('new'))
+    expect(fn('setShowAddPlace')).not.toHaveBeenCalled()
     expect(screen.queryByPlaceholderText('collections.search')).not.toBeInTheDocument()
   })
 
@@ -242,6 +266,12 @@ describe('MCollections', () => {
     expect(screen.queryByRole('button', { name: /collections.labels.title/ })).not.toBeInTheDocument()
   })
 
+  it('goes back to All places when a place there opened the list', () => {
+    render(<MCollections />, { initialEntries: ['/places', { pathname: '/places/1', state: 'mobile-places' }] })
+    fireEvent.click(screen.getByRole('button', { name: 'common.back' }))
+    expect(fn('navigate')).toHaveBeenCalledWith(-1)
+  })
+
   it('FE-MOB-COLSCR-005: without an active list the generic page title is used', () => {
     mocks.coll = makeHook({ activeId: null, activeCollection: null, canShare: false })
     render(<MCollections />)
@@ -262,6 +292,8 @@ describe('MCollections', () => {
 
     fireEvent.click(screen.getByText('Julien Tipps'))
     expect(fn('handleSelectList')).toHaveBeenCalledWith(2)
+    // Another list is the same screen: the URL change must not slide a page in.
+    expect(routeTransition.skipNextRouteTransition).toHaveBeenCalled()
     // Picking closes the dropdown again.
     expect(screen.queryByText('Julien Tipps')).not.toBeInTheDocument()
   })
@@ -291,31 +323,39 @@ describe('MCollections', () => {
     expect(fn('setSearch')).toHaveBeenCalledWith('elb')
   })
 
-  it('FE-MOB-COLSCR-009: the status filter dropdown shows the counts and applies a status', () => {
-    // The union has no label chip, so the status chip is the only "all" chip.
+  it('FE-MOB-COLSCR-009: the status filter section shows the counts and applies a status', () => {
     mocks.coll = makeHook({
       isAllSaved: true, activeId: ALL_SAVED, activeCollection: null, canShare: false,
-      counts: { all: 5, idea: 2, want: 2, visited: 1 },
+      counts: { all: 5, idea: 2, want: 2, visited: 1, revisit: 0 },
     })
     render(<MCollections />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'collections.status.filterAll' }))
+    openFilters()
+    fireEvent.click(filterSection('mobileCollections.status', 'collections.status.filterAll'))
     expect(screen.getByText('5')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /collections.status.want/ }))
     expect(fn('setStatusFilter')).toHaveBeenCalledWith('want')
     expect(screen.queryByText('5')).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-COLSCR-010: an active status filter is reflected in the chip label', () => {
+  it('clears the search and returns focus to the search field', () => {
+    mocks.coll = makeHook({ search: 'elb' })
+    render(<MCollections />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'places.clearSearch' }))
+    expect(fn('setSearch')).toHaveBeenCalledWith('')
+    expect(screen.getByRole('textbox', { name: 'collections.search' })).toHaveFocus()
+  })
+
+  it('FE-MOB-COLSCR-010: an active status filter is announced in the section label', () => {
     mocks.coll = makeHook({
       isAllSaved: true, activeId: ALL_SAVED, activeCollection: null, canShare: false, statusFilter: 'visited',
     })
     render(<MCollections />)
 
-    const chip = screen.getByRole('button', { name: 'collections.status.visited' })
-    expect(chip.className).toContain('bg-m-act')
-    fireEvent.click(chip)
-    fireEvent.click(screen.getByRole('button', { name: /collections.status.filterAll/ }))
+    openFilters()
+    fireEvent.click(filterSection('mobileCollections.status', 'collections.status.visited'))
+    fireEvent.click(screen.getByRole('button', { name: /^collections.status.filterAll\s*1$/ }))
     expect(fn('setStatusFilter')).toHaveBeenCalledWith('all')
   })
 
@@ -330,8 +370,8 @@ describe('MCollections', () => {
     })
     render(<MCollections />)
 
-    // Two active labels → the chip shows how many, not their names.
-    fireEvent.click(screen.getByRole('button', { name: '2' }))
+    openFilters()
+    fireEvent.click(filterSection('placeTags.title', '2'))
     fireEvent.click(screen.getByRole('button', { name: /^Food\s*2$/ }))
     expect(fn('setLabelFilter')).toHaveBeenCalledWith([2])
 
@@ -351,39 +391,42 @@ describe('MCollections', () => {
     })
     render(<MCollections />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Bar' }))
+    openFilters()
+    fireEvent.click(filterSection('placeTags.title', 'Bar'))
     fireEvent.click(screen.getByRole('button', { name: /^Food\s*2$/ }))
     expect(fn('setLabelFilter')).toHaveBeenCalledWith([2, 1])
   })
 
-  it('FE-MOB-COLSCR-013: a list without labels says so, and the manage chip opens the manager', () => {
+  it('FE-MOB-COLSCR-013: a list without labels says so, and the label panel opens the manager', () => {
     render(<MCollections />)
 
-    // Status chip and label chip both read "all" while nothing is filtered.
-    const chips = screen.getAllByRole('button', { name: 'collections.status.filterAll' })
-    expect(chips).toHaveLength(2)
-    fireEvent.click(chips[1])
+    openFilters()
+    fireEvent.click(filterSection('placeTags.title', 'collections.status.filterAll'))
     expect(screen.getByText('collections.labels.empty')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /collections.labels.title/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'collections.labels.add' }))
     expect(fn('setShowLabelManager')).toHaveBeenCalledWith(true)
+    // Opening the manager closes the panel.
+    expect(screen.queryByText('collections.labels.empty')).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-COLSCR-014: the backdrop under an open dropdown closes it again', () => {
+  it('FE-MOB-COLSCR-014: closing the filter sheet collapses the open section', () => {
     mocks.coll = makeHook({ isAllSaved: true, activeId: ALL_SAVED, activeCollection: null, canShare: false })
     render(<MCollections />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'collections.status.filterAll' }))
-    // Chip plus the "all" row of the open panel.
-    expect(screen.getAllByRole('button', { name: /collections.status.filterAll/ })).toHaveLength(2)
+    openFilters()
+    fireEvent.click(filterSection('mobileCollections.status', 'collections.status.filterAll'))
+    expect(screen.getByRole('button', { name: /^collections.status.idea\s*1$/ })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'common.close' }))
-    expect(screen.getAllByRole('button', { name: /collections.status.filterAll/ })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'places.filters' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: /^collections.status.idea\s*1$/ })).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-COLSCR-031: the select chip enters select mode', () => {
+  it('FE-MOB-COLSCR-031: the filter sheet can enter select mode', () => {
     render(<MCollections />)
 
+    openFilters()
     fireEvent.click(screen.getByRole('button', { name: /collections.select$/ }))
     expect(fn('setSelectMode')).toHaveBeenCalledWith(true)
   })
@@ -396,7 +439,7 @@ describe('MCollections', () => {
     fireEvent.click(screen.getByRole('button', { name: /collections.selectAll/ }))
     expect(fn('handleSelectAll')).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'packing.editDone' }))
     expect(fn('setSelectMode')).toHaveBeenCalledWith(false)
   })
 
@@ -435,6 +478,16 @@ describe('MCollections', () => {
     expect(screen.getByRole('button', { name: /collections.duplicateToList/ })).toBeInTheDocument()
   })
 
+  it('FE-MOB-COLSCR-017b: an editor keeps copy and duplicate but cannot move places out of the list', () => {
+    mocks.coll = makeHook({ selectMode: true, selectedIds: [10], canEdit: true, canDelete: false, isOwner: false })
+    render(<MCollections />)
+
+    expect(screen.queryByRole('button', { name: /collections.moveToList/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /common.delete/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /collections.duplicateToList/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /collections.copyToTrip/ })).toBeInTheDocument()
+  })
+
   it('FE-MOB-COLSCR-018: the list view renders rows, the loading state and both empty states', () => {
     render(<MCollections />)
     expect(screen.getByText('Elbphilharmonie')).toBeInTheDocument()
@@ -445,7 +498,7 @@ describe('MCollections', () => {
 
     mocks.coll = makeHook({ places: [], visiblePlaces: [], placesLoading: true })
     const loadingView = render(<MCollections />)
-    expect(loadingView.container.querySelector('.animate-spin')).not.toBeNull()
+    expect(loadingView.container.querySelector('[data-skeleton]')).not.toBeNull()
 
     mocks.coll = makeHook({ places: [], visiblePlaces: [] })
     render(<MCollections />)
@@ -462,8 +515,8 @@ describe('MCollections', () => {
 
     expect(screen.getByText('markers:1')).toBeInTheDocument()
     expect(screen.getByText('dark:true')).toBeInTheDocument()
-    // No status/label chips in map view.
-    expect(screen.queryByRole('button', { name: /collections.status.filterAll/ })).not.toBeInTheDocument()
+    // The shared filter entry remains reachable in map view.
+    expect(screen.getByRole('button', { name: 'places.filters' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByText('map-open'))
     expect(fn('setSelectedPlaceId')).toHaveBeenCalledWith(10)
@@ -508,7 +561,7 @@ describe('MCollections', () => {
     render(<MCollections />)
 
     expect(screen.queryByTestId('map')).not.toBeInTheDocument()
-    expect(screen.getByText('collections.empty.noMatchTitle')).toBeInTheDocument()
+    expect(screen.getByText('planner.noGeoPlaces')).toBeInTheDocument()
   })
 
   it('FE-MOB-COLSCR-021: the place, add, share, label, trip and list sheets are wired to the hook', () => {
@@ -521,7 +574,9 @@ describe('MCollections', () => {
       selectedIds: [10, 11],
       copyIds: [10],
       listPickerMode: 'move',
+      // The add sheet offers the owned lists, the move picker every writable one.
       ownedLists: [list(1, 'Hamburg'), list(2, 'Kopenhagen')],
+      writableLists: [list(1, 'Hamburg'), list(2, 'Kopenhagen')],
     })
     render(<MCollections />)
 
@@ -564,7 +619,7 @@ describe('MCollections', () => {
   })
 
   it('FE-MOB-COLSCR-022: the list picker duplicates in copy mode', () => {
-    mocks.coll = makeHook({ listPickerMode: 'copy', selectedIds: [10], ownedLists: [list(1, 'Hamburg'), list(2, 'Kopenhagen')] })
+    mocks.coll = makeHook({ listPickerMode: 'copy', selectedIds: [10], writableLists: [list(1, 'Hamburg'), list(2, 'Kopenhagen')] })
     render(<MCollections />)
 
     fireEvent.click(screen.getByText('listpicker-pick'))
@@ -604,7 +659,7 @@ describe('MCollections', () => {
   })
 
   it('FE-MOB-COLSCR-025: the ?create= hand-off from the bottom nav opens the add sheet once', async () => {
-    render(<MCollections />, { initialEntries: ['/collections?create=place'] })
+    render(<MCollections />, { initialEntries: ['/places?create=place'] })
 
     await waitFor(() => expect(fn('setShowAddPlace')).toHaveBeenCalledWith(true))
     // The param is consumed so a re-render does not re-open the sheet.
@@ -613,30 +668,38 @@ describe('MCollections', () => {
 
   it('FE-MOB-COLSCR-026: the union hand-off opens the sheet when at least one list can take the place', async () => {
     mocks.coll = makeHook({ isAllSaved: true, activeId: ALL_SAVED, activeCollection: null, canShare: false, canEdit: false })
-    render(<MCollections />, { initialEntries: ['/collections?create=1'] })
+    render(<MCollections />, { initialEntries: ['/places?create=1'] })
 
     await waitFor(() => expect(fn('setShowAddPlace')).toHaveBeenCalledWith(true))
   })
 
   it('FE-MOB-COLSCR-027: without an editable target the hand-off is ignored', async () => {
     mocks.coll = makeHook({ activeId: null, activeCollection: null, canEdit: false, canShare: false, ownedLists: [] })
-    render(<MCollections />, { initialEntries: ['/collections?create=place'] })
+    render(<MCollections />, { initialEntries: ['/places?create=place'] })
 
     await waitFor(() => expect(screen.getByText('collections.title')).toBeInTheDocument())
     expect(fn('setShowAddPlace')).not.toHaveBeenCalled()
   })
 
   it('FE-MOB-COLSCR-028: an unrelated query param leaves the sheet closed', () => {
-    render(<MCollections />, { initialEntries: ['/collections?tab=map'] })
+    render(<MCollections />, { initialEntries: ['/places?tab=map'] })
     expect(fn('setShowAddPlace')).not.toHaveBeenCalled()
   })
 
-  it('FE-MOB-COLSCR-029: desktop-only category and rating filters are cleared on phone (#1435)', async () => {
-    mocks.coll = makeHook({ categoryFilter: 3, ratingFilter: 4 })
+  it('FE-MOB-COLSCR-029: rating and sort preferences carry into the mobile filter sheet', () => {
+    mocks.coll = makeHook({ categoryFilter: 3, ratingFilter: 4, sortMode: 'name_asc' })
     render(<MCollections />)
 
-    await waitFor(() => expect(fn('setCategoryFilter')).toHaveBeenCalledWith('all'))
-    expect(fn('setRatingFilter')).toHaveBeenCalledWith('all')
+    expect(fn('setRatingFilter')).not.toHaveBeenCalled()
+    expect(fn('setCategoryFilter')).not.toHaveBeenCalled()
+    openFilters()
+    fireEvent.click(filterSection('places.filterByRating', '4+'))
+    fireEvent.click(screen.getByRole('button', { name: '5+' }))
+    expect(fn('setRatingFilter')).toHaveBeenCalledWith(5)
+
+    fireEvent.click(filterSection('collections.library.sortLabel', 'collections.sort.nameAsc'))
+    fireEvent.click(screen.getByRole('button', { name: 'collections.sort.default' }))
+    expect(fn('setSortMode')).toHaveBeenCalledWith('default')
   })
 
   it('FE-MOB-COLSCR-030: the add sheet has no fixed target while the union is active', () => {
@@ -646,5 +709,131 @@ describe('MCollections', () => {
     render(<MCollections />)
 
     expect(screen.getByText('add-target:null::1')).toBeInTheDocument()
+  })
+})
+
+// #2618: the phone could filter by status and label, but not by category.
+describe('MCollections: category filter (#2618)', () => {
+  const categoryOptions = [
+    { id: 3, name: 'Restaurant', color: '#E8843D', icon: 'utensils', count: 2 },
+    { id: 5, name: 'Museum', color: null, icon: null, count: 1 },
+  ]
+
+  it('FE-MOB-COLSCR-035: the chip lists the categories present with their counts and picks one', () => {
+    mocks.coll = makeHook({ categoryOptions })
+    render(<MCollections />)
+
+    openFilters()
+    const chip = filterSection('categories.title', 'collections.status.filterAll')
+    expect(chip).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(chip)
+    expect(chip).toHaveAttribute('aria-expanded', 'true')
+    // The "all" row counts every categorised place.
+    expect(screen.getByRole('button', { name: /^collections.status.filterAll\s*3$/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Restaurant\s*2$/ }))
+    expect(fn('setCategoryFilter')).toHaveBeenCalledWith(3)
+    // Picking closes the panel.
+    expect(screen.queryByRole('button', { name: /^Museum\s*1$/ })).not.toBeInTheDocument()
+  })
+
+  it('FE-MOB-COLSCR-036: an active category names itself and the "all" row clears it', () => {
+    mocks.coll = makeHook({ categoryOptions, categoryFilter: 5 })
+    render(<MCollections />)
+
+    openFilters()
+    fireEvent.click(filterSection('categories.title', 'Museum'))
+    fireEvent.click(screen.getByRole('button', { name: /^collections.status.filterAll\s*3$/ }))
+    expect(fn('setCategoryFilter')).toHaveBeenCalledWith('all')
+  })
+
+  it('FE-MOB-COLSCR-037: without categories the chip stays away, unless a category is still set from another list', () => {
+    mocks.coll = makeHook()
+    const { unmount } = render(<MCollections />)
+    openFilters()
+    expect(screen.queryByRole('button', { name: /^categories.title/ })).not.toBeInTheDocument()
+    unmount()
+
+    mocks.coll = makeHook({ categoryFilter: 7, categories: [{ id: 7, name: 'Beach' }] })
+    render(<MCollections />)
+    openFilters()
+    fireEvent.click(filterSection('categories.title', 'Beach'))
+    fireEvent.click(screen.getByRole('button', { name: /^collections.status.filterAll\s*0$/ }))
+    expect(fn('setCategoryFilter')).toHaveBeenCalledWith('all')
+  })
+
+  it('FE-MOB-COLSCR-038: opening one filter panel closes the other', () => {
+    mocks.coll = makeHook({ categoryOptions })
+    render(<MCollections />)
+
+    openFilters()
+    fireEvent.click(filterSection('categories.title', 'collections.status.filterAll'))
+    expect(screen.getByRole('button', { name: /^Museum\s*1$/ })).toBeInTheDocument()
+    fireEvent.click(filterSection('mobileCollections.status', 'collections.status.filterAll'))
+    expect(screen.queryByRole('button', { name: /^Museum\s*1$/ })).not.toBeInTheDocument()
+    // The status panel is open in its place (its rows name each status).
+    expect(screen.getAllByRole('button', { name: /collections.status.idea/ }).length).toBeGreaterThan(0)
+  })
+
+  it('FE-MOB-COLSCR-039: on a touch screen a list that may be ordered arms the long-press drag for its rows', () => {
+    touch.isTouch = true
+    touch.bridge.mockClear()
+    mocks.coll = makeHook({ reorderEnabled: true, commitOrder: vi.fn() })
+    const { unmount } = render(<MCollections />)
+    expect(touch.bridge).toHaveBeenLastCalledWith(true)
+    const grip = screen.getByRole('button', { name: 'collections.reorderHandle' })
+    expect(grip).toHaveAttribute('draggable', 'true')
+    expect(grip.closest('[data-touch-drag]')).not.toBeNull()
+    unmount()
+
+    mocks.coll = makeHook({ reorderEnabled: false })
+    render(<MCollections />)
+    expect(touch.bridge).toHaveBeenLastCalledWith(false)
+    expect(document.querySelector('[data-touch-drag]')).toBeNull()
+    touch.isTouch = false
+  })
+})
+
+// #2645: the phone had no way to answer a list invite, and the notification's
+// link landed on "Start your first collection".
+describe('MCollections: invites (#2645)', () => {
+  const invite = { collection_id: 14, name: 'Lisbon', from: { id: 4, username: 'Lena' } }
+
+  it('FE-MOB-COLSCR-032: with no lists of their own, the invite can be accepted or declined', () => {
+    mocks.coll = makeHook({
+      collections: [], ownedLists: [], activeCollection: null, activeId: null, canShare: false,
+      incomingInvites: [invite], orderedInvites: [invite], routeInvite: invite,
+    })
+    render(<MCollections />)
+
+    expect(screen.getByText('Lisbon')).toBeInTheDocument()
+    expect(screen.getByText(/Lena/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /collections.invites.accept/ }))
+    expect(fn('handleAcceptInvite')).toHaveBeenCalledWith(14)
+    fireEvent.click(screen.getByRole('button', { name: 'collections.invites.decline' }))
+    expect(fn('handleDeclineInvite')).toHaveBeenCalledWith(14)
+  })
+
+  it('FE-MOB-COLSCR-033: invites sit above the lists too, in the order the hook gives', () => {
+    const other = { collection_id: 3, name: 'Rome', from: { id: 5, username: 'Tom' } }
+    mocks.coll = makeHook({ incomingInvites: [other, invite], orderedInvites: [invite, other] })
+    render(<MCollections />)
+
+    const names = screen.getAllByText(/^(Lisbon|Rome)$/).map(el => el.textContent)
+    expect(names).toEqual(['Lisbon', 'Rome'])
+    expect(screen.getByPlaceholderText('collections.search')).toBeInTheDocument()
+  })
+
+  it('FE-MOB-COLSCR-034: with room for two panes the lists stand beside the places and the head names the list', () => {
+    setSizeClass('split')
+    render(<MCollections />)
+    const lists = screen.getByRole('navigation', { name: 'collections.title' })
+    expect(within(lists).getByRole('button', { name: /Hamburg/ })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('heading', { name: 'Hamburg' })).toBeInTheDocument()
+
+    fireEvent.click(within(lists).getByRole('button', { name: /collections.allSaved/ }))
+    expect(fn('handleSelectList')).toHaveBeenCalledWith(ALL_SAVED)
+    fireEvent.click(within(lists).getByRole('button', { name: /collections.newList/ }))
+    expect(fn('setEditorTarget')).toHaveBeenCalledWith('new')
   })
 })

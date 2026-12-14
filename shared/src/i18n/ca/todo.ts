@@ -10,6 +10,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Sense categoria',
   'todo.namePlaceholder': 'Nom de la tasca',
   'todo.descriptionPlaceholder': 'Descripció (opcional)',
+  'todo.editDescription': 'Fes clic per editar, els enllaços s’obren directament',
   'todo.unassigned': 'Sense assignar',
   'todo.noCategory': 'Sense categoria',
   'todo.hasDescription': 'Amb descripció',
@@ -28,7 +29,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Tasca',
   'todo.detail.description': 'Descripció',
   'todo.detail.category': 'Categoria',
-  'todo.detail.startDate': "Data d'inici",
   'todo.detail.dueDate': 'Data límit',
   'todo.detail.assignedTo': 'Assignada a',
   'todo.detail.delete': 'Elimina',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.noPriority': 'Cap',
   'todo.sortByPrio': 'Prioritat',
   'todo.emptyFiltered': 'Cap tasca coincideix amb aquest filtre',
+  'todo.progressCount': '{done} de {total} fetes',
+  'todo.allDone': 'Tot fet!',
+  'todo.filter.myShort': 'Meves',
+  'todo.detail.startDate': 'Start date', // en-fallback
 };
 export default todo;

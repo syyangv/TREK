@@ -50,46 +50,49 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'Được xây dựng cùng với cộng đồng',
   'system_notice.thank_you_support.cta_bmc': 'Mua cho tôi một ly cà phê',
   'system_notice.thank_you_support.cta_kofi': 'Hỗ trợ trên Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Hàng tháng trên Patreon',
   'system_notice.pager.prev': 'Thông báo trước',
   'system_notice.pager.next': 'Thông báo tiếp theo',
   'system_notice.pager.counter': '{current} / {total}',
   'system_notice.pager.goto': 'Vào thông báo {n}',
   'system_notice.pager.position': 'Thông báo {current} của {total}',
-  // 4.0.0 release modal — the release on the left, the note from the maintainer on the right
-  'system_notice.release_400.eyebrow': 'Đã cập nhật',
-  'system_notice.release_400.tag': 'Phiên bản',
-  'system_notice.release_400.headline': 'Bản phát hành lớn nhất TREK từng có.',
-  'system_notice.release_400.intro':
-    'TREK có điện thoại, và một cuốn sách. Mười chín người đã viết nên bản này — cùng khoảng một trăm năm mươi lỗi được báo cáo.',
-  'system_notice.release_400.feature_mobile_title': 'TREK lên di động',
-  'system_notice.release_400.feature_mobile_body':
-    'Mọi thứ dưới 768px giờ là giao diện riêng — thanh dock kính, các bảng riêng, công cụ lập kế hoạch riêng. Mở TREK trên điện thoại.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'Bản PDF của Journey đã thành một công cụ thiết kế sách ảnh. Nó tự dàn trang khi bạn yêu cầu, rồi lui ra một bên.',
-  'system_notice.release_400.feature_vacay_title': 'Vacay học nốt',
-  'system_notice.release_400.feature_vacay_body':
-    'Nửa ngày, ngày bù và ngày linh hoạt, kỳ nghỉ học trên lưới — và một năm phép không nhất thiết bắt đầu từ tháng Một.',
-  'system_notice.release_400.feature_places_title': 'Địa điểm tự hiện ra, tệp dọn ra ngoài',
-  'system_notice.release_400.feature_places_body':
-    'Ảnh và mô tả tự điền vào trước khi bạn lưu một địa điểm. Và các tệp tải lên không còn phải nằm trên ổ đĩa chạy TREK nữa.',
-  'system_notice.release_400.footnote':
-    'Và đây mới là bốn trong số đó. 4.0.0 mang theo vài trăm thay đổi khác, từ Collections và Atlas cho tới toàn bộ máy chủ bên dưới.',
-  'system_notice.release_400.note_eyebrow': 'Lời nhắn từ người bảo trì',
-  'system_notice.release_400.note_title': 'Cảm ơn bạn đã sử dụng TREK.',
-  'system_notice.release_400.note_body':
-    'TREK bắt đầu như một công cụ nhỏ cho chuyến đi của riêng tôi, viết trong thời gian rảnh. Đến giờ vẫn vậy: buổi tối, cuối tuần, những giờ bên cạnh công việc toàn thời gian.\n\nĐã có lúc chỉ mình tôi. Giờ thì không nữa — mười chín người đã làm nên bản phát hành này, và hàng nghìn bạn đã đến với sao, báo lỗi, bản dịch và pull request. Tôi biết ơn tất cả.',
-  'system_notice.release_400.promise_label': 'Lời hứa',
-  'system_notice.release_400.promise_text':
-    'Phần mã nguồn mở của TREK vẫn miễn phí, mãi mãi. Không tầng trả phí, không đăng ký, không ràng buộc. Tôi hứa.',
-  'system_notice.release_400.note_body_after':
-    '4.0.0 tốn nhiều tuần thức khuya — một ứng dụng điện thoại, một công cụ thiết kế sách, một lần chuyển máy chủ, phần lớn viết từ nửa đêm đến hai giờ. Không phải than phiền: tôi thích làm việc này. Đó chỉ là câu trả lời thật lòng cho việc một bản cỡ này ra đời từ một dự án lúc rảnh.',
-  'system_notice.release_400.note_closing': 'Cảm ơn bạn đã ở đây.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Sự ủng hộ là thứ giữ cho mọi thứ chạy — máy chủ, tên miền, và những đêm khuya biến thành các bản phát hành như thế này. Nếu TREK có giá trị với bạn, một ly cà phê là cách trực tiếp nhất để duy trì nó.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Hỗ trợ trên Ko-fi',
+  // The release modal. One stable set of keys: each big release swaps the copy in place.
+  'system_notice.release_notes.eyebrow': 'Đã cập nhật',
+  'system_notice.release_notes.headline': 'Địa điểm của bạn, thế giới của bạn, câu chuyện của bạn.',
+  'system_notice.release_notes.intro':
+    'Bộ sưu tập nay thành Địa điểm của tôi, các chuyến đi của bạn hiện trên quả địa cầu, và Hành trình của bạn giờ có thể tìm được người đọc.',
+  'system_notice.release_notes.features_label': 'Những điểm nhấn',
+  'system_notice.release_notes.features_aside': 'Chưa phải tất cả',
+  'system_notice.release_notes.feature_places_title': 'Mọi địa điểm trong một thư viện',
+  'system_notice.release_notes.feature_places_body':
+    'Địa điểm từ mọi chuyến đi và danh sách của bạn, kèm ghi chú, lượt ghé thăm và ảnh. Mục trùng lặp được gộp và có thể hoàn tác.',
+  'system_notice.release_notes.feature_atlas_title': 'Bản đồ của bạn trên quả địa cầu 3D',
+  'system_notice.release_notes.feature_atlas_body':
+    'Đường bay từ các đặt chỗ của bạn, khu vực, huy hiệu và dòng thời gian những nơi bạn đã đến.',
+  'system_notice.release_notes.feature_journey_title': 'Hành trình dành cho người đọc',
+  'system_notice.release_notes.feature_journey_body':
+    'Liên kết công khai có mật khẩu và hạn dùng, lượt xem và bình luận của khách.',
+  'system_notice.release_notes.footnote':
+    'Cùng với bản đồ MapLibre, PostgreSQL 19, ứng dụng làm mới trên điện thoại và máy tính, và 19 bản sửa lỗi bảo mật.',
+  'system_notice.release_notes.notes_label': 'Ghi chú phát hành',
+  'system_notice.release_notes.note_eyebrow': 'Lời nhắn từ người bảo trì',
+  'system_notice.release_notes.note_title': 'Bạn là lý do tôi tiếp tục xây dựng TREK.',
+  'system_notice.release_notes.note_body':
+    'TREK bắt đầu là một công cụ nhỏ cho những chuyến đi của chính tôi, làm sau giờ làm. Gần như mọi thứ bạn đang dùng hôm nay thành hình vào đêm khuya, cuối tuần hay trên tàu, bên cạnh một công việc toàn thời gian, và tôi từng nhiều lần tự hỏi liệu có ai mở nó ra không.',
+  'system_notice.release_notes.promise_label': 'Lời hứa',
+  'system_notice.release_notes.promise_lead': 'TREK luôn miễn phí, mãi mãi.',
+  'system_notice.release_notes.promise_text':
+    'Mọi tính năng, mọi bản cập nhật, cho tất cả mọi người. Không tầng trả phí, không đăng ký, không ràng buộc.',
+  'system_notice.release_notes.note_body_after':
+    'Rồi các bạn đến, hàng nghìn người: với những ngôi sao, báo cáo lỗi, bản dịch và pull request từ những người tôi chưa từng gặp. Cảm giác vẫn chưa hoàn toàn thật.',
+  'system_notice.release_notes.note_closing': 'Cảm ơn bạn đã ở đây. Maurice',
+  'system_notice.release_notes.support_label': 'Nhờ có bạn',
+  'system_notice.release_notes.support_lead': 'TREK chỉ tồn tại nhờ quyên góp.',
+  'system_notice.release_notes.support_text':
+    'Những khoản đó trả tiền máy chủ và cho tôi thời gian để tiếp tục xây dựng nó. Dù chỉ một ly cà phê cũng giúp TREK miễn phí cho mọi người.',
+  'system_notice.release_notes.cta_bmc': 'Mời tôi một ly cà phê',
+  'system_notice.release_notes.cta_kofi': 'Hỗ trợ trên Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Hàng tháng trên Patreon',
+  'system_notice.release_notes.apps_title': 'TREK nay đã có trên điện thoại của bạn',
 };
 export default system_notice;

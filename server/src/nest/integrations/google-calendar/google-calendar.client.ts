@@ -65,6 +65,8 @@ export class GoogleCalendarClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      // Token refresh is a browser-grade round trip; never let it hang a boot.
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {
@@ -141,14 +143,10 @@ export class GoogleCalendarClient {
     calendarId: string,
     event: GoogleCalendarEventPayload,
   ): Promise<GoogleCalendarEventResponse> {
-    return this.request<GoogleCalendarEventResponse>(
-      creds,
-      `/calendars/${encodeURIComponent(calendarId)}/events`,
-      {
-        method: 'POST',
-        body: JSON.stringify(event),
-      },
-    );
+    return this.request<GoogleCalendarEventResponse>(creds, `/calendars/${encodeURIComponent(calendarId)}/events`, {
+      method: 'POST',
+      body: JSON.stringify(event),
+    });
   }
 
   async patchEvent(

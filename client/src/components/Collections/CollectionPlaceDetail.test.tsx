@@ -1,4 +1,4 @@
-// FE-COMP-COLDETAIL-001 to FE-COMP-COLDETAIL-043
+// FE-COMP-COLDETAIL-001 to FE-COMP-COLDETAIL-051
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
@@ -11,6 +11,37 @@ import type { CollectionLabel, CollectionPlace } from '@trek/shared';
 import type { Category } from '../../types';
 import { useTranslation } from '../../i18n/TranslationContext';
 import CollectionPlaceDetail from './CollectionPlaceDetail';
+
+// What All places reads of the place fills the tabs; those have their own tests, here the list's own part.
+const library = vi.hoisted(() => ({ reload: vi.fn(), calls: [] as unknown[][] }));
+vi.mock('./useLibraryPlace', () => ({
+  useLibraryPlace: (...args: unknown[]) => {
+    library.calls.push(args);
+    return { data: null, reload: library.reload };
+  },
+}));
+// The tabs' own writes report through onChanged; which callback they get is what the list relies on.
+const tabs = vi.hoisted(() => ({ changed: [] as Array<(() => void) | undefined> }));
+vi.mock('./usePlaceTags', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./usePlaceTags')>();
+  return {
+    ...actual,
+    usePlaceTags: (args: Parameters<typeof actual.usePlaceTags>[0]) => {
+      tabs.changed.push(args.onChanged);
+      return actual.usePlaceTags(args);
+    },
+  };
+});
+vi.mock('./usePlaceSheet', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./usePlaceSheet')>();
+  return {
+    ...actual,
+    usePlaceSheet: (args: Parameters<typeof actual.usePlaceSheet>[0]) => {
+      tabs.changed.push(args.onChanged);
+      return actual.usePlaceSheet(args);
+    },
+  };
+});
 
 // The component takes `t` as a PROP (not from context), so wrap it in a tiny
 // consumer that feeds it the real English `t` from the TranslationProvider the
@@ -53,7 +84,6 @@ function renderDetail(overrides: Partial<Omit<DetailProps, 't'>> = {}) {
     canDelete: true,
     categories: [],
     labels: [],
-    anchorRect: null,
     onClose: vi.fn(),
     onSetStatus: vi.fn(),
     onSave: vi.fn().mockResolvedValue(undefined),
@@ -262,11 +292,11 @@ describe('CollectionPlaceDetail', () => {
     expect(photo).not.toHaveBeenCalled();
   });
 
-  it('FE-COMP-COLDETAIL-019: the category chip and the assigned label chips render in read mode', async () => {
+  it('FE-COMP-COLDETAIL-019: the category chip renders in read mode; the labels are the tags of the overview', async () => {
     renderDetail({ labels: LABELS, place: { ...place, label_ids: [1] } });
     expect(await screen.findByText('Food')).toBeInTheDocument();
-    expect(screen.getByText('Berlin')).toBeInTheDocument();
-    // Only the assigned label shows — the list's other labels stay hidden.
+    // The list's labels show as the place's tags (PlaceTagsCard), not beside the description.
+    expect(screen.queryByText('Berlin')).not.toBeInTheDocument();
     expect(screen.queryByText('Nightlife')).not.toBeInTheDocument();
   });
 
@@ -298,14 +328,15 @@ describe('CollectionPlaceDetail', () => {
     renderDetail({ canEdit: true, categories: CATEGORIES, place: { ...place, category_id: 1 } });
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
 
-    expect(screen.getByText('Category')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Food$/ })).toHaveClass('on');
+    // The category is the tile in front of the name; it opens the list to pick from.
+    await user.click(screen.getByRole('button', { name: 'Category: Food' }));
+    expect(screen.getByRole('option', { name: 'Food' })).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByRole('option', { name: 'Museums' }));
+    expect(screen.getByRole('button', { name: 'Category: Museums' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^Museums$/ }));
-    expect(screen.getByRole('button', { name: /^Museums$/ })).toHaveClass('on');
-
-    await user.click(screen.getByRole('button', { name: 'No category' }));
-    expect(screen.getByRole('button', { name: 'No category' })).toHaveClass('on');
+    await user.click(screen.getByRole('button', { name: 'Category: Museums' }));
+    await user.click(screen.getByRole('option', { name: 'No category' }));
+    expect(screen.getByRole('button', { name: 'Category: No category' })).toBeInTheDocument();
   });
 
   it('FE-COMP-COLDETAIL-023: saving from edit mode sends the whole patch and leaves edit mode', async () => {
@@ -318,11 +349,11 @@ describe('CollectionPlaceDetail', () => {
     });
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
 
-    const nameInput = screen.getByLabelText('List name');
+    const nameInput = screen.getByLabelText('Name');
     await user.clear(nameInput);
     await user.type(nameInput, '  Renamed Cafe  ');
-    await user.click(screen.getByRole('button', { name: /^Museums$/ }));
-    await user.click(screen.getByRole('button', { name: /Nightlife/ }));
+    await user.click(screen.getByRole('button', { name: /^Category: / }));
+    await user.click(screen.getByRole('option', { name: 'Museums' }));
     const desc = screen.getByPlaceholderText('Add a description…');
     await user.clear(desc);
     await user.type(desc, 'Great coffee');
@@ -334,11 +365,11 @@ describe('CollectionPlaceDetail', () => {
       description: 'Great coffee',
       links: [{ label: undefined, url: 'https://x.com' }],
       category_id: 2,
-      label_ids: [1, 2],
       // Untouched in this case, but the address rides along on every save (#1870).
       address: 'Somewhere',
       lat: 52.5,
       lng: 13.4,
+      // Tags and notes are written by their own tabs, so the form leaves them alone.
     });
     // Back in read mode.
     expect(await screen.findByRole('button', { name: 'Edit' })).toBeInTheDocument();
@@ -349,7 +380,7 @@ describe('CollectionPlaceDetail', () => {
     const props = renderDetail({ canEdit: true, place: { ...place, description: 'Nice spot', links: [] } });
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
 
-    await user.clear(screen.getByLabelText('List name'));
+    await user.clear(screen.getByLabelText('Name'));
     await user.clear(screen.getByPlaceholderText('Add a description…'));
     await user.click(screen.getByRole('button', { name: /Save/ }));
 
@@ -370,7 +401,7 @@ describe('CollectionPlaceDetail', () => {
     await user.click(screen.getByRole('button', { name: /Save/ }));
 
     await waitFor(() => expect(addToast).toHaveBeenCalledWith('Name taken', 'error', undefined));
-    expect(screen.getByLabelText('List name')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toBeInTheDocument();
   });
 
   it('FE-COMP-COLDETAIL-026: Cancel discards the edits and returns to read mode', async () => {
@@ -378,7 +409,7 @@ describe('CollectionPlaceDetail', () => {
     const props = renderDetail({ canEdit: true });
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
 
-    await user.type(screen.getByLabelText('List name'), ' Extra');
+    await user.type(screen.getByLabelText('Name'), ' Extra');
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(props.onSave).not.toHaveBeenCalled();
@@ -450,7 +481,7 @@ describe('CollectionPlaceDetail', () => {
     const user = userEvent.setup();
     const props = renderDetail({ canEdit: true });
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
-    expect(screen.getByLabelText('List name')).toBeInTheDocument();
+    expect(screen.getByLabelText('Name')).toBeInTheDocument();
 
     const other: CollectionPlace = { ...place, id: 2, name: 'Second Bar', description: null, links: [] };
     render(<TranslatedDetail {...{ ...props, place: other }} />);
@@ -465,17 +496,14 @@ describe('CollectionPlaceDetail', () => {
     await user.click(await screen.findByRole('button', { name: 'Edit' }));
 
     expect(screen.getByText('Coordinates')).toBeInTheDocument();
-    expect(screen.queryByText('Labels')).not.toBeInTheDocument();
+    expect(screen.queryByText('Tags')).not.toBeInTheDocument();
   });
 
-  it('FE-COMP-COLDETAIL-033: the anchor rect docks the sheet over the given column', async () => {
-    renderDetail({ anchorRect: { left: 320, width: 420 } });
+  it('FE-COMP-COLDETAIL-033: Escape closes the dialog, unless a dialog opened from it holds it', async () => {
+    const held = renderDetail({ blocked: true });
     await screen.findByRole('heading', { name: 'Test Cafe' });
-
-    const sheet = document.querySelector('.col-detail') as HTMLElement;
-    expect(sheet).toHaveClass('docked');
-    expect(sheet.style.left).toBe('320px');
-    expect(sheet.style.width).toBe('420px');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(held.onClose).not.toHaveBeenCalled();
   });
 
   it('FE-COMP-COLDETAIL-034: the header close button hands back to the caller', async () => {
@@ -600,5 +628,122 @@ describe('CollectionPlaceDetail: editable address', () => {
 
     await user.click(screen.getByRole('button', { name: 'Edit' }));
     expect(screen.getByPlaceholderText('Street, City, Country')).toHaveValue('Somewhere');
+  });
+});
+
+// ── Cover controls sit in the cover's top bar, the close button in the tab bar ──
+
+describe('CollectionPlaceDetail: cover controls', () => {
+  it('FE-COMP-COLDETAIL-044: the camera sits at the end of the cover bar, the close button in the tab bar', async () => {
+    renderDetail({ canEdit: true, onUploadImage: vi.fn() });
+    const camera = await screen.findByRole('button', { name: 'Upload image' });
+    const close = screen.getByRole('button', { name: 'Close' });
+
+    const row = camera.parentElement as HTMLElement;
+    expect(row).toHaveClass('ms-auto', 'flex-none');
+    expect(row.contains(close)).toBe(false);
+    expect(close.closest('.place-tabbar')).not.toBeNull();
+    // Same class as the close button, so the same round look, hover and phone size.
+    expect(camera).toHaveClass('col-detail-close');
+    // The category chip keeps the top left corner to itself.
+    const chip = screen.getByText('Food').closest('.col-detail-cover-cat') as HTMLElement;
+    expect(row.contains(chip)).toBe(false);
+  });
+
+  it('FE-COMP-COLDETAIL-045: with a custom cover the row reads remove, change and change still opens the picker', async () => {
+    const user = userEvent.setup();
+    renderDetail({ canEdit: true, onUploadImage: vi.fn(), place: { ...place, image_url: '/uploads/places/mock.jpg' } });
+    const change = await screen.findByRole('button', { name: 'Change image' });
+    const remove = screen.getByRole('button', { name: 'Remove image' });
+
+    expect(Array.from((change.parentElement as HTMLElement).querySelectorAll('button'))).toEqual([remove, change]);
+    expect(remove).toHaveClass('col-detail-close');
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const clicked = vi.fn();
+    input.addEventListener('click', clicked);
+    await user.click(change);
+    expect(clicked).toHaveBeenCalledTimes(1);
+  });
+
+  it('FE-COMP-COLDETAIL-046: while an upload runs the camera spins, ignores clicks and the remove control steps aside', async () => {
+    const user = userEvent.setup();
+    const onUploadImage = vi.fn(() => new Promise<void>(() => {}));
+    renderDetail({ canEdit: true, onUploadImage, place: { ...place, image_url: '/uploads/places/mock.jpg' } });
+    await screen.findByRole('button', { name: 'Change image' });
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'cover.png', { type: 'image/png' })] } });
+
+    const change = screen.getByRole('button', { name: 'Change image' });
+    await waitFor(() => expect(change.querySelector('.animate-spin')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Remove image' })).not.toBeInTheDocument();
+    expect((change.parentElement as HTMLElement).querySelectorAll('button')).toHaveLength(1);
+
+    const clicked = vi.fn();
+    input.addEventListener('click', clicked);
+    await user.click(change);
+    expect(clicked).not.toHaveBeenCalled();
+  });
+
+  it('FE-COMP-COLDETAIL-047: a long category shares the top bar with the controls and ellipsizes instead of running under them', async () => {
+    const long = 'Restaurants, cafes and late night bars';
+    renderDetail({
+      canEdit: true,
+      onUploadImage: vi.fn(),
+      place: { ...place, image_url: '/uploads/places/mock.jpg', category: { id: 1, name: long, color: '#f00', icon: null } },
+    });
+    const controls = (await screen.findByRole('button', { name: 'Change image' })).parentElement as HTMLElement;
+    const text = screen.getByText(long);
+    const chip = text.closest('.col-detail-cover-cat') as HTMLElement;
+    const bar = controls.parentElement as HTMLElement;
+
+    expect(controls.querySelectorAll('button')).toHaveLength(2);
+    // Chip first, controls last in one flex bar: the chip only gets what the buttons leave.
+    expect(Array.from(bar.children)).toEqual([chip, controls]);
+    expect(bar).toHaveClass('absolute', 'flex', 'start-[14px]', 'end-[12px]', 'top-[12px]');
+    expect(controls).toHaveClass('ms-auto', 'flex-none');
+    expect(chip).toHaveClass('min-w-0');
+    expect(text).toHaveClass('truncate');
+  });
+
+  it('FE-COMP-COLDETAIL-048: without a category the controls still hold the end of the bar', async () => {
+    renderDetail({ canEdit: true, onUploadImage: vi.fn(), place: { ...place, category: undefined } });
+    const controls = (await screen.findByRole('button', { name: 'Upload image' })).parentElement as HTMLElement;
+
+    expect(document.querySelector('.col-detail-cover-cat')).toBeNull();
+    expect(Array.from((controls.parentElement as HTMLElement).children)).toEqual([controls]);
+    expect(controls).toHaveClass('ms-auto');
+  });
+});
+
+// ── The one place view: the list's place reads what All places knows of it ──
+describe('CollectionPlaceDetail: the place view', () => {
+  it('FE-COMP-COLDETAIL-049: reads the saved place as All places does, again whenever the list changes it', () => {
+    library.calls = [];
+    renderDetail();
+    expect(library.calls[library.calls.length - 1]).toEqual(['list', 1, place]);
+    expect(screen.getAllByRole('tab')).toHaveLength(5);
+  });
+
+  it('FE-COMP-COLDETAIL-050: a saved edit reads the place again for the tabs', async () => {
+    const user = userEvent.setup();
+    library.reload.mockClear();
+    const props = renderDetail({ canEdit: true });
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(library.reload).toHaveBeenCalledTimes(1));
+  });
+
+  it('FE-COMP-COLDETAIL-051: a tag, note or picture written from the tabs reads the place and the list again', () => {
+    tabs.changed = [];
+    library.reload.mockClear();
+    const onPlaceChanged = vi.fn();
+    renderDetail({ onPlaceChanged });
+    expect(tabs.changed.length).toBeGreaterThanOrEqual(2);
+    for (const changed of tabs.changed.slice(-2)) changed?.();
+    expect(library.reload).toHaveBeenCalledTimes(2);
+    expect(onPlaceChanged).toHaveBeenCalledTimes(2);
   });
 });

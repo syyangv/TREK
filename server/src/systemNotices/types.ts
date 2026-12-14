@@ -1,5 +1,5 @@
-export type Display  = 'modal' | 'banner' | 'toast';
-export type Severity = 'info'  | 'warn'   | 'critical';
+export type Display = 'modal' | 'banner' | 'toast';
+export type Severity = 'info' | 'warn' | 'critical';
 
 export type NoticeCondition =
   | { kind: 'firstLogin' }
@@ -24,21 +24,18 @@ export interface NoticeMedia {
 }
 
 export type NoticeCta =
-  | { kind: 'nav';    labelKey: string; href: string }
-  | { kind: 'link';   labelKey: string; href: string }  // external URL, opens in a new tab
+  | { kind: 'nav'; labelKey: string; href: string }
+  | { kind: 'link'; labelKey: string; href: string } // external URL, opens in a new tab
   | { kind: 'action'; labelKey: string; actionId: string; dismissOnAction?: boolean };
 
 export interface NoticeReleaseFeature {
   iconName: string;
+  /** A small illustration the client draws on the card; unknown names fall back to the icon. */
+  visual?: string;
+  /** `wide` spans the row, picture beside the text; the default is an upright card. */
+  layout?: 'card' | 'wide';
   titleKey: string;
   bodyKey: string;
-  badgeKey?: string;
-}
-
-export interface NoticeReleaseStat {
-  /** The figure itself ("~150") — shown as-is, never translated. */
-  value: string;
-  labelKey: string;
 }
 
 /**
@@ -49,11 +46,13 @@ export interface NoticeReleaseStat {
 export interface NoticeRelease {
   version: string;
   eyebrowKey: string;
-  tagKey: string;
   headlineKey: string;
   introKey: string;
+  featuresLabelKey: string;
+  featuresAsideKey?: string;
   features: NoticeReleaseFeature[];
-  stats?: NoticeReleaseStat[];
+  /** A tile across the release column with the app store cards and their QR codes. */
+  apps?: { titleKey: string };
   notes?: { labelKey: string; href: string };
   footnoteKey?: string;
   note: {
@@ -61,11 +60,14 @@ export interface NoticeRelease {
     titleKey: string;
     bodyKey: string;
     promiseLabelKey: string;
+    promiseLeadKey: string;
     promiseTextKey: string;
     bodyAfterKey: string;
     closingKey: string;
-    signatureKey: string;
   };
+  /** Labels the support footer as a card like the promise; without it the footer is a plain line. */
+  supportLabelKey?: string;
+  supportLeadKey: string;
   supportTextKey: string;
 }
 
@@ -81,6 +83,7 @@ export interface SystemNotice {
   highlights?: Array<{ labelKey: string; iconName?: string }>;
   cta?: NoticeCta;
   secondaryCta?: NoticeCta;
+  tertiaryCta?: NoticeCta;
   /** Set to render the two-column release modal rather than the generic body. */
   release?: NoticeRelease;
   // Hide this notice on small/mobile viewports (evaluated client-side).
@@ -97,4 +100,7 @@ export interface SystemNotice {
 }
 
 // DTO sent to client (same shape minus the conditions — server evaluates those)
-export type SystemNoticeDTO = Omit<SystemNotice, 'conditions' | 'publishedAt' | 'minVersion' | 'maxVersion' | 'priority' | 'recurring'>;
+export type SystemNoticeDTO = Omit<
+  SystemNotice,
+  'conditions' | 'publishedAt' | 'minVersion' | 'maxVersion' | 'priority' | 'recurring'
+>;

@@ -1,7 +1,6 @@
-// FE-PAGE-PUBLICJOURNEY-001 to FE-PAGE-PUBLICJOURNEY-010
+// FE-PAGE-PUBLICJOURNEY-001 to FE-PAGE-PUBLICJOURNEY-023
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import React from 'react';
-import { render, screen, waitFor, fireEvent } from '../../tests/helpers/render';
+import { render, screen, waitFor, fireEvent, within } from '../../tests/helpers/render';
 import { Routes, Route } from 'react-router';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../tests/helpers/msw/server';
@@ -11,9 +10,11 @@ import userEvent from '@testing-library/user-event';
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
+const publicRoute = vi.hoisted(() => ({ token: 'test-share-token' }));
+
 vi.mock('react-router', async () => {
   const actual = await vi.importActual('react-router');
-  return { ...actual, useParams: () => ({ token: 'test-share-token' }) };
+  return { ...actual, useParams: () => publicRoute };
 });
 
 vi.mock('react-leaflet', () => ({
@@ -151,6 +152,7 @@ beforeEach(() => {
   resetAllStores();
   vi.clearAllMocks();
   mockIsMobile.value = false;
+  publicRoute.token = 'test-share-token';
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -166,7 +168,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
   });
 
@@ -183,7 +185,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
     // Entry titles from the timeline should be visible
     expect(screen.getByText('Shibuya Crossing')).toBeInTheDocument();
@@ -205,31 +207,31 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
-    // The page renders a t('journey.public.readOnly') div with inline style textTransform: 'uppercase'
-    // The translation key resolves to the English text in the real TranslationProvider
-    const readOnlyEl = document.querySelector('[style*="uppercase"]');
-    expect(readOnlyEl).toBeInTheDocument();
+    // The top bar carries the read-only label of the shared frame
+    expect(screen.getByText('Read-only shared view')).toBeInTheDocument();
   });
 
   it('FE-PAGE-PUBLICJOURNEY-007: shows footer with shared-via branding', async () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
-    // Footer shows "TREK" brand and "Made with" text
-    expect(screen.getByText('TREK')).toBeInTheDocument();
-    expect(screen.getByText(/Made with/)).toBeInTheDocument();
-    expect(screen.getByText('GitHub')).toBeInTheDocument();
+    // One footer, the shared frame's: "Shared via TREK", the credit and the GitHub link
+    const footer = screen.getByRole('contentinfo');
+    expect(within(footer).getByText('TREK')).toBeInTheDocument();
+    expect(within(footer).getByText(/Made with/)).toBeInTheDocument();
+    expect(within(footer).getByText('GitHub')).toBeInTheDocument();
+    expect(screen.getAllByText(/Made with/)).toHaveLength(1);
   });
 
   it('FE-PAGE-PUBLICJOURNEY-008: gallery tab switches view', async () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Find the gallery tab button — the view tabs contain icons and labels
@@ -249,11 +251,26 @@ describe('JourneyPublicPage', () => {
     }
   });
 
+  it.each([
+    ['desktop', false],
+    ['mobile', true],
+  ] as const)('FE-PAGE-PUBLICJOURNEY-008b: gives the gallery frame a definite width on %s', async (_screen, isMobile) => {
+    mockIsMobile.value = isMobile;
+    setupSuccess();
+    render(<JourneyPublicPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Gallery' }));
+
+    // An auto-width, centered flex item can shrink to the intrinsic width of
+    // its lazy thumbnails before they have loaded.
+    const tile = document.querySelector('button > img[src="/api/public/journey/test-share-token/photos/100/thumbnail"]');
+    expect(tile?.closest('.mx-auto')?.classList.contains('w-full')).toBe(true);
+  });
+
   it('FE-PAGE-PUBLICJOURNEY-009: map is always visible in desktop two-column layout', async () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Desktop two-column: map sidebar is always rendered alongside the timeline;
@@ -269,19 +286,13 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
-    // Stats pill: "2 Entries", "1 Photos", "2 Places"
-    // The numbers appear alongside translation keys inside a pill with blur(4px) backdrop
-    // Use querySelectorAll to find the right one (not the language picker which also has backdrop-filter)
-    const allBackdrop = document.querySelectorAll('[style*="backdrop-filter"]');
-    // The stats pill contains the entry/photo/city counts
-    const statsContainer = Array.from(allBackdrop).find(
-      el => el.textContent && el.textContent.includes('1') && el.children.length > 3,
-    );
-    expect(statsContainer).toBeDefined();
-    expect(statsContainer!.textContent).toContain('2');
-    expect(statsContainer!.textContent).toContain('1');
+    // The hero lists the counts as glass pills: 2 entries, 1 photo, 2 places
+    const hero = within(screen.getByTestId('shared-hero'));
+    expect(hero.getByText('Entries').previousSibling?.textContent).toBe('2');
+    expect(hero.getByText('Photo').previousSibling?.textContent).toBe('1');
+    expect(hero.getByText('Places').previousSibling?.textContent).toBe('2');
   });
 
   // FE-PAGE-PUBLICJOURNEY-011
@@ -290,7 +301,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Timeline entries visible
@@ -314,7 +325,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Desktop two-column: map sidebar is always rendered; no tab click required.
@@ -330,7 +341,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     expect(screen.getByText('Shibuya, Tokyo')).toBeInTheDocument();
@@ -369,7 +380,7 @@ describe('JourneyPublicPage', () => {
 
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Switch to gallery
@@ -397,18 +408,14 @@ describe('JourneyPublicPage', () => {
 
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
-    // Stats pill shows "14 Entries", "83 Photos", "7 Places"
-    const allBackdrop = document.querySelectorAll('[style*="backdrop-filter"]');
-    const statsContainer = Array.from(allBackdrop).find(
-      el => el.textContent && el.textContent.includes('14') && el.textContent.includes('83'),
-    );
-    expect(statsContainer).toBeDefined();
-    expect(statsContainer!.textContent).toContain('14');
-    expect(statsContainer!.textContent).toContain('83');
-    expect(statsContainer!.textContent).toContain('7');
+    // The hero shows "14 Entries", "83 Photos", "7 Places"
+    const hero = within(screen.getByTestId('shared-hero'));
+    expect(hero.getByText('Entries').previousSibling?.textContent).toBe('14');
+    expect(hero.getByText('Photos').previousSibling?.textContent).toBe('83');
+    expect(hero.getByText('Places').previousSibling?.textContent).toBe('7');
   });
 
   // FE-PAGE-PUBLICJOURNEY-019 — bug #828
@@ -417,7 +424,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     const buttons = screen.getAllByRole('button');
@@ -432,7 +439,7 @@ describe('JourneyPublicPage', () => {
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // The MobileMapTimeline mock fires onEntryClick when "Open Entry" is clicked
@@ -445,13 +452,86 @@ describe('JourneyPublicPage', () => {
     });
   });
 
+  it('loads a protected journey after a correct password and keeps it locked after a wrong one', async () => {
+    let unlocked = false;
+    const user = userEvent.setup();
+    server.use(
+      http.get('/api/public/journey/test-share-token', () => unlocked
+        ? HttpResponse.json(mockJourneyData)
+        : HttpResponse.json({ code: 'JOURNEY_PASSWORD_REQUIRED' }, { status: 401 })),
+      http.post('/api/public/journey/test-share-token/unlock', async ({ request }) => {
+        const body = await request.json() as { password: string };
+        unlocked = body.password === 'trail guide';
+        return unlocked
+          ? HttpResponse.json({ success: true })
+          : HttpResponse.json({ code: 'JOURNEY_PASSWORD_INVALID' }, { status: 401 });
+      }),
+    );
+    render(<JourneyPublicPage />);
+
+    const password = await screen.findByLabelText('Password');
+    const submit = screen.getByRole('button', { name: 'Unlock' });
+    expect(submit).toBeDisabled();
+    await user.type(password, 'incorrect');
+    await user.click(submit);
+    expect(await screen.findByRole('alert')).toHaveTextContent('That password is incorrect.');
+    expect(screen.queryByText('Shibuya Crossing')).not.toBeInTheDocument();
+
+    await user.clear(password);
+    await user.type(password, 'trail guide');
+    await user.click(submit);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
+  });
+
+  it('offers email subscriptions and confirms receipt of the request', async () => {
+    const user = userEvent.setup();
+    const subscribe = vi.fn();
+    server.use(
+      http.get('/api/public/journey/test-share-token', () =>
+        HttpResponse.json({ ...mockJourneyData, interaction: { comments: false, subscribe: true } })),
+      http.post('/api/public/journey/test-share-token/subscribe', async ({ request }) => {
+        subscribe(await request.json());
+        return HttpResponse.json({ success: true });
+      }),
+    );
+    render(<JourneyPublicPage />);
+
+    await user.click(await screen.findByRole('button', { name: 'Subscribe' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByLabelText(/e.?mail/i), 'reader@example.com');
+    await user.click(dialog.getByRole('button', { name: 'Subscribe' }));
+
+    expect(await dialog.findByText('Check your inbox')).toBeInTheDocument();
+    expect(subscribe).toHaveBeenCalledWith(expect.objectContaining({ email: 'reader@example.com' }));
+  });
+
+  it('closes an open entry when the reader navigates to another shared journey', async () => {
+    mockIsMobile.value = true;
+    setupSuccess();
+    server.use(http.get('/api/public/journey/next-share', () => HttpResponse.json({
+      ...mockJourneyData,
+      journey: { ...mockJourneyData.journey, title: 'Next journey' },
+      entries: [],
+    })));
+    const { rerender } = render(<JourneyPublicPage />);
+
+    fireEvent.click(await screen.findByText('Open Entry'));
+    expect(await screen.findByText('The most famous crossing in the world.')).toBeInTheDocument();
+
+    publicRoute.token = 'next-share';
+    rerender(<JourneyPublicPage />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Next journey' })).toBeInTheDocument();
+    expect(screen.queryByText('The most famous crossing in the world.')).not.toBeInTheDocument();
+  });
+
   // FE-PAGE-PUBLICJOURNEY-016
   it('FE-PAGE-PUBLICJOURNEY-016: language picker opens and switches language', async () => {
     const user = userEvent.setup();
     setupSuccess();
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // The language picker button shows "English" by default
@@ -492,7 +572,7 @@ describe('JourneyPublicPage', () => {
 
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Timeline tab should not exist
@@ -523,7 +603,7 @@ describe('JourneyPublicPage', () => {
 
     render(<JourneyPublicPage />);
     await waitFor(() => {
-      expect(screen.getByText('Tokyo 2026')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Tokyo 2026' })).toBeInTheDocument();
     });
 
     // Timeline entries should NOT be visible since timeline is disabled
@@ -579,5 +659,44 @@ describe('JourneyPublicPage', () => {
     const shibuya = document.querySelector('[data-entry-id="10"]') as HTMLElement;
     const badge = Array.from(shibuya.querySelectorAll('span')).find(s => /^\d+$/.test(s.textContent || ''));
     expect(badge?.textContent).toBe('1');
+  });
+
+  // The share route resolves a photo the way the journey's own does, so a clip that
+  // came up without a poster 404s here too, and an <img> pointed at it drew the
+  // broken-image glyph on every shared layout (#2341).
+  it('FE-PAGE-PUBLICJOURNEY-023: a shared clip without a poster is a black tile, with a poster its poster', async () => {
+    const user = userEvent.setup();
+    // The share link carries no storage key: the server says which clip has no poster.
+    const bare = { id: 200, photo_id: 200, media_type: 'video', caption: null, posterless: true };
+    const withPoster = { id: 201, photo_id: 201, media_type: 'video', caption: null, posterless: false };
+    const entry = (id: number, photo: typeof bare) => ({
+      id, title: `Clip ${id}`, story: null, entry_date: '2026-03-15', entry_time: null,
+      location_name: null, location_lat: null, location_lng: null, mood: null, weather: null, pros_cons: null,
+      photos: [photo],
+    });
+    server.use(http.get('/api/public/journey/test-share-token', () => HttpResponse.json({
+      ...mockJourneyData,
+      entries: [entry(20, bare), entry(21, withPoster)],
+      gallery: [
+        { ...bare, lat: null, lng: null, taken_at: null },
+        { ...withPoster, lat: null, lng: null, taken_at: null },
+      ],
+      stats: { entries: 2, photos: 2, places: 0 },
+    })));
+    const bareSrc = 'img[src="/api/public/journey/test-share-token/photos/200/thumbnail"]';
+    const posterSrc = 'img[src="/api/public/journey/test-share-token/photos/201/thumbnail"]';
+
+    render(<JourneyPublicPage />);
+    await waitFor(() => expect(screen.getByText('Clip 20')).toBeInTheDocument());
+
+    expect(document.querySelector(bareSrc)).toBeNull();
+    expect(document.querySelector(posterSrc)).toBeInTheDocument();
+    expect(document.querySelectorAll('svg.lucide-play')).toHaveLength(2);
+
+    await user.click(screen.getAllByRole('button').find(btn => /gallery/i.test(btn.textContent || ''))!);
+    await waitFor(() => expect(document.querySelectorAll('.grid svg.lucide-play')).toHaveLength(2));
+
+    expect(document.querySelector(bareSrc)).toBeNull();
+    expect(document.querySelector(posterSrc)).toBeInTheDocument();
   });
 });

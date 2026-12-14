@@ -1,43 +1,15 @@
-import { useState } from 'react'
+import { useSubscribeLinks } from './useSubscribeLinks'
 import { Copy, Check, CalendarPlus, Calendar } from 'lucide-react'
+import { useTranslation } from '../../i18n'
 
 interface SubscribeLinksProps {
   httpsUrl: string
   webcalUrl: string
 }
 
-/**
- * Shared presentation for calendar subscription URLs. Renders one-click
- * subscribe actions (Google deep link + webcal handoff) plus a copy fallback.
- * Used by both the per-trip and all-trips subscribe modals.
- */
 export function SubscribeLinks({ httpsUrl, webcalUrl }: SubscribeLinksProps) {
-  const [copied, setCopied] = useState<'https' | 'webcal' | null>(null)
-
-  // Google Calendar's add-by-URL deep link. The cid must carry the webcal://
-  // scheme (not https), URL-encoded, and the feed must be served over HTTPS.
-  const googleUrl = `https://www.google.com/calendar/render?cid=${encodeURIComponent(webcalUrl)}`
-
-  const copy = async (url: string, which: 'https' | 'webcal') => {
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(url)
-      } else {
-        // Fallback for non-secure contexts (plain HTTP) where navigator.clipboard is unavailable
-        const ta = document.createElement('textarea')
-        ta.value = url
-        ta.style.position = 'fixed'
-        ta.style.left = '-9999px'
-        document.body.appendChild(ta)
-        ta.focus()
-        ta.select()
-        document.execCommand('copy')
-        document.body.removeChild(ta)
-      }
-      setCopied(which)
-      setTimeout(() => setCopied(null), 2000)
-    } catch { /* ignore */ }
-  }
+  const { t } = useTranslation()
+  const { googleUrl, manualLinks } = useSubscribeLinks(httpsUrl, webcalUrl)
 
   return (
     <div>
@@ -55,7 +27,7 @@ export function SubscribeLinks({ httpsUrl, webcalUrl }: SubscribeLinksProps) {
           }}
         >
           <CalendarPlus size={14} strokeWidth={2} />
-          Add to Google Calendar
+          {t('dashboard.ics.addGoogle')}
         </a>
         <a
           href={webcalUrl}
@@ -67,36 +39,23 @@ export function SubscribeLinks({ httpsUrl, webcalUrl }: SubscribeLinksProps) {
           }}
         >
           <Calendar size={14} strokeWidth={2} />
-          Add to Apple Calendar / Outlook
+          {t('dashboard.ics.addApple')}
         </a>
       </div>
 
       {/* Manual fallback — raw URLs for any other client / "From URL" boxes */}
       <details style={{ fontSize: 11, color: 'var(--text-muted)' }}>
         <summary style={{ cursor: 'pointer', userSelect: 'none', marginBottom: 8 }}>
-          Or copy a link manually
+          {t('dashboard.ics.copyManually')}
         </summary>
-        <UrlRow
-          label="Google Calendar"
-          hint="paste into “From URL”"
-          url={httpsUrl}
-          copied={copied === 'https'}
-          onCopy={() => copy(httpsUrl, 'https')}
-        />
-        <UrlRow
-          label="Apple Calendar / Outlook"
-          hint="webcal://"
-          url={webcalUrl}
-          copied={copied === 'webcal'}
-          onCopy={() => copy(webcalUrl, 'webcal')}
-        />
+        {manualLinks.map(link => <UrlRow key={link.label} {...link} copyLabel={t('common.copy')} />)}
       </details>
     </div>
   )
 }
 
-function UrlRow({ label, hint, url, copied, onCopy }: {
-  label: string; hint: string; url: string; copied: boolean; onCopy: () => void
+function UrlRow({ label, hint, url, copied, onCopy, copyLabel }: {
+  label: string; hint: string; copyLabel: string; url: string; copied: boolean; onCopy: () => void
 }) {
   return (
     <div style={{ marginBottom: 12 }}>
@@ -116,7 +75,8 @@ function UrlRow({ label, hint, url, copied, onCopy }: {
         </div>
         <button type="button"
           onClick={onCopy}
-          title="Copy"
+          title={copyLabel}
+          aria-label={copyLabel}
           style={{
             flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
             width: 28, height: 28, borderRadius: 6,

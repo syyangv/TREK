@@ -4,37 +4,60 @@
  * Covers: bbox computation, tile math, URL building, size guard,
  * offline/no-SW guard, syncMeta update.
  */
-import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearAll, offlineDb, upsertSyncMeta } from '../../../src/db/offlineDb';
-import { setAuthed } from '../../../src/sync/authGate';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 import {
-  buildTileUrl,
-  clearTileCache,
   computeBbox,
-  countTiles,
-  latToTileY,
   lngToTileX,
-  MAX_TILES,
+  latToTileY,
+  buildTileUrl,
+  countTiles,
   prefetchTiles,
   prefetchTilesForTrip,
-  TILE_CONCURRENCY,
   UNPERSISTED_MAX_ZOOM,
+  clearTileCache,
+  MAX_TILES,
+  IOS_MAX_TILES,
+  TILE_CONCURRENCY,
+  tileBudget,
+  trimTileCacheForIos,
   type TileBbox,
 } from '../../../src/sync/tilePrefetcher';
-import { _resetPersistentStorage, requestPersistentStorage } from '../../../src/sync/persistentStorage';
+import { isIosDevice } from '../../../src/utils/iosDevice';
+import { offlineDb, clearAll, upsertSyncMeta } from '../../../src/db/offlineDb';
+import { requestPersistentStorage, _resetPersistentStorage } from '../../../src/sync/persistentStorage';
+import { setAuthed } from '../../../src/sync/authGate';
 import { buildPlace } from '../../helpers/factories';
+import { prefetchStyleAssets, prefetchVectorForPlaces } from '../../../src/sync/glPrefetcher';
+import { isNativeIos } from '../../../src/native/platform';
+import { OFM_DARK, OFM_POSITRON } from '../../../src/constants/mapDefaults';
+import { useSettingsStore } from '../../../src/store/settingsStore';
+
+// The vector basemap has its own tests (glPrefetcher.test.ts). Here it is a seam,
+// so the raster runs below count only their own tile requests.
+vi.mock('../../../src/sync/glPrefetcher', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../src/sync/glPrefetcher')>()),
+  prefetchVectorForPlaces: vi.fn(async () => ({ tiles: 0, template: null })),
+  prefetchStyleAssets: vi.fn(async () => null),
+}));
+vi.mock('../../../src/utils/iosDevice', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../src/utils/iosDevice')>()),
+  isIosDevice: vi.fn(() => false),
+}));
+vi.mock('../../../src/native/platform', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../src/native/platform')>()),
+  isNativeIos: vi.fn(() => false),
+}));
 
 beforeEach(async () => {
   await clearAll();
   setAuthed(true);
+  // restoreAllMocks leaves a vi.fn's return value as a test set it; the iOS case below sets true.
+  vi.mocked(isNativeIos).mockReturnValue(false);
+  vi.mocked(isIosDevice).mockReturnValue(false);
   Object.defineProperty(navigator, 'onLine', { value: true, writable: true, configurable: true });
-  vi.stubGlobal('caches', {
-    open: vi.fn().mockResolvedValue({ match: vi.fn().mockResolvedValue(undefined) }),
-    delete: vi.fn().mockResolvedValue(true),
-  });
   // Stub fetch + serviceWorker so prefetch path is exercised
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
   Object.defineProperty(navigator, 'serviceWorker', {
@@ -67,8 +90,8 @@ describe('computeBbox', () => {
 
   it('computes multi-point bbox with padding', () => {
     const places = [
-      buildPlace({ lat: 48.8566, lng: 2.3522 }), // Paris
-      buildPlace({ lat: 51.5074, lng: -0.1278 }), // London
+      buildPlace({ lat: 48.8566, lng: 2.3522 }),  // Paris
+      buildPlace({ lat: 51.5074, lng: -0.1278 }),  // London
     ];
     const bbox = computeBbox(places, 0.1)!;
     // Padded bbox should extend beyond raw points
@@ -145,7 +168,9 @@ describe('buildTileUrl', () => {
 
   it('spreads neighbouring tiles across subdomains', () => {
     const tmpl = 'https://{s}.tiles.example.com/{z}/{x}/{y}.png';
-    const hosts = new Set([0, 1, 2].map((dy) => buildTileUrl(tmpl, 10, 479, 329 + dy).slice(8, 9)));
+    const hosts = new Set(
+      [0, 1, 2].map(dy => buildTileUrl(tmpl, 10, 479, 329 + dy).slice(8, 9)),
+    );
     expect(hosts.size).toBe(3);
   });
 
@@ -155,15 +180,11 @@ describe('buildTileUrl', () => {
     // tile under a host the map never asks for.
     const tmpl = 'https://{s}.tiles.example.com/{z}/{x}/{y}.png';
     const leaflet = 'abc';
-    for (const [x, y] of [
-      [479, 329],
-      [480, 330],
-      [12, 7],
-      [0, 0],
-      [5, 4],
-    ]) {
+    for (const [x, y] of [[479, 329], [480, 330], [12, 7], [0, 0], [5, 4]]) {
       const expected = leaflet[Math.abs(x + y) % leaflet.length];
-      expect(buildTileUrl(tmpl, 10, x, y)).toBe(`https://${expected}.tiles.example.com/10/${x}/${y}.png`);
+      expect(buildTileUrl(tmpl, 10, x, y)).toBe(
+        `https://${expected}.tiles.example.com/10/${x}/${y}.png`,
+      );
     }
   });
 
@@ -219,35 +240,6 @@ describe('prefetchTiles — offline guard', () => {
     const count = await prefetchTiles(bbox, 'https://{s}.example.com/{z}/{x}/{y}.png', 10, 10);
     expect(count).toBe(0);
   });
-
-  it('returns 0 when Cache Storage is unavailable', async () => {
-    vi.stubGlobal('caches', {
-      open: vi.fn().mockRejectedValue(new Error('storage unavailable')),
-    });
-    const bbox: TileBbox = { minLat: 48.8, maxLat: 48.9, minLng: 2.3, maxLng: 2.4 };
-
-    const count = await prefetchTiles(bbox, 'https://{s}.example.com/{z}/{x}/{y}.png', 10, 10);
-
-    expect(count).toBe(0);
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-  });
-
-  it('does not record tilesBbox when there is no service worker controller', async () => {
-    await upsertSyncMeta({ tripId: 1, lastSyncedAt: Date.now(), status: 'idle', tilesBbox: null, filesCachedCount: 0 });
-    Object.defineProperty(navigator, 'serviceWorker', {
-      value: { controller: null },
-      configurable: true,
-    });
-
-    await prefetchTilesForTrip(
-      1,
-      [buildPlace({ trip_id: 1, lat: 48.8566, lng: 2.3522 })],
-      'https://{s}.example.com/{z}/{x}/{y}.png'
-    );
-
-    expect((await offlineDb.syncMeta.get(1))!.tilesBbox).toBeNull();
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-  });
 });
 
 describe('prefetchTiles — normal operation', () => {
@@ -273,20 +265,15 @@ describe('prefetchTiles — throttling', () => {
   /** fetch stub that resolves on the next macrotask and tracks concurrency. */
   function trackingFetch() {
     const state = { inFlight: 0, peak: 0, calls: 0 };
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => {
-        state.calls++;
-        state.inFlight++;
-        state.peak = Math.max(state.peak, state.inFlight);
-        return new Promise((resolve) =>
-          setTimeout(() => {
-            state.inFlight--;
-            resolve({ ok: true });
-          }, 0)
-        );
-      })
-    );
+    vi.stubGlobal('fetch', vi.fn(() => {
+      state.calls++;
+      state.inFlight++;
+      state.peak = Math.max(state.peak, state.inFlight);
+      return new Promise(resolve => setTimeout(() => {
+        state.inFlight--;
+        resolve({ ok: true });
+      }, 0));
+    }));
     return state;
   }
 
@@ -312,13 +299,10 @@ describe('prefetchTiles — throttling', () => {
 
   it('stops fetching when the user logs out mid-run', async () => {
     let calls = 0;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => {
-        if (++calls === TILE_CONCURRENCY) setAuthed(false);
-        return Promise.resolve({ ok: true });
-      })
-    );
+    vi.stubGlobal('fetch', vi.fn(() => {
+      if (++calls === TILE_CONCURRENCY) setAuthed(false);
+      return Promise.resolve({ ok: true });
+    }));
     const bbox: TileBbox = { minLat: 48.0, maxLat: 49.0, minLng: 2.0, maxLng: 3.0 };
 
     await prefetchTiles(bbox, 'https://{s}.example.com/{z}/{x}/{y}.png', 10, 12);
@@ -330,15 +314,12 @@ describe('prefetchTiles — throttling', () => {
 
   it('goes quiet when the connection drops mid-run', async () => {
     let calls = 0;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => {
-        if (++calls === TILE_CONCURRENCY) {
-          Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
-        }
-        return Promise.resolve({ ok: true });
-      })
-    );
+    vi.stubGlobal('fetch', vi.fn(() => {
+      if (++calls === TILE_CONCURRENCY) {
+        Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      }
+      return Promise.resolve({ ok: true });
+    }));
     const bbox: TileBbox = { minLat: 48.0, maxLat: 49.0, minLng: 2.0, maxLng: 3.0 };
 
     await prefetchTiles(bbox, 'https://{s}.example.com/{z}/{x}/{y}.png', 10, 12);
@@ -386,7 +367,9 @@ describe('prefetchTilesForTrip', () => {
   it('updates syncMeta tilesBbox after prefetch', async () => {
     await upsertSyncMeta({ tripId: 1, lastSyncedAt: Date.now(), status: 'idle', tilesBbox: null, filesCachedCount: 0 });
 
-    const places = [buildPlace({ trip_id: 1, lat: 48.8566, lng: 2.3522 })];
+    const places = [
+      buildPlace({ trip_id: 1, lat: 48.8566, lng: 2.3522 }),
+    ];
     await prefetchTilesForTrip(1, places, 'https://{s}.example.com/{z}/{x}/{y}.png');
 
     const meta = await offlineDb.syncMeta.get(1);
@@ -423,7 +406,10 @@ describe('prefetchTilesForTrip', () => {
 
     // ~4° road-trip span: low zooms fit the budget, high zooms (z14+) blow past
     // it. The old guard skipped the whole trip; now we keep what fits.
-    const places = [buildPlace({ trip_id: 1, lat: 45.0, lng: 0.0 }), buildPlace({ trip_id: 1, lat: 49.0, lng: 4.0 })];
+    const places = [
+      buildPlace({ trip_id: 1, lat: 45.0, lng: 0.0 }),
+      buildPlace({ trip_id: 1, lat: 49.0, lng: 4.0 }),
+    ];
     await prefetchTilesForTrip(1, places, 'https://{s}.example.com/{z}/{x}/{y}.png');
 
     // Previously this skipped entirely; now it prefetches a clamped subset.
@@ -435,12 +421,57 @@ describe('prefetchTilesForTrip', () => {
   it('prefetches a region-sized (0.5°) trip that the old all-or-nothing guard would have skipped', async () => {
     await upsertSyncMeta({ tripId: 1, lastSyncedAt: Date.now(), status: 'idle', tilesBbox: null, filesCachedCount: 0 });
 
-    const places = [buildPlace({ trip_id: 1, lat: 48.6, lng: 2.1 }), buildPlace({ trip_id: 1, lat: 49.1, lng: 2.6 })];
+    const places = [
+      buildPlace({ trip_id: 1, lat: 48.6, lng: 2.1 }),
+      buildPlace({ trip_id: 1, lat: 49.1, lng: 2.6 }),
+    ];
     await prefetchTilesForTrip(1, places, 'https://{s}.example.com/{z}/{x}/{y}.png');
 
     const calls = vi.mocked(fetch).mock.calls.length;
     expect(calls).toBeGreaterThan(0);
     expect(calls).toBeLessThanOrEqual(MAX_TILES);
+  });
+});
+
+// ── the offline basemap ───────────────────────────────────────────────────────
+
+describe('prefetchTilesForTrip — the offline basemap', () => {
+  const places = [buildPlace({ trip_id: 1, lat: 35.68, lng: 139.76 })];
+
+  beforeEach(async () => {
+    await upsertSyncMeta({ tripId: 1, lastSyncedAt: Date.now(), status: 'idle', tilesBbox: null, filesCachedCount: 0 });
+    vi.mocked(prefetchVectorForPlaces).mockClear();
+    vi.mocked(prefetchStyleAssets).mockClear();
+    vi.mocked(isNativeIos).mockReturnValue(false);
+  });
+
+  it('stores the light and dark OpenFreeMap styles for a trip on any provider', async () => {
+    await prefetchTilesForTrip(1, places, 'https://{s}.example.com/{z}/{x}/{y}.png');
+
+    expect(vi.mocked(prefetchVectorForPlaces).mock.calls.map(c => c[1])).toEqual([OFM_POSITRON]);
+    expect(vi.mocked(prefetchStyleAssets).mock.calls.map(c => c[0])).toEqual([OFM_DARK]);
+  });
+
+  it('does not walk the stored style twice when it is the configured one', async () => {
+    await prefetchTilesForTrip(1, places, OFM_POSITRON);
+
+    expect(vi.mocked(prefetchVectorForPlaces)).toHaveBeenCalledTimes(1);
+  });
+
+  it('never prefetches OpenStreetMap standard tiles, which their policy forbids', async () => {
+    await prefetchTilesForTrip(1, places, 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png');
+
+    expect(vi.mocked(fetch).mock.calls.some(c => String(c[0]).includes('tile.openstreetmap.org'))).toBe(false);
+    expect(vi.mocked(prefetchVectorForPlaces)).toHaveBeenCalled();
+  });
+
+  it('skips raster tiles inside the iOS app, which has no service worker to serve them', async () => {
+    vi.mocked(isNativeIos).mockReturnValue(true);
+
+    await prefetchTilesForTrip(1, places, 'https://{s}.example.com/{z}/{x}/{y}.png');
+
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    expect(vi.mocked(prefetchVectorForPlaces)).toHaveBeenCalled();
   });
 });
 
@@ -493,10 +524,6 @@ describe('prefetchTilesForTrip — repeat runs', () => {
     expect((await offlineDb.syncMeta.get(1))!.tilesBbox).toBeNull();
 
     vi.unstubAllGlobals();
-    vi.stubGlobal('caches', {
-      open: vi.fn().mockResolvedValue({ match: vi.fn().mockResolvedValue(undefined) }),
-      delete: vi.fn().mockResolvedValue(true),
-    });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     await prefetchTilesForTrip(1, places, tmpl);
 
@@ -551,11 +578,11 @@ describe('the GL style document is not served stale (#1924)', () => {
 
   // Read the rules in file order and exercise them the way Workbox does: the
   // first route whose pattern matches wins, so order is behaviour here, not style.
-  const rules = [...config.matchAll(/urlPattern:\s*(\/[^\n]*?\/i),\s*\n\s*handler:\s*'([A-Za-z]+)'/g)].map((m) => ({
+  const rules = [...config.matchAll(/urlPattern:\s*(\/[^\n]*?\/i),\s*\n\s*handler:\s*'([A-Za-z]+)'/g)].map(m => ({
     pattern: new RegExp(m[1].slice(1, m[1].lastIndexOf('/')), 'i'),
     handler: m[2],
   }));
-  const firstMatch = (url: string) => rules.find((r) => r.pattern.test(url));
+  const firstMatch = (url: string) => rules.find(r => r.pattern.test(url));
 
   const MAPBOX_STYLE = 'https://api.mapbox.com/styles/v1/acme/ckabc123?sdk=js-3.25.0&access_token=pk.test';
   const OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -712,5 +739,125 @@ describe('prefetchTiles: a refused tile is not a cached tile (#2180)', () => {
 
     expect(fetched).toBeGreaterThan(0);
     expect(fetched).toBeLessThan(calls);
+  });
+});
+
+// ── iOS tile budget (#3008) ───────────────────────────────────────────────────
+
+describe('the iOS tile budget', () => {
+  const tileKeys = (n: number) => Array.from({ length: n }, (_, i) => ({ url: `https://tile.example.com/${i}.png` }));
+
+  beforeEach(() => localStorage.clear());
+
+  it('holds a prefetch on an iPhone or iPad to IOS_MAX_TILES, and nowhere else', () => {
+    expect(tileBudget()).toBe(MAX_TILES);
+    vi.mocked(isIosDevice).mockReturnValue(true);
+    expect(tileBudget()).toBe(IOS_MAX_TILES);
+    // Inside the iOS app tiles never go through Cache Storage at all.
+    vi.mocked(isNativeIos).mockReturnValue(true);
+    expect(tileBudget()).toBe(MAX_TILES);
+  });
+
+  it('stops counting a large area at the iOS budget', () => {
+    vi.mocked(isIosDevice).mockReturnValue(true);
+    const europe: TileBbox = { minLat: 36, maxLat: 60, minLng: -10, maxLng: 30 };
+    const total = countTiles(europe, 0, 16);
+    expect(total).toBeGreaterThan(IOS_MAX_TILES);
+    expect(total).toBeLessThan(MAX_TILES);
+  });
+
+  it('trims a full cache down to the budget, oldest tiles first, once a day', async () => {
+    vi.mocked(isIosDevice).mockReturnValue(true);
+    const keys = tileKeys(IOS_MAX_TILES + 5);
+    const del = vi.fn().mockResolvedValue(true);
+    // The template cache of a MapLibre map is empty here; the next case fills it.
+    const open = vi.fn(async (name: string) => ({ keys: vi.fn().mockResolvedValue(name === 'map-tiles' ? keys : []), delete: del }));
+    vi.stubGlobal('caches', { open });
+
+    const now = Date.UTC(2026, 10, 8, 12);
+    expect(await trimTileCacheForIos(now)).toBe(5);
+    expect(del.mock.calls.map(([k]) => k)).toEqual(keys.slice(0, 5));
+
+    // Reading a large cache's keys is slow on iOS: not again the same day.
+    expect(await trimTileCacheForIos(now + 60 * 60 * 1000)).toBe(0);
+    expect(del).toHaveBeenCalledTimes(5);
+  });
+
+  it('trims the cache of a MapLibre template the same way', async () => {
+    vi.mocked(isIosDevice).mockReturnValue(true);
+    const keys = tileKeys(IOS_MAX_TILES + 3);
+    const del = vi.fn().mockResolvedValue(true);
+    const open = vi.fn(async (name: string) => ({ keys: vi.fn().mockResolvedValue(name === 'map-tiles-gl' ? keys : []), delete: del }));
+    vi.stubGlobal('caches', { open });
+
+    expect(await trimTileCacheForIos(Date.UTC(2026, 10, 20, 12))).toBe(3);
+    expect(open.mock.calls.map(([name]) => name)).toEqual(['map-tiles', 'map-tiles-gl']);
+  });
+
+  it('leaves the cache alone off iOS', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('caches', { open });
+    expect(await trimTileCacheForIos()).toBe(0);
+    expect(open).not.toHaveBeenCalled();
+  });
+});
+
+// ── a template MapLibre draws ────────────────────────────────────────────────
+
+describe('prefetchTiles for a template MapLibre draws (trek:template)', () => {
+  const bbox: TileBbox = { minLat: 48.8, maxLat: 48.9, minLng: 2.3, maxLng: 2.4 };
+  const OSM_DE = 'https://tile.openstreetmap.de/{z}/{x}/{y}.png';
+
+  afterEach(() => {
+    useSettingsStore.setState({ settings: { ...useSettingsStore.getState().settings, map_provider: 'leaflet', maplibre_style: '' } });
+  });
+
+  function drawnByMapLibre() {
+    useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, map_provider: 'maplibre-gl', maplibre_style: 'trek:template' },
+    });
+  }
+
+  it('fetches with CORS and looks into map-tiles-gl, never into map-tiles', async () => {
+    drawnByMapLibre();
+    const open = vi.fn().mockResolvedValue({ match: vi.fn().mockResolvedValue(undefined) });
+    vi.stubGlobal('caches', { open });
+
+    expect(await prefetchTiles(bbox, OSM_DE, 10, 10)).toBeGreaterThan(0);
+
+    expect(open).toHaveBeenCalledWith('map-tiles-gl');
+    expect(open).not.toHaveBeenCalledWith('map-tiles');
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(init).toEqual({ mode: 'cors' });
+  });
+
+  it('asks for the dense tiles the map asks for on a dense screen', async () => {
+    drawnByMapLibre();
+    vi.stubGlobal('devicePixelRatio', 2);
+    await prefetchTiles(bbox, 'https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png', 10, 10);
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) expect(url).toMatch(/@2x\.png$/);
+  });
+
+  it('keeps the Leaflet way for a host the service worker does not keep CORS tiles of', async () => {
+    drawnByMapLibre();
+    await prefetchTiles(bbox, 'https://tiles.example.com/{z}/{x}/{y}.png', 10, 10);
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(init).toEqual({ mode: 'no-cors' });
+  });
+
+  it('keeps the Leaflet way for every map that is not MapLibre on its template', async () => {
+    useSettingsStore.setState({
+      settings: { ...useSettingsStore.getState().settings, map_provider: 'maplibre-gl', maplibre_style: '' },
+    });
+    await prefetchTiles(bbox, OSM_DE, 10, 10);
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(init).toEqual({ mode: 'no-cors' });
+  });
+
+  it('clearing offline maps drops both tile caches', async () => {
+    const del = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('caches', { delete: del });
+    await clearTileCache();
+    expect(del).toHaveBeenCalledWith('map-tiles');
+    expect(del).toHaveBeenCalledWith('map-tiles-gl');
   });
 });

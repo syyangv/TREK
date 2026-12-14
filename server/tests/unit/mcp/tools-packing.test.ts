@@ -1,7 +1,7 @@
 /**
  * Unit tests for the packing MCP surface (PackingMcp, DI-discovered):
  * create_packing_item, update_packing_item, toggle_packing_item,
- * delete_packing_item, set_packing_item_sharing, plus the two bag fields that
+ * delete_packing_item, set_packing_item_sharing, list_packing_items, plus the two bag fields that
  * drive the fill bar, the registration-time scope/addon gating and the
  * trek://trips/{tripId}/packing + .../packing/bags resources (moved from the
  * legacy registerResources — see resources.test.ts). The advanced tools live
@@ -11,62 +11,55 @@
  * harness here keeps withTools on (the resources are NOT registered by the
  * legacy registerResources fan-out anymore).
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
-
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
-});
-
-vi.mock('../../../src/db/database', () => dbMock);
-vi.mock('../../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-}));
-
-const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
-vi.mock('../../../src/websocket', () => ({ broadcast: broadcastMock }));
-
-import { createTables } from '../../../src/db/schema';
-import { runMigrations } from '../../../src/db/migrations';
-import { resetTestDb } from '../../helpers/test-db';
-import { createUser, createTrip, createPackingItem, addTripMember } from '../../helpers/factories';
-import { createMcpHarness, parseToolResult, parseResourceResult, type McpHarness } from '../../helpers/mcp-harness';
 import { ADDON_IDS } from '../../../src/addons';
+import { PackingBags } from '../../../src/db/entities/PackingBags.entity';
+import { PackingItems } from '../../../src/db/entities/PackingItems.entity';
+import { PermissionsService } from '../../../src/nest/permissions/permissions.service';
+import { inContext } from '../../helpers/factories/context';
+import {
+  addPackingBagMembers,
+  addPackingItemRecipients,
+  makePackingBag,
+  makePackingItem,
+} from '../../helpers/factories/packing';
+import { countRows, findRow, insertRow, updateRows } from '../../helpers/factories/rows';
+import { setAddonEnabled, setAppSetting, setTripAddon } from '../../helpers/factories/settings';
+import { addTripMember, makeTrip } from '../../helpers/factories/trips';
+import { makeUser } from '../../helpers/factories/users';
+import { FakeRealtimeService } from '../../helpers/fake-realtime';
+import { createMcpHarness, parseToolResult, parseResourceResult, type McpHarness } from '../../helpers/mcp-harness';
+import { resetDatabase } from '../../helpers/reset-database';
+import { bootTestApp } from '../../helpers/test-app';
+import { MikroORM } from '@mikro-orm/core';
 
-beforeAll(() => {
-  createTables(testDb);
-  runMigrations(testDb);
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+
+const realtime = new FakeRealtimeService();
+const broadcastMock = realtime.broadcastMock;
+
+let orm: MikroORM;
+
+beforeAll(async () => {
+  orm = (await bootTestApp(realtime)).get(MikroORM);
 });
 
-beforeEach(() => {
-  resetTestDb(testDb);
+beforeEach(async () => {
+  await resetDatabase(orm);
   broadcastMock.mockClear();
   delete process.env.DEMO_MODE;
 });
 
-afterAll(() => {
-  testDb.close();
+afterAll(async () => {
+  await (await bootTestApp(realtime)).close();
 });
 
 async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>) {
-  const h = await createMcpHarness({ userId, withResources: false });
-  try { await fn(h); } finally { await h.cleanup(); }
+  const h = await createMcpHarness({ realtime, userId, withResources: false });
+  try {
+    await fn(h);
+  } finally {
+    await h.cleanup();
+  }
 }
 
 /** The text of a failed call, including the SDK's own schema-validation refusals
@@ -80,8 +73,8 @@ const errorText = (result: unknown) =>
 
 describe('Tool: create_packing_item', () => {
   it('creates a packing item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
@@ -95,8 +88,8 @@ describe('Tool: create_packing_item', () => {
   });
 
   it('defaults category to "General"', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
@@ -108,8 +101,8 @@ describe('Tool: create_packing_item', () => {
   });
 
   it('broadcasts packing:created event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({ name: 'create_packing_item', arguments: { tripId: trip.id, name: 'Hat' } });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:created', expect.any(Object));
@@ -117,21 +110,27 @@ describe('Tool: create_packing_item', () => {
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'create_packing_item', arguments: { tripId: trip.id, name: 'X' } });
+      const result = await h.client.callTool({
+        name: 'create_packing_item',
+        arguments: { tripId: trip.id, name: 'X' },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'create_packing_item', arguments: { tripId: trip.id, name: 'X' } });
+      const result = await h.client.callTool({
+        name: 'create_packing_item',
+        arguments: { tripId: trip.id, name: 'X' },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -145,77 +144,76 @@ describe('Tool: create_packing_item', () => {
 // which is the whole three-tier model the REST route has taken since #858.
 // ---------------------------------------------------------------------------
 
-const itemRow = (id: number) =>
-  testDb.prepare('SELECT * FROM packing_items WHERE id = ?').get(id) as
-    { id: number; checked: number; is_private: number; owner_id: number | null; bag_id: number | null; quantity: number; weight_grams: number | null };
+const itemRow = async (id: number) => (await findRow(orm, PackingItems, { id }))!;
 
 /** The id of the item a create call just made, typed rather than cast wide open. */
 const createdItemId = (result: Parameters<typeof parseToolResult>[0]) =>
   (parseToolResult(result) as { item: { id: number } }).item.id;
 
-const recipientIds = (itemId: number) =>
-  (testDb.prepare('SELECT user_id FROM packing_item_recipients WHERE item_id = ? ORDER BY user_id').all(itemId) as { user_id: number }[])
-    .map((r) => r.user_id);
+const recipientIds = async (itemId: number) =>
+  (await inContext(orm, (em) => em.getRepository(PackingItems).listRecipientsForItems([itemId])))
+    .map((r) => r.user_id)
+    .sort((a, b) => a - b);
 
 describe('Tool: create_packing_item sharing', () => {
-  it('puts a personal item on the caller\'s own list', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+  it("puts a personal item on the caller's own list", async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
         arguments: { tripId: trip.id, name: 'Insulin pens', visibility: 'personal' },
       });
-      const row = itemRow(createdItemId(result));
+      const row = await itemRow(createdItemId(result));
       expect(row.is_private).toBe(1);
       expect(row.owner_id).toBe(user.id);
     });
   });
 
   it('records the recipients of a shared item and drops ids off the trip roster', async () => {
-    const { user } = createUser(testDb);
-    const { user: mate } = createUser(testDb);
-    const { user: stranger } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, mate.id);
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const { user: stranger } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
         arguments: { tripId: trip.id, name: 'Sunscreen', visibility: 'shared', recipient_ids: [mate.id, stranger.id] },
       });
       const itemId = createdItemId(result);
-      expect(itemRow(itemId).is_private).toBe(1);
-      expect(recipientIds(itemId)).toEqual([mate.id]);
+      expect((await itemRow(itemId)).is_private).toBe(1);
+      expect(await recipientIds(itemId)).toEqual([mate.id]);
     });
   });
 
   it('honours the legacy is_private flag', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
         arguments: { tripId: trip.id, name: 'Gift', is_private: true },
       });
-      expect(itemRow(createdItemId(result)).is_private).toBe(1);
+      expect((await itemRow(createdItemId(result))).is_private).toBe(1);
     });
   });
 
   it('creates an already-checked item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
         arguments: { tripId: trip.id, name: 'Charger', checked: true },
       });
-      expect(itemRow(createdItemId(result)).checked).toBe(1);
+      expect((await itemRow(createdItemId(result))).checked).toBe(1);
     });
   });
 
   it('keeps a personal item off the rest of the room', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'create_packing_item',
@@ -227,8 +225,8 @@ describe('Tool: create_packing_item sharing', () => {
   });
 
   it('refuses a visibility tier that does not exist', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
@@ -249,15 +247,15 @@ describe('Tool: create_packing_item sharing', () => {
 
 describe('Tool: create_packing_item bag, quantity, weight (#2154)', () => {
   it('creates the item with its bag, quantity and weight in one write', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = Number(testDb.prepare('INSERT INTO packing_bags (trip_id, name) VALUES (?, ?)').run(trip.id, 'Carry-On').lastInsertRowid);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const { id: bagId } = await makePackingBag(orm, trip.id, { name: 'Carry-On' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
         arguments: { tripId: trip.id, name: 'Tent', bag_id: bagId, quantity: 3, weight_grams: 250 },
       });
-      const row = itemRow(createdItemId(result));
+      const row = await itemRow(createdItemId(result));
       expect(row.bag_id).toBe(bagId);
       expect(row.quantity).toBe(3);
       expect(row.weight_grams).toBe(250);
@@ -265,10 +263,10 @@ describe('Tool: create_packing_item bag, quantity, weight (#2154)', () => {
   });
 
   it('refuses a bag from another trip, inserting nothing', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const otherTrip = createTrip(testDb, user.id);
-    const foreignBag = Number(testDb.prepare('INSERT INTO packing_bags (trip_id, name) VALUES (?, ?)').run(otherTrip.id, 'Foreign').lastInsertRowid);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const otherTrip = await makeTrip(orm, user.id);
+    const { id: foreignBag } = await makePackingBag(orm, otherTrip.id, { name: 'Foreign' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_packing_item',
@@ -277,7 +275,7 @@ describe('Tool: create_packing_item bag, quantity, weight (#2154)', () => {
       expect(result.isError).toBe(true);
       expect(errorText(result)).toContain('Bag not found');
     });
-    expect((testDb.prepare('SELECT COUNT(*) AS n FROM packing_items WHERE trip_id = ?').get(trip.id) as { n: number }).n).toBe(0);
+    expect(await countRows(orm, PackingItems, { trip: trip.id })).toBe(0);
   });
 });
 
@@ -287,9 +285,9 @@ describe('Tool: create_packing_item bag, quantity, weight (#2154)', () => {
 
 describe('Tool: update_packing_item', () => {
   it('updates packing item name and category', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id, { name: 'Old', category: 'Clothes' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id, { name: 'Old', category: 'Clothes' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_item',
@@ -301,32 +299,67 @@ describe('Tool: update_packing_item', () => {
     });
   });
 
-  it('broadcasts packing:updated event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+  it('counts packed pieces like the REST route does (#2296)', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id, { name: 'Shirts' });
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'update_packing_item', arguments: { tripId: trip.id, itemId: item.id, name: 'Updated' } });
+      await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, quantity: 4 },
+      });
+      const partial = parseToolResult(
+        await h.client.callTool({
+          name: 'update_packing_item',
+          arguments: { tripId: trip.id, itemId: item.id, packed_quantity: 3 },
+        }),
+      ) as any;
+      expect(partial.item).toMatchObject({ packed_quantity: 3, checked: 0 });
+      const full = parseToolResult(
+        await h.client.callTool({
+          name: 'update_packing_item',
+          arguments: { tripId: trip.id, itemId: item.id, packed_quantity: 4 },
+        }),
+      ) as any;
+      expect(full.item).toMatchObject({ packed_quantity: null, checked: 1 });
+    });
+  });
+
+  it('broadcasts packing:updated event', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await withHarness(user.id, async (h) => {
+      await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, name: 'Updated' },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object));
     });
   });
 
   it('returns error for item not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_packing_item', arguments: { tripId: trip.id, itemId: 99999, name: 'X' } });
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: 99999, name: 'X' },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_packing_item', arguments: { tripId: trip.id, itemId: item.id, name: 'X' } });
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, name: 'X' },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -341,97 +374,96 @@ describe('Tool: update_packing_item', () => {
 // ---------------------------------------------------------------------------
 
 describe('Tool: update_packing_item bag, quantity, weight, privacy', () => {
-  const makeBag = (tripId: number, name = 'Carry-On') =>
-    Number(testDb.prepare('INSERT INTO packing_bags (trip_id, name) VALUES (?, ?)').run(tripId, name).lastInsertRowid);
+  const makeBag = async (tripId: number, name = 'Carry-On') => (await makePackingBag(orm, tripId, { name })).id;
 
   it('moves an item into a bag', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    const bagId = makeBag(trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    const bagId = await makeBag(trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, bag_id: bagId },
       });
       expect(result.isError).toBeFalsy();
-      expect(itemRow(item.id).bag_id).toBe(bagId);
+      expect((await itemRow(item.id)).bag_id).toBe(bagId);
     });
   });
 
   it('takes an item out of its bag with an explicit null', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    const bagId = makeBag(trip.id);
-    testDb.prepare('UPDATE packing_items SET bag_id = ? WHERE id = ?').run(bagId, item.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    const bagId = await makeBag(trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { bag: bagId });
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, bag_id: null },
       });
-      expect(itemRow(item.id).bag_id).toBeNull();
+      expect((await itemRow(item.id)).bag_id).toBeNull();
     });
   });
 
   it('sets the quantity', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, quantity: 3 },
       });
-      expect(itemRow(item.id).quantity).toBe(3);
+      expect((await itemRow(item.id)).quantity).toBe(3);
     });
   });
 
   it('sets and clears the weight', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, weight_grams: 850 },
       });
-      expect(itemRow(item.id).weight_grams).toBe(850);
+      expect((await itemRow(item.id)).weight_grams).toBe(850);
 
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, weight_grams: null },
       });
-      expect(itemRow(item.id).weight_grams).toBeNull();
+      expect((await itemRow(item.id)).weight_grams).toBeNull();
     });
   });
 
   it('leaves the bag alone when the key is omitted', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    const bagId = makeBag(trip.id);
-    testDb.prepare('UPDATE packing_items SET bag_id = ? WHERE id = ?').run(bagId, item.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    const bagId = await makeBag(trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { bag: bagId });
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, name: 'Renamed' },
       });
-      expect(itemRow(item.id).bag_id).toBe(bagId);
+      expect((await itemRow(item.id)).bag_id).toBe(bagId);
     });
   });
 
-  it('takes a common item onto the caller\'s own list, and off everyone else\'s screen', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+  it("takes a common item onto the caller's own list, and off everyone else's screen", async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, is_private: true },
       });
     });
-    const row = itemRow(item.id);
+    const row = await itemRow(item.id);
     expect(row.is_private).toBe(1);
     // An unowned item is claimed by whoever privatizes it, or the visibility
     // filter would have nobody to match.
@@ -441,26 +473,26 @@ describe('Tool: update_packing_item bag, quantity, weight, privacy', () => {
   });
 
   it('hands a private item back to the room when it goes common again', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    testDb.prepare('UPDATE packing_items SET is_private = 1, owner_id = ? WHERE id = ?').run(user.id, item.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { is_private: 1, owner: user.id });
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_item',
         arguments: { tripId: trip.id, itemId: item.id, is_private: false },
       });
     });
-    expect(itemRow(item.id).is_private).toBe(0);
+    expect((await itemRow(item.id)).is_private).toBe(0);
     // Created first: the members who never had the row cannot apply an update to it.
     expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:created', expect.any(Object));
     expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object));
   });
 
   it('refuses a bag id that is not a number', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_item',
@@ -468,16 +500,16 @@ describe('Tool: update_packing_item bag, quantity, weight, privacy', () => {
       });
       expect(result.isError).toBe(true);
       expect(errorText(result)).toContain('bag_id');
-      expect(itemRow(item.id).bag_id).toBeNull();
+      expect((await itemRow(item.id)).bag_id).toBeNull();
     });
   });
 
   it('refuses a bag from another trip (#2154)', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const otherTrip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    const foreignBag = makeBag(otherTrip.id, 'Foreign');
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const otherTrip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    const foreignBag = await makeBag(otherTrip.id, 'Foreign');
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_item',
@@ -485,7 +517,7 @@ describe('Tool: update_packing_item bag, quantity, weight, privacy', () => {
       });
       expect(result.isError).toBe(true);
       expect(errorText(result)).toContain('Bag not found');
-      expect(itemRow(item.id).bag_id).toBeNull();
+      expect((await itemRow(item.id)).bag_id).toBeNull();
     });
   });
 });
@@ -495,10 +527,10 @@ describe('Tool: update_packing_item bag, quantity, weight, privacy', () => {
 // ---------------------------------------------------------------------------
 
 describe('Tool: set_packing_item_sharing', () => {
-  it('moves a common item onto the caller\'s own list', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+  it("moves a common item onto the caller's own list", async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -506,50 +538,50 @@ describe('Tool: set_packing_item_sharing', () => {
       });
       expect(result.isError).toBeFalsy();
     });
-    const row = itemRow(item.id);
+    const row = await itemRow(item.id);
     expect(row.is_private).toBe(1);
     expect(row.owner_id).toBe(user.id);
   });
 
   it('shares an item with named members and drops ids off the trip roster', async () => {
-    const { user } = createUser(testDb);
-    const { user: mate } = createUser(testDb);
-    const { user: stranger } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, mate.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const { user: stranger } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'set_packing_item_sharing',
         arguments: { tripId: trip.id, itemId: item.id, visibility: 'shared', recipient_ids: [mate.id, stranger.id] },
       });
     });
-    expect(itemRow(item.id).is_private).toBe(1);
-    expect(recipientIds(item.id)).toEqual([mate.id]);
+    expect((await itemRow(item.id)).is_private).toBe(1);
+    expect(await recipientIds(item.id)).toEqual([mate.id]);
   });
 
   it('returns an item to the common list and forgets its recipients', async () => {
-    const { user } = createUser(testDb);
-    const { user: mate } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, mate.id);
-    const item = createPackingItem(testDb, trip.id);
-    testDb.prepare('UPDATE packing_items SET is_private = 1, owner_id = ? WHERE id = ?').run(user.id, item.id);
-    testDb.prepare('INSERT INTO packing_item_recipients (item_id, user_id) VALUES (?, ?)').run(item.id, mate.id);
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
+    const item = await makePackingItem(orm, trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { is_private: 1, owner: user.id });
+    await addPackingItemRecipients(orm, item.id, [mate.id]);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'set_packing_item_sharing',
         arguments: { tripId: trip.id, itemId: item.id, visibility: 'common' },
       });
     });
-    expect(itemRow(item.id).is_private).toBe(0);
-    expect(recipientIds(item.id)).toEqual([]);
+    expect((await itemRow(item.id)).is_private).toBe(0);
+    expect(await recipientIds(item.id)).toEqual([]);
   });
 
-  it('rebuilds the room\'s view: gone for everyone, back for the people who may see it', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+  it("rebuilds the room's view: gone for everyone, back for the people who may see it", async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -558,15 +590,18 @@ describe('Tool: set_packing_item_sharing', () => {
     });
     expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:deleted', expect.any(Object));
     expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:created', expect.any(Object), undefined, user.id);
+    // Exactly what the REST route sends: who sees an item moves no bag weight,
+    // so the bag-totals ping the tool used to add is gone.
+    expect(broadcastMock.mock.calls.map((c) => c[1])).toEqual(['packing:deleted', 'packing:created']);
   });
 
   it('lets only the owner change sharing', async () => {
-    const { user } = createUser(testDb);
-    const { user: mate } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, mate.id);
-    const item = createPackingItem(testDb, trip.id);
-    testDb.prepare('UPDATE packing_items SET owner_id = ? WHERE id = ?').run(mate.id, item.id);
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
+    const item = await makePackingItem(orm, trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { owner: mate.id });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -574,12 +609,12 @@ describe('Tool: set_packing_item_sharing', () => {
       });
       expect(result.isError).toBe(true);
     });
-    expect(itemRow(item.id).is_private).toBe(0);
+    expect((await itemRow(item.id)).is_private).toBe(0);
   });
 
   it('returns error for item not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -590,10 +625,10 @@ describe('Tool: set_packing_item_sharing', () => {
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -601,14 +636,14 @@ describe('Tool: set_packing_item_sharing', () => {
       });
       expect(result.isError).toBe(true);
     });
-    expect(itemRow(item.id).is_private).toBe(0);
+    expect((await itemRow(item.id)).is_private).toBe(0);
   });
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -619,9 +654,9 @@ describe('Tool: set_packing_item_sharing', () => {
   });
 
   it('refuses a visibility tier that does not exist', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'set_packing_item_sharing',
@@ -629,7 +664,7 @@ describe('Tool: set_packing_item_sharing', () => {
       });
       expect(result.isError).toBe(true);
       expect(errorText(result)).toContain('visibility');
-      expect(itemRow(item.id).is_private).toBe(0);
+      expect((await itemRow(item.id)).is_private).toBe(0);
     });
   });
 });
@@ -639,81 +674,81 @@ describe('Tool: set_packing_item_sharing', () => {
 // ---------------------------------------------------------------------------
 
 describe('Tool: update_packing_bag limit and owner', () => {
-  const bagRow = (id: number) =>
-    testDb.prepare('SELECT * FROM packing_bags WHERE id = ?').get(id) as
-      { id: number; name: string; weight_limit_grams: number | null; user_id: number | null };
+  const bagRow = async (id: number) => (await findRow(orm, PackingBags, { id }))!;
 
-  const makeBag = (tripId: number) =>
-    Number(testDb.prepare('INSERT INTO packing_bags (trip_id, name) VALUES (?, ?)').run(tripId, 'Carry-On').lastInsertRowid);
+  const makeBag = async (tripId: number) => (await makePackingBag(orm, tripId, { name: 'Carry-On' })).id;
 
   it('sets a weight limit', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = makeBag(trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const bagId = await makeBag(trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_bag',
         arguments: { tripId: trip.id, bagId, weight_limit_grams: 8000 },
       });
       expect(result.isError).toBeFalsy();
-      expect(bagRow(bagId).weight_limit_grams).toBe(8000);
+      expect((await bagRow(bagId)).weight_limit_grams).toBe(8000);
     });
   });
 
   it('lifts the limit with an explicit null', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = makeBag(trip.id);
-    testDb.prepare('UPDATE packing_bags SET weight_limit_grams = 8000 WHERE id = ?').run(bagId);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const bagId = await makeBag(trip.id);
+    await updateRows(orm, PackingBags, { id: bagId }, { weight_limit_grams: 8000 });
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'update_packing_bag',
         arguments: { tripId: trip.id, bagId, weight_limit_grams: null },
       });
-      expect(bagRow(bagId).weight_limit_grams).toBeNull();
+      expect((await bagRow(bagId)).weight_limit_grams).toBeNull();
     });
   });
 
   it('leaves the limit alone when the key is omitted', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = makeBag(trip.id);
-    testDb.prepare('UPDATE packing_bags SET weight_limit_grams = 8000 WHERE id = ?').run(bagId);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const bagId = await makeBag(trip.id);
+    await updateRows(orm, PackingBags, { id: bagId }, { weight_limit_grams: 8000 });
     await withHarness(user.id, async (h) => {
       await h.client.callTool({ name: 'update_packing_bag', arguments: { tripId: trip.id, bagId, name: 'Backpack' } });
-      const row = bagRow(bagId);
+      const row = await bagRow(bagId);
       expect(row.name).toBe('Backpack');
       expect(row.weight_limit_grams).toBe(8000);
     });
   });
 
   it('assigns the bag to a trip member', async () => {
-    const { user } = createUser(testDb);
-    const { user: mate } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    addTripMember(testDb, trip.id, mate.id);
-    const bagId = makeBag(trip.id);
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
+    const bagId = await makeBag(trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({ name: 'update_packing_bag', arguments: { tripId: trip.id, bagId, user_id: mate.id } });
-      expect(bagRow(bagId).user_id).toBe(mate.id);
+      expect((await bagRow(bagId)).user_id).toBe(mate.id);
     });
   });
 
   it('leaves the bag unassigned for an id off the trip roster', async () => {
-    const { user } = createUser(testDb);
-    const { user: stranger } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = makeBag(trip.id);
+    const { user } = await makeUser(orm);
+    const { user: stranger } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const bagId = await makeBag(trip.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'update_packing_bag', arguments: { tripId: trip.id, bagId, user_id: stranger.id } });
-      expect(bagRow(bagId).user_id).toBeNull();
+      await h.client.callTool({
+        name: 'update_packing_bag',
+        arguments: { tripId: trip.id, bagId, user_id: stranger.id },
+      });
+      expect((await bagRow(bagId)).user_id).toBeNull();
     });
   });
 
   it('refuses a weight limit that is not a number', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = makeBag(trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const bagId = await makeBag(trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_packing_bag',
@@ -721,7 +756,7 @@ describe('Tool: update_packing_bag limit and owner', () => {
       });
       expect(result.isError).toBe(true);
       expect(errorText(result)).toContain('weight_limit_grams');
-      expect(bagRow(bagId).weight_limit_grams).toBeNull();
+      expect((await bagRow(bagId)).weight_limit_grams).toBeNull();
     });
   });
 });
@@ -732,9 +767,9 @@ describe('Tool: update_packing_bag limit and owner', () => {
 
 describe('Tool: toggle_packing_item', () => {
   it('checks a packing item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'toggle_packing_item',
@@ -746,10 +781,10 @@ describe('Tool: toggle_packing_item', () => {
   });
 
   it('unchecks a packing item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    testDb.prepare('UPDATE packing_items SET checked = 1 WHERE id = ?').run(item.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await updateRows(orm, PackingItems, { id: item.id }, { checked: 1 });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'toggle_packing_item',
@@ -761,31 +796,40 @@ describe('Tool: toggle_packing_item', () => {
   });
 
   it('broadcasts packing:updated event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'toggle_packing_item', arguments: { tripId: trip.id, itemId: item.id, checked: true } });
+      await h.client.callTool({
+        name: 'toggle_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, checked: true },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object));
     });
   });
 
   it('returns error for item not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'toggle_packing_item', arguments: { tripId: trip.id, itemId: 99999, checked: true } });
+      const result = await h.client.callTool({
+        name: 'toggle_packing_item',
+        arguments: { tripId: trip.id, itemId: 99999, checked: true },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'toggle_packing_item', arguments: { tripId: trip.id, itemId: item.id, checked: true } });
+      const result = await h.client.callTool({
+        name: 'toggle_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, checked: true },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -797,21 +841,24 @@ describe('Tool: toggle_packing_item', () => {
 
 describe('Tool: delete_packing_item', () => {
   it('deletes an existing packing item', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'delete_packing_item', arguments: { tripId: trip.id, itemId: item.id } });
+      const result = await h.client.callTool({
+        name: 'delete_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id },
+      });
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
-      expect(testDb.prepare('SELECT id FROM packing_items WHERE id = ?').get(item.id)).toBeUndefined();
+      expect(await findRow(orm, PackingItems, { id: item.id })).toBeNull();
     });
   });
 
   it('broadcasts packing:deleted event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
       await h.client.callTool({ name: 'delete_packing_item', arguments: { tripId: trip.id, itemId: item.id } });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:deleted', expect.any(Object));
@@ -819,23 +866,482 @@ describe('Tool: delete_packing_item', () => {
   });
 
   it('returns error for item not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'delete_packing_item', arguments: { tripId: trip.id, itemId: 99999 } });
+      const result = await h.client.callTool({
+        name: 'delete_packing_item',
+        arguments: { tripId: trip.id, itemId: 99999 },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const item = await makePackingItem(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'delete_packing_item', arguments: { tripId: trip.id, itemId: item.id } });
+      const result = await h.client.callTool({
+        name: 'delete_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id },
+      });
       expect(result.isError).toBe(true);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// list_packing_items
+// ---------------------------------------------------------------------------
+
+describe('Tool: list_packing_items', () => {
+  it("PACKMCP-001: hides another member's own items; narrows to a category, a bag, no bag or a status", async () => {
+    const { user } = await makeUser(orm);
+    const { user: mate } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await addTripMember(orm, trip.id, mate.id);
+    const { id: bagId } = await makePackingBag(orm, trip.id, { name: 'Carry-On' });
+    const jacket = await makePackingItem(orm, trip.id, { name: 'Jacket', category: 'Clothes' });
+    await makePackingItem(orm, trip.id, { name: 'Charger', category: 'Tech' });
+    const diary = await makePackingItem(orm, trip.id, { name: 'Diary', category: 'Clothes' });
+    await updateRows(orm, PackingItems, { id: jacket.id }, { bag: bagId, checked: 1 });
+    await updateRows(orm, PackingItems, { id: diary.id }, { is_private: 1, owner: mate.id });
+
+    await withHarness(user.id, async (h) => {
+      const names = async (args: Record<string, unknown>) => {
+        const result = await h.client.callTool({ name: 'list_packing_items', arguments: { tripId: trip.id, ...args } });
+        const data = parseToolResult(result) as { items: Array<{ name: string }>; bags: Array<{ id: number }> };
+        return { names: data.items.map((item) => item.name).sort(), bags: data.bags.map((bag) => bag.id) };
+      };
+      expect(await names({})).toEqual({ names: ['Charger', 'Jacket'], bags: [bagId] });
+      expect((await names({ category: 'Clothes' })).names).toEqual(['Jacket']);
+      expect((await names({ bag_id: bagId })).names).toEqual(['Jacket']);
+      expect((await names({ bag_id: null })).names).toEqual(['Charger']);
+      expect((await names({ status: 'open' })).names).toEqual(['Charger']);
+      expect((await names({ status: 'packed' })).names).toEqual(['Jacket']);
+    });
+  });
+
+  it('PACKMCP-002: answers a trip the user is not part of with the access-denied payload', async () => {
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    await makePackingItem(orm, trip.id, { name: 'Jacket' });
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({ name: 'list_packing_items', arguments: { tripId: trip.id } });
+      expect(result.isError).toBe(true);
+    });
+  });
+});
+
+describe('Tool: set_packing_item_bringers', () => {
+  function setBringers(h: McpHarness, tripId: number, itemId: number, userIds: number[]) {
+    return h.client.callTool({
+      name: 'set_packing_item_bringers',
+      arguments: { tripId, itemId, user_ids: userIds },
+    });
+  }
+
+  it('replaces the full selection and keeps the Common item and its other fields', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id, owner.id);
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent', quantity: 2 });
+
+    await withHarness(member.id, async (h) => {
+      const both = parseToolResult(await setBringers(h, trip.id, item.id, [owner.id, member.id, member.id]));
+      expect(both).toMatchObject({
+        item: { owner_id: owner.id, contributors: [{ user_id: member.id }] },
+      });
+      expect(broadcastMock).toHaveBeenLastCalledWith(
+        trip.id,
+        'packing:updated',
+        expect.objectContaining({ item: expect.objectContaining({ id: item.id }) }),
+      );
+
+      const one = parseToolResult(await setBringers(h, trip.id, item.id, [member.id]));
+      expect(one).toMatchObject({
+        item: {
+          name: 'Tent',
+          quantity: 2,
+          is_private: 0,
+          owner_id: null,
+          contributors: [{ user_id: member.id }],
+          recipients: [],
+        },
+      });
+
+      const none = parseToolResult(await setBringers(h, trip.id, item.id, []));
+      expect(none).toMatchObject({ item: { owner_id: null, contributors: [] } });
+    });
+  });
+
+  it('serializes competing replacements and removes bringers when the item becomes private', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: first } = await makeUser(orm);
+    const { user: second } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, first.id, owner.id);
+    await addTripMember(orm, trip.id, second.id, owner.id);
+    const item = await makePackingItem(orm, trip.id);
+
+    await withHarness(owner.id, async (h) => {
+      const replacements = await Promise.all([
+        setBringers(h, trip.id, item.id, [first.id]),
+        setBringers(h, trip.id, item.id, [second.id]),
+      ]);
+      for (const result of replacements) expect(result.isError).not.toBe(true);
+      expect(parseToolResult(replacements[0])).toMatchObject({ item: { contributors: [{ user_id: first.id }] } });
+      expect(parseToolResult(replacements[1])).toMatchObject({ item: { contributors: [{ user_id: second.id }] } });
+
+      const restricted = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, is_private: true },
+      });
+      expect(parseToolResult(restricted)).toMatchObject({ item: { is_private: 1, contributors: [] } });
+      expect(broadcastMock).toHaveBeenLastCalledWith(
+        trip.id,
+        'packing:created',
+        expect.objectContaining({ item: expect.objectContaining({ is_private: 1 }) }),
+        undefined,
+        owner.id,
+      );
+    });
+  });
+
+  it('validates every bringer before changing the current selection', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: outsider } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id });
+
+    await withHarness(owner.id, async (h) => {
+      const result = await setBringers(h, trip.id, item.id, [outsider.id]);
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('Every bringer must be a trip member');
+    });
+    expect((await itemRow(item.id)).owner_id).toBe(owner.id);
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a bringer who left the trip when the selection names them again', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: leaver } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const { user: outsider } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id, owner.id);
+    const item = await makePackingItem(orm, trip.id, { owner: leaver.id, name: 'Stove' });
+
+    await withHarness(owner.id, async (h) => {
+      const kept = parseToolResult(await setBringers(h, trip.id, item.id, [leaver.id, member.id]));
+      expect(kept).toMatchObject({ item: { owner_id: leaver.id, contributors: [{ user_id: member.id }] } });
+      expect((await setBringers(h, trip.id, item.id, [leaver.id, outsider.id])).isError).toBe(true);
+    });
+  });
+
+  it('refuses private items and items on a different trip', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const other = await makeTrip(orm, user.id);
+    const personal = await makePackingItem(orm, trip.id, { is_private: 1, owner: user.id });
+    const outsideTrip = await makePackingItem(orm, other.id, { owner: user.id });
+
+    await withHarness(user.id, async (h) => {
+      expect((await setBringers(h, trip.id, personal.id, [])).isError).toBe(true);
+      expect((await setBringers(h, trip.id, outsideTrip.id, [])).isError).toBe(true);
+    });
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it('requires the configured packing edit permission', async () => {
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id, owner.id);
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id });
+    const permissions = (await bootTestApp(realtime)).get(PermissionsService);
+    await setAppSetting(orm, 'perm_packing_edit', 'trip_owner');
+    await permissions.invalidatePermissionsCache();
+
+    try {
+      await withHarness(member.id, async (h) => {
+        const result = await setBringers(h, trip.id, item.id, [member.id]);
+        expect(result.isError).toBe(true);
+        expect(errorText(result)).toContain('You do not have permission');
+      });
+      expect(broadcastMock).not.toHaveBeenCalled();
+    } finally {
+      await setAppSetting(orm, 'perm_packing_edit', 'trip_member');
+      await permissions.invalidatePermissionsCache();
+    }
+  });
+
+  it('respects the target trip addon switch', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id, { owner: user.id });
+    await setTripAddon(orm, trip.id, ADDON_IDS.PACKING, false);
+
+    await withHarness(user.id, async (h) => {
+      const result = await setBringers(h, trip.id, item.id, []);
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toMatch(/Packing addon is not enabled/i);
+    });
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// owner_id: who brings an item (#3321)
+//
+// An item made through MCP always named the token holder as its bringer, so a
+// list built for a group trip showed one person bringing everything.
+// ---------------------------------------------------------------------------
+
+describe('Packing tools — owner_id (#3321)', () => {
+  async function groupTrip() {
+    const { user: owner } = await makeUser(orm);
+    const { user: member } = await makeUser(orm);
+    const { user: outsider } = await makeUser(orm);
+    const trip = await makeTrip(orm, owner.id);
+    await addTripMember(orm, trip.id, member.id, owner.id);
+    return { owner, member, outsider, trip };
+  }
+
+  it('create_packing_item puts a trip member down as the bringer', async () => {
+    const { owner, member, trip } = await groupTrip();
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'create_packing_item',
+        arguments: { tripId: trip.id, name: 'Tent', owner_id: member.id },
+      });
+      expect(parseToolResult(result)).toMatchObject({
+        item: { owner_id: member.id, owner_username: member.username, is_private: 0 },
+      });
+      expect((await itemRow(createdItemId(result))).owner_id).toBe(member.id);
+    });
+  });
+
+  it('create_packing_item refuses an owner who is not on the trip and writes nothing', async () => {
+    const { owner, outsider, trip } = await groupTrip();
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'create_packing_item',
+        arguments: { tripId: trip.id, name: 'Tent', owner_id: outsider.id },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('The owner must be a trip member');
+    });
+    expect(await countRows(orm, PackingItems, { trip: trip.id })).toBe(0);
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it.each([{ visibility: 'personal' }, { visibility: 'shared', recipient_ids: [] as number[] }, { is_private: true }])(
+    'create_packing_item keeps a restricted item to the caller, never another member (%j)',
+    async (privacy) => {
+      const { owner, member, trip } = await groupTrip();
+      await withHarness(owner.id, async (h) => {
+        const result = await h.client.callTool({
+          name: 'create_packing_item',
+          arguments: { tripId: trip.id, name: 'Sunscreen', owner_id: member.id, ...privacy },
+        });
+        expect(result.isError).toBe(true);
+        expect(errorText(result)).toContain('A private item can only be created on your own list');
+      });
+      expect(await countRows(orm, PackingItems, { trip: trip.id })).toBe(0);
+      expect(broadcastMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('create_packing_item keeps a shared item off its owner as a recipient', async () => {
+    const { owner, member, trip } = await groupTrip();
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'create_packing_item',
+        arguments: {
+          tripId: trip.id,
+          name: 'Sunscreen',
+          owner_id: owner.id,
+          visibility: 'shared',
+          recipient_ids: [owner.id, member.id],
+        },
+      });
+      const itemId = createdItemId(result);
+      expect((await itemRow(itemId)).owner_id).toBe(owner.id);
+      expect(await recipientIds(itemId)).toEqual([member.id]);
+    });
+  });
+
+  it('bulk_import_packing sets the bringer per item and defaults to the caller', async () => {
+    const { owner, member, trip } = await groupTrip();
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'bulk_import_packing',
+        arguments: {
+          tripId: trip.id,
+          items: [{ name: 'Stove', bag: "Member's bag", owner_id: member.id }, { name: 'Map' }],
+        },
+      });
+      const data = parseToolResult(result) as { items: { name: string; owner_id: number }[] };
+      expect(data.items.map((i) => [i.name, i.owner_id])).toEqual([
+        ['Stove', member.id],
+        ['Map', owner.id],
+      ]);
+    });
+  });
+
+  it('bulk_import_packing refuses an owner off the trip before importing anything', async () => {
+    const { owner, outsider, trip } = await groupTrip();
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'bulk_import_packing',
+        arguments: { tripId: trip.id, items: [{ name: 'Map' }, { name: 'Stove', owner_id: outsider.id }] },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('The owner must be a trip member');
+    });
+    expect(await countRows(orm, PackingItems, { trip: trip.id })).toBe(0);
+  });
+
+  it('update_packing_item hands a Common item to another member, who stops being a co-bringer', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent' });
+    await withHarness(owner.id, async (h) => {
+      await h.client.callTool({
+        name: 'set_packing_item_bringers',
+        arguments: { tripId: trip.id, itemId: item.id, user_ids: [owner.id, member.id] },
+      });
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, owner_id: member.id },
+      });
+      expect(parseToolResult(result)).toMatchObject({
+        item: { name: 'Tent', is_private: 0, owner_id: member.id, contributors: [] },
+      });
+      expect(broadcastMock).toHaveBeenLastCalledWith(
+        trip.id,
+        'packing:updated',
+        expect.objectContaining({ item: expect.objectContaining({ owner_id: member.id }) }),
+      );
+    });
+  });
+
+  it('update_packing_item refuses an owner off the trip and leaves the item alone', async () => {
+    const { owner, outsider, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent' });
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, name: 'Big tent', owner_id: outsider.id },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('The owner must be a trip member');
+    });
+    const row = await itemRow(item.id);
+    expect(row.owner_id).toBe(owner.id);
+    expect(row.name).toBe('Tent');
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it('update_packing_item hands a personal item over: it leaves the old owner and reaches the new one', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, is_private: 1, name: 'Charger' });
+    await addPackingItemRecipients(orm, item.id, [member.id]);
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, owner_id: member.id },
+      });
+      expect(parseToolResult(result)).toMatchObject({ item: { is_private: 1, owner_id: member.id, recipients: [] } });
+    });
+    // Off every screen first, then back for the one person who may see it now.
+    expect(broadcastMock.mock.calls.map((c) => [c[1], c[4]])).toEqual([
+      ['packing:deleted', undefined],
+      ['packing:created', member.id],
+    ]);
+  });
+
+  it('update_packing_item lets only its owner hand over a restricted item', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, is_private: 1, name: 'Charger' });
+    await addPackingItemRecipients(orm, item.id, [member.id]);
+    await withHarness(member.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, owner_id: member.id },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('Only the owner can hand over a private item');
+    });
+    expect((await itemRow(item.id)).owner_id).toBe(owner.id);
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it('update_packing_item refuses to make a Common item of another member private while handing it over', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent' });
+    await withHarness(member.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, is_private: true, owner_id: member.id },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('Only the owner can hand over a private item');
+    });
+    const row = await itemRow(item.id);
+    expect(row.owner_id).toBe(owner.id);
+    expect(row.is_private).toBe(0);
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it('update_packing_item lets the owner make a Common item private and hand it over in one call', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent' });
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, is_private: true, owner_id: member.id },
+      });
+      expect(parseToolResult(result)).toMatchObject({ item: { is_private: 1, owner_id: member.id } });
+    });
+  });
+
+  it('update_packing_item refuses to make an unowned Common item private for another member', async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { name: 'Tent' });
+    await withHarness(owner.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, is_private: true, owner_id: member.id },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('Only the owner can hand over a private item');
+    });
+    const row = await itemRow(item.id);
+    expect(row.owner_id).toBeNull();
+    expect(row.is_private).toBe(0);
+    expect(broadcastMock).not.toHaveBeenCalled();
+  });
+
+  it("update_packing_item refuses to make another member's Common item private", async () => {
+    const { owner, member, trip } = await groupTrip();
+    const item = await makePackingItem(orm, trip.id, { owner: owner.id, name: 'Tent' });
+    await withHarness(member.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_packing_item',
+        arguments: { tripId: trip.id, itemId: item.id, is_private: true },
+      });
+      expect(result.isError).toBe(true);
+      expect(errorText(result)).toContain('Only the owner can make an item private');
+    });
+    const row = await itemRow(item.id);
+    expect(row.owner_id).toBe(owner.id);
+    expect(row.is_private).toBe(0);
+    expect(broadcastMock).not.toHaveBeenCalled();
   });
 });
 
@@ -844,17 +1350,33 @@ describe('Tool: delete_packing_item', () => {
 // ---------------------------------------------------------------------------
 
 describe('Packing tools — scope gating', () => {
-  const READ_TOOLS = ['list_packing_bags', 'get_packing_category_assignees', 'list_packing_templates'];
+  const READ_TOOLS = [
+    'list_packing_items',
+    'list_packing_bags',
+    'get_packing_category_assignees',
+    'list_packing_templates',
+  ];
   const WRITE_TOOLS = [
-    'create_packing_item', 'toggle_packing_item', 'delete_packing_item', 'update_packing_item',
-    'reorder_packing_items', 'create_packing_bag', 'update_packing_bag', 'delete_packing_bag',
-    'set_bag_members', 'set_packing_category_assignees', 'apply_packing_template',
-    'save_packing_template', 'delete_packing_template', 'bulk_import_packing',
+    'create_packing_item',
+    'toggle_packing_item',
+    'delete_packing_item',
+    'update_packing_item',
+    'reorder_packing_items',
+    'create_packing_bag',
+    'update_packing_bag',
+    'delete_packing_bag',
+    'set_bag_members',
+    'set_packing_category_assignees',
+    'apply_packing_template',
+    'save_packing_template',
+    'delete_packing_template',
+    'bulk_import_packing',
     'set_packing_item_sharing',
+    'set_packing_item_bringers',
   ];
 
   async function listToolNames(userId: number, scopes: string[] | null): Promise<string[]> {
-    const h = await createMcpHarness({ userId, withResources: false, scopes });
+    const h = await createMcpHarness({ realtime, userId, withResources: false, scopes });
     try {
       return (await h.client.listTools()).tools.map((t) => t.name);
     } finally {
@@ -862,21 +1384,21 @@ describe('Packing tools — scope gating', () => {
     }
   }
 
-  it('registers all eighteen tools with null scopes (full access)', async () => {
-    const { user } = createUser(testDb);
+  it('registers all packing tools with null scopes (full access)', async () => {
+    const { user } = await makeUser(orm);
     const names = await listToolNames(user.id, null);
     for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) expect(names).toContain(tool);
   });
 
   it('registers only the read tools with packing:read', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     const names = await listToolNames(user.id, ['packing:read']);
     for (const tool of READ_TOOLS) expect(names).toContain(tool);
     for (const tool of WRITE_TOOLS) expect(names).not.toContain(tool);
   });
 
   it('registers no packing tools for an unrelated scope', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     const names = await listToolNames(user.id, ['budget:read']);
     for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) expect(names).not.toContain(tool);
   });
@@ -889,9 +1411,9 @@ describe('Packing tools — scope gating', () => {
 
 describe('Packing tools — packing addon gating', () => {
   it('registers nothing (tools or resources) when the packing addon is disabled', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    testDb.prepare('UPDATE addons SET enabled = 0 WHERE id = ?').run(ADDON_IDS.PACKING);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await setAddonEnabled(orm, ADDON_IDS.PACKING, false);
     try {
       await withHarness(user.id, async (h) => {
         const names = (await h.client.listTools()).tools.map((t) => t.name);
@@ -901,7 +1423,7 @@ describe('Packing tools — packing addon gating', () => {
         await expect(h.client.readResource({ uri: `trek://trips/${trip.id}/packing/bags` })).rejects.toThrow();
       });
     } finally {
-      testDb.prepare('UPDATE addons SET enabled = 1 WHERE id = ?').run(ADDON_IDS.PACKING);
+      await setAddonEnabled(orm, ADDON_IDS.PACKING, true);
     }
   });
 });
@@ -912,9 +1434,9 @@ describe('Packing tools — packing addon gating', () => {
 
 describe('Resource: trek://trips/{tripId}/packing', () => {
   it('returns packing items for a trip', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    createPackingItem(testDb, trip.id, { name: 'Passport' });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await makePackingItem(orm, trip.id, { name: 'Passport' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: `trek://trips/${trip.id}/packing` });
       const items = parseResourceResult(result) as { name: string }[];
@@ -923,12 +1445,18 @@ describe('Resource: trek://trips/{tripId}/packing', () => {
     });
   });
 
-  it('hides another member\'s private items from the requesting user (#858)', async () => {
-    const { user } = createUser(testDb);
-    const { user: owner } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    testDb.prepare('INSERT INTO packing_items (trip_id, name, checked, sort_order, is_private, owner_id) VALUES (?, ?, 0, 0, 1, ?)')
-      .run(trip.id, 'Secret gift', owner.id);
+  it("hides another member's private items from the requesting user (#858)", async () => {
+    const { user } = await makeUser(orm);
+    const { user: owner } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await insertRow(orm, PackingItems, {
+      trip: trip.id,
+      name: 'Secret gift',
+      checked: 0,
+      sort_order: 0,
+      is_private: 1,
+      owner: owner.id,
+    });
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: `trek://trips/${trip.id}/packing` });
       expect(parseResourceResult(result)).toEqual([]);
@@ -936,9 +1464,9 @@ describe('Resource: trek://trips/{tripId}/packing', () => {
   });
 
   it('returns the access-denied payload for a non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: `trek://trips/${trip.id}/packing` });
       expect(parseResourceResult(result)).toEqual({ error: 'Trip not found or access denied' });
@@ -946,7 +1474,7 @@ describe('Resource: trek://trips/{tripId}/packing', () => {
   });
 
   it('returns the access-denied payload for a malformed trip id', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: 'trek://trips/not-a-number/packing' });
       expect(parseResourceResult(result)).toEqual({ error: 'Trip not found or access denied' });
@@ -960,10 +1488,10 @@ describe('Resource: trek://trips/{tripId}/packing', () => {
 
 describe('Resource: trek://trips/{tripId}/packing/bags', () => {
   it('returns the bags with their members', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const bagId = Number(testDb.prepare('INSERT INTO packing_bags (trip_id, name) VALUES (?, ?)').run(trip.id, 'Carry-On').lastInsertRowid);
-    testDb.prepare('INSERT INTO packing_bag_members (bag_id, user_id) VALUES (?, ?)').run(bagId, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const { id: bagId } = await makePackingBag(orm, trip.id, { name: 'Carry-On' });
+    await addPackingBagMembers(orm, bagId, [user.id]);
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: `trek://trips/${trip.id}/packing/bags` });
       const bags = parseResourceResult(result) as { name: string; members: { user_id: number }[] }[];
@@ -974,9 +1502,9 @@ describe('Resource: trek://trips/{tripId}/packing/bags', () => {
   });
 
   it('returns the access-denied payload for a non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.readResource({ uri: `trek://trips/${trip.id}/packing/bags` });
       expect(parseResourceResult(result)).toEqual({ error: 'Trip not found or access denied' });
@@ -1008,13 +1536,13 @@ describe('Resource: trek://trips/{tripId}/packing/bags', () => {
  */
 describe('a restricted packing item over MCP', () => {
   const makePrivate = (itemId: number, ownerId: number) =>
-    testDb.prepare('UPDATE packing_items SET is_private = 1, owner_id = ? WHERE id = ?').run(ownerId, itemId);
+    updateRows(orm, PackingItems, { id: itemId }, { is_private: 1, owner: ownerId });
 
   it('is ticked off for its owner alone, not for the whole trip', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    makePrivate(item.id, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await makePrivate(item.id, user.id);
 
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
@@ -1025,17 +1553,15 @@ describe('a restricted packing item over MCP', () => {
 
     // The assertion that would have caught the leak: a fifth argument naming
     // the only user this may reach.
-    expect(broadcastMock).toHaveBeenCalledWith(
-      trip.id, 'packing:updated', expect.any(Object), undefined, user.id,
-    );
+    expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object), undefined, user.id);
     expect(broadcastMock).not.toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object));
   });
 
   it('is renamed for its owner alone', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    makePrivate(item.id, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await makePrivate(item.id, user.id);
 
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
@@ -1044,9 +1570,7 @@ describe('a restricted packing item over MCP', () => {
       });
     });
 
-    expect(broadcastMock).toHaveBeenCalledWith(
-      trip.id, 'packing:updated', expect.any(Object), undefined, user.id,
-    );
+    expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object), undefined, user.id);
     expect(broadcastMock).not.toHaveBeenCalledWith(trip.id, 'packing:updated', expect.any(Object));
   });
 
@@ -1057,10 +1581,10 @@ describe('a restricted packing item over MCP', () => {
    * delete hands back.
    */
   it('is deleted for its owner alone', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
-    makePrivate(item.id, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
+    await makePrivate(item.id, user.id);
 
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
@@ -1069,16 +1593,14 @@ describe('a restricted packing item over MCP', () => {
       });
     });
 
-    expect(broadcastMock).toHaveBeenCalledWith(
-      trip.id, 'packing:deleted', expect.any(Object), undefined, user.id,
-    );
+    expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'packing:deleted', expect.any(Object), undefined, user.id);
     expect(broadcastMock).not.toHaveBeenCalledWith(trip.id, 'packing:deleted', expect.any(Object));
   });
 
   it('still tells the whole room about a shared one, unchanged', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const item = createPackingItem(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const item = await makePackingItem(orm, trip.id);
 
     await withHarness(user.id, async (h) => {
       await h.client.callTool({

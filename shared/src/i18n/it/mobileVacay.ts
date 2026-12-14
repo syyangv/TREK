@@ -5,15 +5,13 @@ const mobileVacay: TranslationStrings = {
   'mobileVacay.nextYear': 'Anno successivo',
   'mobileVacay.prevMonth': 'Mese precedente',
   'mobileVacay.nextMonth': 'Mese successivo',
-  'mobileVacay.usedCount': '{count} usati',
-  'mobileVacay.leftCount': '{count} rimanenti',
   'mobileVacay.left': 'rimanenti',
   'mobileVacay.modeCompany': 'Azienda',
   'mobileVacay.decreaseAllowance': 'Riduci giorni disponibili',
   'mobileVacay.increaseAllowance': 'Aumenta giorni disponibili',
   'mobileVacay.companyLegend': 'Ferie aziendali',
-  'mobileVacay.editCalendar': 'Modifica calendario',
-  'mobileVacay.viewYear': 'Visualizza anno',
+  'mobileVacay.people': 'Persone',
+  'mobileVacay.legend': 'Legenda',
 };
 
 export default mobileVacay;

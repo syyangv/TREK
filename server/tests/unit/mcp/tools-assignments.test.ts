@@ -2,69 +2,83 @@
  * Unit tests for MCP assignment tools: assign_place_to_day, unassign_place,
  * reorder_day_assignments, update_assignment_time, update_assignment_notes.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { DayAssignments } from '../../../src/db/entities/DayAssignments.entity';
+import { JourneyEntries } from '../../../src/db/entities/JourneyEntries.entity';
+import { RoadtripVias } from '../../../src/db/entities/RoadtripVias.entity';
+import { TourWaypoints } from '../../../src/db/entities/TourWaypoints.entity';
+import { makeDayAssignment } from '../../helpers/factories/itinerary';
+import { makeJourney, linkTripToJourney } from '../../helpers/factories/journeys';
+import { makePlace } from '../../helpers/factories/places';
+import { countRows, findRow, findRows, insertRow, insertRows, updateRows } from '../../helpers/factories/rows';
+import { makeTour } from '../../helpers/factories/tours';
+import { makeDay, makeTrip } from '../../helpers/factories/trips';
+import { makeUser } from '../../helpers/factories/users';
+import { FakeRealtimeService } from '../../helpers/fake-realtime';
+import { createMcpHarness, parseToolResult, type McpHarness } from '../../helpers/mcp-harness';
+import { oneByOne } from '../../helpers/one-by-one';
+import { resetDatabase } from '../../helpers/reset-database';
+import { bootTestApp } from '../../helpers/test-app';
+import { MikroORM } from '@mikro-orm/core';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+
+const realtime = new FakeRealtimeService();
+const broadcastMock = realtime.broadcastMock;
+
+// The booted container's own ORM, the one the tools write through.
+let orm: MikroORM;
+
+beforeAll(async () => {
+  orm = (await bootTestApp(realtime)).get(MikroORM);
 });
 
-vi.mock('../../../src/db/database', () => dbMock);
-vi.mock('../../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-}));
+/** The day's assignment ids in order_index order. */
+async function dayOrder(dayId: number): Promise<number[]> {
+  return (await findRows(orm, DayAssignments, { day: dayId }, { order_index: 'asc' })).map((r) => r.id);
+}
 
-const { broadcastMock } = vi.hoisted(() => ({ broadcastMock: vi.fn() }));
-vi.mock('../../../src/websocket', () => ({ broadcast: broadcastMock }));
+/** `count` stops of the place on the day, order_index 0 upwards; their ids in that order. */
+async function stops(dayId: number, placeId: number, count: number): Promise<number[]> {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const rows = await oneByOne(indexes, (i) => makeDayAssignment(orm, dayId, placeId, { order_index: i }));
+  return rows.map((row) => row.id);
+}
 
-import { createTables } from '../../../src/db/schema';
-import { runMigrations } from '../../../src/db/migrations';
-import { resetTestDb } from '../../helpers/test-db';
-import { createUser, createTrip, createDay, createPlace, createDayAssignment, createJourney } from '../../helpers/factories';
-import { createMcpHarness, parseToolResult, type McpHarness } from '../../helpers/mcp-harness';
+async function viaAfterIndex(id: number) {
+  const row = await findRow(orm, RoadtripVias, { id });
+  return row ? { after_order_index: row.after_order_index } : undefined;
+}
+
+async function assignmentNotes(id: number) {
+  const row = await findRow(orm, DayAssignments, { id });
+  return row ? { notes: row.notes } : undefined;
+}
 
 /** Link a journey to a trip so reconcileTripSkeletons has a target. */
 function linkJourney(journeyId: number, tripId: number) {
-  testDb.prepare('INSERT INTO journey_trips (journey_id, trip_id, added_at) VALUES (?, ?, ?)').run(journeyId, tripId, Date.now());
+  return linkTripToJourney(orm, journeyId, tripId);
 }
 function skeletonFor(journeyId: number, placeId: number) {
-  return testDb.prepare('SELECT * FROM journey_entries WHERE journey_id = ? AND source_place_id = ?').get(journeyId, placeId) as any;
+  return findRow(orm, JourneyEntries, { journey: journeyId, sourcePlace: placeId });
 }
 
-beforeAll(() => {
-  createTables(testDb);
-  runMigrations(testDb);
-});
-
-beforeEach(() => {
-  resetTestDb(testDb);
+beforeEach(async () => {
+  await resetDatabase(orm);
   broadcastMock.mockClear();
   delete process.env.DEMO_MODE;
 });
 
-afterAll(() => {
-  testDb.close();
+afterAll(async () => {
+  await (await bootTestApp(realtime)).close();
 });
 
 async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>) {
-  const h = await createMcpHarness({ userId, withResources: false });
-  try { await fn(h); } finally { await h.cleanup(); }
+  const h = await createMcpHarness({ realtime, userId, withResources: false });
+  try {
+    await fn(h);
+  } finally {
+    await h.cleanup();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -72,11 +86,101 @@ async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>)
 // ---------------------------------------------------------------------------
 
 describe('Tool: assign_place_to_day', () => {
+  it('sets and clears a visit day end through the shared service', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const visit = await makeDayAssignment(orm, day.id, place.id);
+    await withHarness(user.id, async (h) => {
+      await oneByOne([true, false], async (end_day) => {
+        const changed = await h.client.callTool({
+          name: 'set_assignment_end_day',
+          arguments: { tripId: trip.id, assignmentId: visit.id, end_day },
+        });
+        expect(parseToolResult(changed)).toMatchObject({ assignment: { end_day } });
+      });
+      const other = await makeTrip(orm, user.id);
+      const refused = await h.client.callTool({
+        name: 'set_assignment_end_day',
+        arguments: { tripId: other.id, assignmentId: visit.id, end_day: true },
+      });
+      expect(refused.isError).toBe(true);
+    });
+  });
+
+  it('set_assignment_stay: changes the stay of one visit and leaves the other visit of the place alone (#3092)', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const first = await makeDayAssignment(orm, day.id, place.id);
+    const second = await makeDayAssignment(orm, day.id, place.id);
+    await withHarness(user.id, async (h) => {
+      const changed = await h.client.callTool({
+        name: 'set_assignment_stay',
+        arguments: { tripId: trip.id, assignmentId: second.id, stay_minutes: 5 },
+      });
+      expect(parseToolResult(changed)).toMatchObject({ assignment: { id: second.id, stay_minutes: 5 } });
+      const other = await makeTrip(orm, user.id);
+      const refused = await h.client.callTool({
+        name: 'set_assignment_stay',
+        arguments: { tripId: other.id, assignmentId: second.id, stay_minutes: 5 },
+      });
+      expect(refused.isError).toBe(true);
+    });
+    const rows = await findRows(orm, DayAssignments, { id: { $in: [first.id, second.id] } }, { id: 'asc' });
+    expect(rows.map((r) => r.stay_minutes)).toEqual([null, 5]);
+  });
+
+  it('MDT-MCP-001:puts one stage of a multi-day tour on a day, refusing as REST does', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const secondDay = await makeDay(orm, trip.id);
+    const tour = await makePlace(orm, trip.id);
+    await makeTour(orm, tour.id, { max_hiking_difficulty: 2 });
+    await insertRows(
+      orm,
+      TourWaypoints,
+      ['stop-start', 'stop-hut', 'stop-end'].map((station_key, sequence) => ({
+        place: tour.id,
+        lat: 47 + sequence / 10,
+        lng: 11,
+        role: sequence === 0 ? 'start' : sequence === 2 ? 'end' : 'via',
+        sequence,
+        station_key,
+        stage_end: sequence === 1 ? 1 : 0,
+      })),
+    );
+
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: day.id, placeId: tour.id, tourStageKey: 'stop-hut' },
+      });
+      expect(parseToolResult(result)).toMatchObject({ assignment: { day_id: day.id, tour_stage_key: 'stop-hut' } });
+      const again = await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: secondDay.id, placeId: tour.id, tourStageKey: 'stop-hut' },
+      });
+      expect(again.isError).toBe(true);
+      expect(JSON.stringify(again.content)).toContain('Stage is already on a day');
+      const unknown = await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: secondDay.id, placeId: tour.id, tourStageKey: 'stop-end' },
+      });
+      expect(unknown.isError).toBe(true);
+      expect(JSON.stringify(unknown.content)).toContain('Tour has no such stage');
+    });
+    expect(await countRows(orm, DayAssignments, { place: tour.id })).toBe(1);
+  });
+
   it('assigns a place to a day', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -92,32 +196,32 @@ describe('Tool: assign_place_to_day', () => {
   });
 
   it('creates a skeleton suggestion in a linked journey', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id, { name: 'Linked Place' });
-    const journey = createJourney(testDb, user.id);
-    linkJourney(journey.id, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id, { name: 'Linked Place' });
+    const journey = await makeJourney(orm, user.id);
+    await linkJourney(journey.id, trip.id);
 
     await withHarness(user.id, async (h) => {
       await h.client.callTool({
         name: 'assign_place_to_day',
         arguments: { tripId: trip.id, dayId: day.id, placeId: place.id },
       });
-      const skeleton = skeletonFor(journey.id, place.id);
-      expect(skeleton).toBeDefined();
-      expect(skeleton.type).toBe('skeleton');
-      expect(skeleton.title).toBe('Linked Place');
+      const skeleton = await skeletonFor(journey.id, place.id);
+      expect(skeleton).not.toBeNull();
+      expect(skeleton!.type).toBe('skeleton');
+      expect(skeleton!.title).toBe('Linked Place');
     });
   });
 
   it('auto-increments order_index for subsequent assignments', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place1 = createPlace(testDb, trip.id, { name: 'P1' });
-    const place2 = createPlace(testDb, trip.id, { name: 'P2' });
-    createDayAssignment(testDb, day.id, place1.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place1 = await makePlace(orm, trip.id, { name: 'P1' });
+    const place2 = await makePlace(orm, trip.id, { name: 'P2' });
+    await makeDayAssignment(orm, day.id, place1.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -129,23 +233,63 @@ describe('Tool: assign_place_to_day', () => {
     });
   });
 
-  it('broadcasts assignment:created event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
+  it('puts a visit created with a start into time order and broadcasts the new order', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const [morning, afternoon, evening] = await stops(day.id, place.id, 3);
+    await updateRows(orm, DayAssignments, { id: morning }, { assignment_time: '09:00' });
+    await updateRows(orm, DayAssignments, { id: afternoon }, { assignment_time: '15:00' });
+    const via = await insertRow(orm, RoadtripVias, {
+      day: day.id,
+      after_order_index: 1,
+      sequence: 0,
+      lat: 48.1,
+      lng: 11.5,
+    });
+
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'assign_place_to_day', arguments: { tripId: trip.id, dayId: day.id, placeId: place.id } });
+      const result = await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: day.id, placeId: place.id, place_time: '11:00' },
+      });
+      const { assignment } = parseToolResult(result) as { assignment: { id: number; order_index: number } };
+      expect(assignment.order_index).toBe(1);
+      expect(await dayOrder(day.id)).toEqual([morning, assignment.id, afternoon, evening]);
+      expect(broadcastMock).toHaveBeenCalledWith(
+        trip.id,
+        'assignment:reordered',
+        expect.objectContaining({ dayId: day.id, orderedIds: [morning, assignment.id, afternoon, evening] }),
+      );
+      expect(broadcastMock).toHaveBeenCalledWith(
+        trip.id,
+        'roadtripVia:changed',
+        expect.objectContaining({ dayId: day.id, vias: [expect.objectContaining({ id: via, after_order_index: 2 })] }),
+      );
+    });
+  });
+
+  it('broadcasts assignment:created event', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    await withHarness(user.id, async (h) => {
+      await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: day.id, placeId: place.id },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'assignment:created', expect.any(Object));
     });
   });
 
   it('returns error when day does not belong to trip', async () => {
-    const { user } = createUser(testDb);
-    const trip1 = createTrip(testDb, user.id);
-    const trip2 = createTrip(testDb, user.id);
-    const dayFromTrip2 = createDay(testDb, trip2.id);
-    const place = createPlace(testDb, trip1.id);
+    const { user } = await makeUser(orm);
+    const trip1 = await makeTrip(orm, user.id);
+    const trip2 = await makeTrip(orm, user.id);
+    const dayFromTrip2 = await makeDay(orm, trip2.id);
+    const place = await makePlace(orm, trip1.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -157,11 +301,11 @@ describe('Tool: assign_place_to_day', () => {
   });
 
   it('returns error when place does not belong to trip', async () => {
-    const { user } = createUser(testDb);
-    const trip1 = createTrip(testDb, user.id);
-    const trip2 = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip1.id);
-    const placeFromTrip2 = createPlace(testDb, trip2.id);
+    const { user } = await makeUser(orm);
+    const trip1 = await makeTrip(orm, user.id);
+    const trip2 = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip1.id);
+    const placeFromTrip2 = await makePlace(orm, trip2.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -173,13 +317,16 @@ describe('Tool: assign_place_to_day', () => {
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'assign_place_to_day', arguments: { tripId: trip.id, dayId: day.id, placeId: place.id } });
+      const result = await h.client.callTool({
+        name: 'assign_place_to_day',
+        arguments: { tripId: trip.id, dayId: day.id, placeId: place.id },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -191,11 +338,11 @@ describe('Tool: assign_place_to_day', () => {
 
 describe('Tool: unassign_place', () => {
   it('removes a place assignment from a day', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -204,61 +351,76 @@ describe('Tool: unassign_place', () => {
       });
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
-      expect(testDb.prepare('SELECT id FROM day_assignments WHERE id = ?').get(assignment.id)).toBeUndefined();
+      expect(await findRow(orm, DayAssignments, { id: assignment.id })).toBeNull();
     });
   });
 
   it('broadcasts assignment:deleted event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'unassign_place', arguments: { tripId: trip.id, dayId: day.id, assignmentId: assignment.id } });
+      await h.client.callTool({
+        name: 'unassign_place',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentId: assignment.id },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'assignment:deleted', expect.any(Object));
     });
   });
 
   it('removes the linked journey skeleton when the place is unassigned', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const journey = createJourney(testDb, user.id);
-    linkJourney(journey.id, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const journey = await makeJourney(orm, user.id);
+    await linkJourney(journey.id, trip.id);
 
     await withHarness(user.id, async (h) => {
       // Assign via MCP (materialises the skeleton), then unassign that same assignment.
       const assigned = parseToolResult(
-        await h.client.callTool({ name: 'assign_place_to_day', arguments: { tripId: trip.id, dayId: day.id, placeId: place.id } }),
+        await h.client.callTool({
+          name: 'assign_place_to_day',
+          arguments: { tripId: trip.id, dayId: day.id, placeId: place.id },
+        }),
       ) as any;
-      expect(skeletonFor(journey.id, place.id)).toBeDefined();
+      expect(await skeletonFor(journey.id, place.id)).not.toBeNull();
 
-      await h.client.callTool({ name: 'unassign_place', arguments: { tripId: trip.id, dayId: day.id, assignmentId: assigned.assignment.id } });
-      expect(skeletonFor(journey.id, place.id)).toBeUndefined();
+      await h.client.callTool({
+        name: 'unassign_place',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentId: assigned.assignment.id },
+      });
+      expect(await skeletonFor(journey.id, place.id)).toBeNull();
     });
   });
 
   it('returns error when assignment is not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'unassign_place', arguments: { tripId: trip.id, dayId: day.id, assignmentId: 99999 } });
+      const result = await h.client.callTool({
+        name: 'unassign_place',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentId: 99999 },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'unassign_place', arguments: { tripId: trip.id, dayId: day.id, assignmentId: assignment.id } });
+      const result = await h.client.callTool({
+        name: 'unassign_place',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentId: assignment.id },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -268,15 +430,67 @@ describe('Tool: unassign_place', () => {
 // reorder_day_assignments
 // ---------------------------------------------------------------------------
 
+describe('Tool: clear_day_assignments (#2470)', () => {
+  it('removes every place from the day and broadcasts each removal', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const a1 = await makeDayAssignment(orm, day.id, place.id);
+    const a2 = await makeDayAssignment(orm, day.id, place.id);
+    await withHarness(user.id, async (h) => {
+      const data = parseToolResult(
+        await h.client.callTool({ name: 'clear_day_assignments', arguments: { tripId: trip.id, dayId: day.id } }),
+      ) as any;
+      expect(data.success).toBe(true);
+      expect([...data.removedIds].sort()).toEqual([a1.id, a2.id].sort());
+      expect(await countRows(orm, DayAssignments, { day: day.id })).toBe(0);
+      expect(broadcastMock).toHaveBeenCalledWith(
+        trip.id,
+        'assignment:deleted',
+        expect.objectContaining({ assignmentId: a1.id, dayId: day.id }),
+      );
+    });
+  });
+
+  it('returns an error for a day on another trip', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const otherTrip = await makeTrip(orm, user.id);
+    const foreignDay = await makeDay(orm, otherTrip.id);
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'clear_day_assignments',
+        arguments: { tripId: trip.id, dayId: foreignDay.id },
+      });
+      expect(result.isError).toBe(true);
+    });
+  });
+
+  it('returns access denied for non-member', async () => {
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'clear_day_assignments',
+        arguments: { tripId: trip.id, dayId: day.id },
+      });
+      expect(result.isError).toBe(true);
+    });
+  });
+});
+
 describe('Tool: reorder_day_assignments', () => {
   it('reorders assignments by updating order_index', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place1 = createPlace(testDb, trip.id, { name: 'First' });
-    const place2 = createPlace(testDb, trip.id, { name: 'Second' });
-    const a1 = createDayAssignment(testDb, day.id, place1.id, { order_index: 0 });
-    const a2 = createDayAssignment(testDb, day.id, place2.id, { order_index: 1 });
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place1 = await makePlace(orm, trip.id, { name: 'First' });
+    const place2 = await makePlace(orm, trip.id, { name: 'Second' });
+    const a1 = await makeDayAssignment(orm, day.id, place1.id, { order_index: 0 });
+    const a2 = await makeDayAssignment(orm, day.id, place2.id, { order_index: 1 });
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -286,21 +500,24 @@ describe('Tool: reorder_day_assignments', () => {
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
 
-      const a1Updated = testDb.prepare('SELECT order_index FROM day_assignments WHERE id = ?').get(a1.id) as { order_index: number };
-      const a2Updated = testDb.prepare('SELECT order_index FROM day_assignments WHERE id = ?').get(a2.id) as { order_index: number };
+      const a1Updated = (await findRow(orm, DayAssignments, { id: a1.id }))!;
+      const a2Updated = (await findRow(orm, DayAssignments, { id: a2.id }))!;
       expect(a2Updated.order_index).toBe(0);
       expect(a1Updated.order_index).toBe(1);
     });
   });
 
   it('broadcasts assignment:reordered event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const a = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const a = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'reorder_day_assignments', arguments: { tripId: trip.id, dayId: day.id, assignmentIds: [a.id] } });
+      await h.client.callTool({
+        name: 'reorder_day_assignments',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentIds: [a.id] },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(
         trip.id,
         'assignment:reordered',
@@ -310,23 +527,29 @@ describe('Tool: reorder_day_assignments', () => {
   });
 
   it('returns error when day does not belong to trip', async () => {
-    const { user } = createUser(testDb);
-    const trip1 = createTrip(testDb, user.id);
-    const trip2 = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip2.id);
+    const { user } = await makeUser(orm);
+    const trip1 = await makeTrip(orm, user.id);
+    const trip2 = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip2.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'reorder_day_assignments', arguments: { tripId: trip1.id, dayId: day.id, assignmentIds: [1] } });
+      const result = await h.client.callTool({
+        name: 'reorder_day_assignments',
+        arguments: { tripId: trip1.id, dayId: day.id, assignmentIds: [1] },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const day = createDay(testDb, trip.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'reorder_day_assignments', arguments: { tripId: trip.id, dayId: day.id, assignmentIds: [1] } });
+      const result = await h.client.callTool({
+        name: 'reorder_day_assignments',
+        arguments: { tripId: trip.id, dayId: day.id, assignmentIds: [1] },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -338,11 +561,11 @@ describe('Tool: reorder_day_assignments', () => {
 
 describe('Tool: update_assignment_time', () => {
   it('sets start and end times for an assignment', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -356,12 +579,17 @@ describe('Tool: update_assignment_time', () => {
   });
 
   it('clears times with null', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
-    testDb.prepare('UPDATE day_assignments SET assignment_time = ?, assignment_end_time = ? WHERE id = ?').run('09:00', '11:00', assignment.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
+    await updateRows(
+      orm,
+      DayAssignments,
+      { id: assignment.id },
+      { assignment_time: '09:00', assignment_end_time: '11:00' },
+    );
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
@@ -375,35 +603,142 @@ describe('Tool: update_assignment_time', () => {
   });
 
   it('broadcasts assignment:updated event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'update_assignment_time', arguments: { tripId: trip.id, assignmentId: assignment.id, place_time: '10:00' } });
+      await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: assignment.id, place_time: '10:00' },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'assignment:updated', expect.any(Object));
     });
   });
 
-  it('returns error when assignment not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+  // Same service method as PUT /assignments/:id/time, so the same order and the same
+  // three events. A: untimed, B: 15:00, C: untimed, D gets 10:00.
+  it('keeps untimed stops in place, sorts the timed ones and sends the day and its vias like REST', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const [a, b, c, d] = await stops(day.id, place.id, 4);
+    await updateRows(orm, DayAssignments, { id: b }, { assignment_time: '15:00' });
+    const via = await insertRow(orm, RoadtripVias, {
+      day: day.id,
+      after_order_index: 1,
+      sequence: 0,
+      lat: 48.1,
+      lng: 11.5,
+    });
+
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_assignment_time', arguments: { tripId: trip.id, assignmentId: 99999, place_time: '09:00' } });
+      const result = await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: d, place_time: '10:00' },
+      });
+      expect((parseToolResult(result) as { assignment: { assignment_time: string } }).assignment.assignment_time).toBe(
+        '10:00',
+      );
+    });
+
+    const order = await dayOrder(day.id);
+    expect(order).toEqual([a, d, b, c]);
+    expect(await viaAfterIndex(via)).toEqual({ after_order_index: 2 });
+    expect(broadcastMock).toHaveBeenCalledWith(
+      trip.id,
+      'assignment:reordered',
+      expect.objectContaining({ dayId: day.id, orderedIds: [a, d, b, c] }),
+    );
+    expect(broadcastMock).toHaveBeenCalledWith(
+      trip.id,
+      'roadtripVia:changed',
+      expect.objectContaining({
+        dayId: day.id,
+        vias: [expect.objectContaining({ id: via, after_order_index: 2 })],
+      }),
+    );
+  });
+
+  it('sends only the row when the start leaves the day as it was', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const [a, b, c] = await stops(day.id, place.id, 3);
+
+    await withHarness(user.id, async (h) => {
+      await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: c, place_time: '14:00' },
+      });
+    });
+
+    const order = await dayOrder(day.id);
+    expect(order).toEqual([a, b, c]);
+    expect(broadcastMock.mock.calls.map((call) => call[1])).toEqual(['assignment:updated']);
+  });
+
+  it('leaves a day out of time order as it is when the call names only the end', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    // B starts before A and was put behind it on purpose.
+    const [a, b] = await stops(day.id, place.id, 2);
+    await updateRows(orm, DayAssignments, { id: a }, { assignment_time: '14:00' });
+    await updateRows(orm, DayAssignments, { id: b }, { assignment_time: '10:00' });
+    const via = await insertRow(orm, RoadtripVias, {
+      day: day.id,
+      after_order_index: 0,
+      sequence: 0,
+      lat: 48.1,
+      lng: 11.5,
+    });
+
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: b, end_time: '11:30' },
+      });
+      expect(
+        (parseToolResult(result) as { assignment: { assignment_time: string; assignment_end_time: string } })
+          .assignment,
+      ).toMatchObject({ assignment_time: '10:00', assignment_end_time: '11:30' });
+    });
+
+    const order = await dayOrder(day.id);
+    expect(order).toEqual([a, b]);
+    expect(await viaAfterIndex(via)).toEqual({ after_order_index: 0 });
+    expect(broadcastMock.mock.calls.map((call) => call[1])).toEqual(['assignment:updated']);
+  });
+
+  it('returns error when assignment not found', async () => {
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: 99999, place_time: '09:00' },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_assignment_time', arguments: { tripId: trip.id, assignmentId: assignment.id, place_time: '09:00' } });
+      const result = await h.client.callTool({
+        name: 'update_assignment_time',
+        arguments: { tripId: trip.id, assignmentId: assignment.id, place_time: '09:00' },
+      });
       expect(result.isError).toBe(true);
     });
   });
@@ -415,78 +750,97 @@ describe('Tool: update_assignment_time', () => {
 
 describe('Tool: update_assignment_notes', () => {
   it('sets the day-specific note on an assignment', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
 
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'update_assignment_notes',
-        arguments: { tripId: trip.id, assignmentId: assignment.id, notes: 'Book the 10:00 timed entry and arrive 15 minutes early' },
+        arguments: {
+          tripId: trip.id,
+          assignmentId: assignment.id,
+          notes: 'Book the 10:00 timed entry and arrive 15 minutes early',
+        },
       });
       const data = parseToolResult(result) as any;
       expect(data.assignment.notes).toBe('Book the 10:00 timed entry and arrive 15 minutes early');
-      expect(testDb.prepare('SELECT notes FROM day_assignments WHERE id = ?').get(assignment.id)).toEqual({ notes: 'Book the 10:00 timed entry and arrive 15 minutes early' });
+      expect(await assignmentNotes(assignment.id)).toEqual({
+        notes: 'Book the 10:00 timed entry and arrive 15 minutes early',
+      });
     });
   });
 
   it('clears the note with null and with an empty string', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
-    testDb.prepare('UPDATE day_assignments SET notes = ? WHERE id = ?').run('old', assignment.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
+    await updateRows(orm, DayAssignments, { id: assignment.id }, { notes: 'old' });
 
     await withHarness(user.id, async (h) => {
-      const cleared = parseToolResult(await h.client.callTool({
-        name: 'update_assignment_notes',
-        arguments: { tripId: trip.id, assignmentId: assignment.id, notes: null },
-      })) as any;
+      const cleared = parseToolResult(
+        await h.client.callTool({
+          name: 'update_assignment_notes',
+          arguments: { tripId: trip.id, assignmentId: assignment.id, notes: null },
+        }),
+      ) as any;
       expect(cleared.assignment.notes).toBeNull();
-      testDb.prepare('UPDATE day_assignments SET notes = ? WHERE id = ?').run('old', assignment.id);
-      const emptied = parseToolResult(await h.client.callTool({
-        name: 'update_assignment_notes',
-        arguments: { tripId: trip.id, assignmentId: assignment.id, notes: '' },
-      })) as any;
+      await updateRows(orm, DayAssignments, { id: assignment.id }, { notes: 'old' });
+      const emptied = parseToolResult(
+        await h.client.callTool({
+          name: 'update_assignment_notes',
+          arguments: { tripId: trip.id, assignmentId: assignment.id, notes: '' },
+        }),
+      ) as any;
       expect(emptied.assignment.notes).toBeNull();
     });
   });
 
   it('broadcasts assignment:updated event', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      await h.client.callTool({ name: 'update_assignment_notes', arguments: { tripId: trip.id, assignmentId: assignment.id, notes: 'n' } });
+      await h.client.callTool({
+        name: 'update_assignment_notes',
+        arguments: { tripId: trip.id, assignmentId: assignment.id, notes: 'n' },
+      });
       expect(broadcastMock).toHaveBeenCalledWith(trip.id, 'assignment:updated', expect.any(Object));
     });
   });
 
   it('returns error when assignment not found', async () => {
-    const { user } = createUser(testDb);
-    const trip = createTrip(testDb, user.id);
+    const { user } = await makeUser(orm);
+    const trip = await makeTrip(orm, user.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_assignment_notes', arguments: { tripId: trip.id, assignmentId: 99999, notes: 'n' } });
+      const result = await h.client.callTool({
+        name: 'update_assignment_notes',
+        arguments: { tripId: trip.id, assignmentId: 99999, notes: 'n' },
+      });
       expect(result.isError).toBe(true);
     });
   });
 
   it('returns access denied for non-member', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const trip = createTrip(testDb, other.id);
-    const day = createDay(testDb, trip.id);
-    const place = createPlace(testDb, trip.id);
-    const assignment = createDayAssignment(testDb, day.id, place.id);
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const trip = await makeTrip(orm, other.id);
+    const day = await makeDay(orm, trip.id);
+    const place = await makePlace(orm, trip.id);
+    const assignment = await makeDayAssignment(orm, day.id, place.id);
     await withHarness(user.id, async (h) => {
-      const result = await h.client.callTool({ name: 'update_assignment_notes', arguments: { tripId: trip.id, assignmentId: assignment.id, notes: 'n' } });
+      const result = await h.client.callTool({
+        name: 'update_assignment_notes',
+        arguments: { tripId: trip.id, assignmentId: assignment.id, notes: 'n' },
+      });
       expect(result.isError).toBe(true);
-      expect(testDb.prepare('SELECT notes FROM day_assignments WHERE id = ?').get(assignment.id)).toEqual({ notes: null });
+      expect(await assignmentNotes(assignment.id)).toEqual({ notes: null });
     });
   });
 });

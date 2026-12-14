@@ -1,8 +1,8 @@
+import { readEnv } from '../../app-config';
+import { Injectable, Logger } from '@nestjs/common';
+
 import fs from 'node:fs';
 import path from 'node:path';
-import { Injectable, Logger } from '@nestjs/common';
-import { readEnv } from '../../app-config';
-import { OBSIDIAN_VAULT_PATH } from '../../config';
 
 /**
  * Writes TREK-marked days into the Yearly Glance leave-plan table (请假计划.md).
@@ -23,7 +23,11 @@ const DIVIDER_RE = /^\s*\|[\s:|-]+\|\s*$/;
 
 export const TREK_PLAN_NOTE = 'TREK';
 export type PlannedLeaveType = 'PTO' | '病假' | '公共假期';
-export interface PlanRowSpec { date: string; type: PlannedLeaveType; note: string }
+export interface PlanRowSpec {
+  date: string;
+  type: PlannedLeaveType;
+  note: string;
+}
 export type PlanWriteResult = 'added' | 'removed' | 'unchanged' | 'skipped';
 
 export class LeavePlanConflictError extends Error {
@@ -33,7 +37,12 @@ export class LeavePlanConflictError extends Error {
   }
 }
 
-interface TableLayout { headerIndex: number; dividerIndex: number; columns: { date: number; type: number; note: number }; width: number }
+interface TableLayout {
+  headerIndex: number;
+  dividerIndex: number;
+  columns: { date: number; type: number; note: number };
+  width: number;
+}
 
 function splitCells(line: string): string[] {
   const match = ROW_RE.exec(line);
@@ -47,7 +56,8 @@ function findTable(lines: string[]): TableLayout | null {
     const date = header.indexOf('date');
     const type = header.indexOf('type');
     const note = header.indexOf('note');
-    if (date >= 0 && type >= 0) return { headerIndex: i, dividerIndex: i + 1, columns: { date, type, note }, width: header.length };
+    if (date >= 0 && type >= 0)
+      return { headerIndex: i, dividerIndex: i + 1, columns: { date, type, note }, width: header.length };
   }
   return null;
 }
@@ -57,7 +67,12 @@ function bodyRows(lines: string[], table: TableLayout): { index: number; date: s
   const rows: { index: number; date: string; type: string; note: string }[] = [];
   for (let i = table.dividerIndex + 1; i < lines.length && ROW_RE.test(lines[i]); i++) {
     const cells = splitCells(lines[i]);
-    rows.push({ index: i, date: cells[table.columns.date] ?? '', type: cells[table.columns.type] ?? '', note: table.columns.note >= 0 ? (cells[table.columns.note] ?? '') : '' });
+    rows.push({
+      index: i,
+      date: cells[table.columns.date] ?? '',
+      type: cells[table.columns.type] ?? '',
+      note: table.columns.note >= 0 ? (cells[table.columns.note] ?? '') : '',
+    });
   }
   return rows;
 }
@@ -93,7 +108,9 @@ export function removePlanRows(content: string, spec: PlanRowSpec): { content: s
   const { lines, eol } = splitLines(content);
   const table = findTable(lines);
   if (!table) return { content, changed: false };
-  const doomed = bodyRows(lines, table).filter((row) => row.date === spec.date && row.type === spec.type && row.note === spec.note);
+  const doomed = bodyRows(lines, table).filter(
+    (row) => row.date === spec.date && row.type === spec.type && row.note === spec.note,
+  );
   if (doomed.length === 0) return { content, changed: false };
   for (const row of doomed.reverse()) lines.splice(row.index, 1);
   return { content: lines.join(eol), changed: true };
@@ -126,7 +143,7 @@ export class ObsidianLeavePlanWriter {
   private readonly logger = new Logger(ObsidianLeavePlanWriter.name);
 
   isEnabled(): boolean {
-    return /^(true|1|on|yes)$/i.test(readEnv().obsidian.vaultWriteEnabled) && OBSIDIAN_VAULT_PATH !== '';
+    return /^(true|1|on|yes)$/i.test(readEnv().obsidian.vaultWriteEnabled) && readEnv().obsidian.vaultPath !== '';
   }
 
   upsertPlanned(date: string, type: PlannedLeaveType = 'PTO'): PlanWriteResult {
@@ -145,13 +162,18 @@ export class ObsidianLeavePlanWriter {
   /** Seam for tests: runs after the new content is staged, before the final check and rename. */
   protected beforeReplace(_file: string): void {}
 
-  private apply(date: string, edit: (content: string) => { content: string; changed: boolean }, done: 'added' | 'removed'): PlanWriteResult {
+  private apply(
+    date: string,
+    edit: (content: string) => { content: string; changed: boolean },
+    done: 'added' | 'removed',
+  ): PlanWriteResult {
     if (!this.isEnabled()) return 'skipped';
-    const vault = fs.realpathSync(OBSIDIAN_VAULT_PATH);
+    const vault = fs.realpathSync(readEnv().obsidian.vaultPath);
     const file = findPlanFile(vault);
     if (!file) return 'skipped';
     const backups = path.resolve(this.backupDir());
-    if (backups === vault || backups.startsWith(vault + path.sep)) throw new Error('leave_plan_backup_dir_inside_vault');
+    if (backups === vault || backups.startsWith(vault + path.sep))
+      throw new Error('leave_plan_backup_dir_inside_vault');
 
     const before = fs.lstatSync(file);
     if (!before.isFile()) throw new Error('leave_plan_not_regular_file');
@@ -161,13 +183,21 @@ export class ObsidianLeavePlanWriter {
     if (!changed) return 'unchanged';
 
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
-    const backup = path.join(backups, `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${LEAVE_PLAN_FILE_NAME}`);
+    const backup = path.join(
+      backups,
+      `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${LEAVE_PLAN_FILE_NAME}`,
+    );
     fs.writeFileSync(backup, original, { mode: 0o600 });
 
     const tmp = path.join(path.dirname(file), `.${LEAVE_PLAN_FILE_NAME}.${process.pid}.${Date.now()}.tmp`);
     try {
       const fd = fs.openSync(tmp, 'wx', before.mode & 0o777);
-      try { fs.writeSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try {
+        fs.writeSync(fd, content);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       this.beforeReplace(file);
       // The file may have been edited (by the user or Obsidian Sync) since we read it: keep their version.
       if (fs.readFileSync(file, 'utf8') !== original) throw new LeavePlanConflictError();
@@ -182,7 +212,11 @@ export class ObsidianLeavePlanWriter {
   }
 
   private pruneBackups(dir: string): void {
-    const all = fs.readdirSync(dir).filter((name) => name.endsWith(LEAVE_PLAN_FILE_NAME)).sort();
-    for (const stale of all.slice(0, Math.max(0, all.length - BACKUPS_KEPT))) fs.rmSync(path.join(dir, stale), { force: true });
+    const all = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith(LEAVE_PLAN_FILE_NAME))
+      .sort();
+    for (const stale of all.slice(0, Math.max(0, all.length - BACKUPS_KEPT)))
+      fs.rmSync(path.join(dir, stale), { force: true });
   }
 }

@@ -1,60 +1,44 @@
 /**
  * Unit tests for MCP atlas and bucket list tools:
- * mark_country_visited, unmark_country_visited, create_bucket_list_item, delete_bucket_list_item.
+ * mark_country_visited, unmark_country_visited, create_bucket_list_item, delete_bucket_list_item,
+ * list_bucket_list.
  */
+import { BucketList } from '../../../src/db/entities/BucketList.entity';
+import { VisitedCountries } from '../../../src/db/entities/VisitedCountries.entity';
+import { AtlasService } from '../../../src/nest/atlas/atlas.service';
+import { makeBucketListItem, markCountryVisited } from '../../helpers/factories/atlas';
+import { countRows, findRow } from '../../helpers/factories/rows';
+import { makeUser } from '../../helpers/factories/users';
+import { createMcpHarness, parseToolResult, type McpHarness } from '../../helpers/mcp-harness';
+import { resetDatabase } from '../../helpers/reset-database';
+import { bootTestApp } from '../../helpers/test-app';
+import { MikroORM } from '@mikro-orm/core';
+
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
+// The booted container's own ORM, the one the tools write through.
+let orm: MikroORM;
+
+beforeAll(async () => {
+  orm = (await bootTestApp()).get(MikroORM);
 });
 
-vi.mock('../../../src/db/database', () => dbMock);
-vi.mock('../../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-}));
-
-vi.mock('../../../src/websocket', () => ({ broadcast: vi.fn() }));
-
-import { createTables } from '../../../src/db/schema';
-import { runMigrations } from '../../../src/db/migrations';
-import { resetTestDb } from '../../helpers/test-db';
-import { createUser, createBucketListItem, createVisitedCountry } from '../../helpers/factories';
-import { createMcpHarness, parseToolResult, type McpHarness } from '../../helpers/mcp-harness';
-
-beforeAll(() => {
-  createTables(testDb);
-  runMigrations(testDb);
-});
-
-beforeEach(() => {
-  resetTestDb(testDb);
+beforeEach(async () => {
+  await resetDatabase(orm);
   delete process.env.DEMO_MODE;
 });
 
-afterAll(() => {
-  testDb.close();
+afterAll(async () => {
+  await (await bootTestApp()).close();
 });
 
 async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>) {
   const h = await createMcpHarness({ userId, withResources: false });
-  try { await fn(h); } finally { await h.cleanup(); }
+  try {
+    await fn(h);
+  } finally {
+    await h.cleanup();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -63,32 +47,49 @@ async function withHarness(userId: number, fn: (h: McpHarness) => Promise<void>)
 
 describe('Tool: mark_country_visited', () => {
   it('marks a country as visited', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'mark_country_visited', arguments: { country_code: 'FR' } });
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
       expect(data.country_code).toBe('FR');
-      const row = testDb.prepare('SELECT country_code FROM visited_countries WHERE user_id = ? AND country_code = ?').get(user.id, 'FR');
+      // Where the atlas stands now, which the assistant's card and answer read.
+      expect(data.after).toEqual({ country_status: 'visited', countries_visited: 1 });
+      const row = await findRow(orm, VisitedCountries, { user: user.id, country_code: 'FR' });
       expect(row).toBeTruthy();
     });
   });
 
+  it('MCP-ATLAS-AFTER-001: a failed read after the mark leaves `after` out, not the done write', async () => {
+    const { user } = await makeUser(orm);
+    const stats = vi.spyOn(AtlasService.prototype, 'stats').mockRejectedValue(new Error('stats unavailable'));
+    try {
+      await withHarness(user.id, async (h) => {
+        const result = await h.client.callTool({ name: 'mark_country_visited', arguments: { country_code: 'NO' } });
+        expect(result.isError).toBeFalsy();
+        expect(parseToolResult(result)).toEqual({ success: true, country_code: 'NO' });
+        expect(await findRow(orm, VisitedCountries, { user: user.id, country_code: 'NO' })).toBeTruthy();
+      });
+    } finally {
+      stats.mockRestore();
+    }
+  });
+
   it('is idempotent — marking twice does not error', async () => {
-    const { user } = createUser(testDb);
-    createVisitedCountry(testDb, user.id, 'JP');
+    const { user } = await makeUser(orm);
+    await markCountryVisited(orm, user.id, 'JP');
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'mark_country_visited', arguments: { country_code: 'JP' } });
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
-      const count = (testDb.prepare('SELECT COUNT(*) as c FROM visited_countries WHERE user_id = ? AND country_code = ?').get(user.id, 'JP') as { c: number }).c;
+      const count = await countRows(orm, VisitedCountries, { user: user.id, country_code: 'JP' });
       expect(count).toBe(1);
     });
   });
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'mark_country_visited', arguments: { country_code: 'DE' } });
       expect(result.isError).toBe(true);
@@ -102,19 +103,22 @@ describe('Tool: mark_country_visited', () => {
 
 describe('Tool: unmark_country_visited', () => {
   it('removes a visited country', async () => {
-    const { user } = createUser(testDb);
-    createVisitedCountry(testDb, user.id, 'ES');
+    const { user } = await makeUser(orm);
+    await markCountryVisited(orm, user.id, 'ES');
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'unmark_country_visited', arguments: { country_code: 'ES' } });
-      const data = parseToolResult(result) as any;
-      expect(data.success).toBe(true);
-      const row = testDb.prepare('SELECT country_code FROM visited_countries WHERE user_id = ? AND country_code = ?').get(user.id, 'ES');
-      expect(row).toBeUndefined();
+      expect(parseToolResult(result)).toEqual({
+        success: true,
+        country_code: 'ES',
+        after: { country_status: null, countries_visited: 0 },
+      });
+      const row = await findRow(orm, VisitedCountries, { user: user.id, country_code: 'ES' });
+      expect(row).toBeNull();
     });
   });
 
   it('succeeds even when country was not marked (no-op)', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'unmark_country_visited', arguments: { country_code: 'AU' } });
       const data = parseToolResult(result) as any;
@@ -124,8 +128,8 @@ describe('Tool: unmark_country_visited', () => {
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
-    createVisitedCountry(testDb, user.id, 'IT');
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    await markCountryVisited(orm, user.id, 'IT');
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'unmark_country_visited', arguments: { country_code: 'IT' } });
       expect(result.isError).toBe(true);
@@ -138,8 +142,39 @@ describe('Tool: unmark_country_visited', () => {
 // ---------------------------------------------------------------------------
 
 describe('Tool: create_bucket_list_item', () => {
+  it('stores a wished-for region and refuses one outside its country (#1901)', async () => {
+    const { user } = await makeUser(orm);
+    await withHarness(user.id, async (h) => {
+      const ok = parseToolResult(
+        await h.client.callTool({
+          name: 'create_bucket_list_item',
+          arguments: { name: 'Bayern', country_code: 'DE', region_code: 'DE-BY' },
+        }),
+      ) as any;
+      expect(ok.item.region_code).toBe('DE-BY');
+      const bad = await h.client.callTool({
+        name: 'create_bucket_list_item',
+        arguments: { name: 'Berlin', country_code: 'FR', region_code: 'DE-BE' },
+      });
+      expect(bad.isError).toBe(true);
+    });
+  });
+
+  it('stores a region whose bundled code is longer than an ISO one (#3323)', async () => {
+    const { user } = await makeUser(orm);
+    await withHarness(user.id, async (h) => {
+      const result = parseToolResult(
+        await h.client.callTool({
+          name: 'create_bucket_list_item',
+          arguments: { name: 'Nakhchivan', country_code: 'AZ', region_code: 'az-nakhchivanautonomousrepublic' },
+        }),
+      ) as { item: { region_code: string | null } };
+      expect(result.item.region_code).toBe('AZ-NAKHCHIVANAUTONOMOUSREPUBLIC');
+    });
+  });
+
   it('creates a bucket list item with all fields', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_bucket_list_item',
@@ -153,7 +188,7 @@ describe('Tool: create_bucket_list_item', () => {
   });
 
   it('creates a minimal item (name only)', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'create_bucket_list_item', arguments: { name: 'Antarctica' } });
       const data = parseToolResult(result) as any;
@@ -163,7 +198,7 @@ describe('Tool: create_bucket_list_item', () => {
   });
 
   it('takes a target date, so the same place can be planned for several dates (#1898)', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const first = await h.client.callTool({
         name: 'create_bucket_list_item',
@@ -180,21 +215,21 @@ describe('Tool: create_bucket_list_item', () => {
   });
 
   it('reports the duplicate instead of appending a second row (#1898)', async () => {
-    const { user } = createUser(testDb);
-    createBucketListItem(testDb, user.id, { name: 'Japan', country_code: 'JP' });
+    const { user } = await makeUser(orm);
+    await makeBucketListItem(orm, user.id, { name: 'Japan', country_code: 'JP' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({
         name: 'create_bucket_list_item',
         arguments: { name: 'Japan', country_code: 'JP' },
       });
       expect(result.isError).toBe(true);
-      expect((testDb.prepare('SELECT COUNT(*) AS n FROM bucket_list WHERE user_id = ?').get(user.id) as { n: number }).n).toBe(1);
+      expect(await countRows(orm, BucketList, { user: user.id })).toBe(1);
     });
   });
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'create_bucket_list_item', arguments: { name: 'Nowhere' } });
       expect(result.isError).toBe(true);
@@ -208,20 +243,20 @@ describe('Tool: create_bucket_list_item', () => {
 
 describe('Tool: delete_bucket_list_item', () => {
   it('deletes a bucket list item owned by the user', async () => {
-    const { user } = createUser(testDb);
-    const item = createBucketListItem(testDb, user.id, { name: 'Machu Picchu' });
+    const { user } = await makeUser(orm);
+    const item = await makeBucketListItem(orm, user.id, { name: 'Machu Picchu' });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'delete_bucket_list_item', arguments: { itemId: item.id } });
       const data = parseToolResult(result) as any;
       expect(data.success).toBe(true);
-      expect(testDb.prepare('SELECT id FROM bucket_list WHERE id = ?').get(item.id)).toBeUndefined();
+      expect(await findRow(orm, BucketList, { id: item.id })).toBeNull();
     });
   });
 
   it('returns error for item not found (wrong user)', async () => {
-    const { user } = createUser(testDb);
-    const { user: other } = createUser(testDb);
-    const item = createBucketListItem(testDb, other.id, { name: "Other's Wish" });
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const item = await makeBucketListItem(orm, other.id, { name: "Other's Wish" });
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'delete_bucket_list_item', arguments: { itemId: item.id } });
       expect(result.isError).toBe(true);
@@ -229,7 +264,7 @@ describe('Tool: delete_bucket_list_item', () => {
   });
 
   it('returns error for non-existent item', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'delete_bucket_list_item', arguments: { itemId: 99999 } });
       expect(result.isError).toBe(true);
@@ -238,11 +273,40 @@ describe('Tool: delete_bucket_list_item', () => {
 
   it('blocks demo user', async () => {
     process.env.DEMO_MODE = 'true';
-    const { user } = createUser(testDb, { email: 'demo@nomad.app' });
-    const item = createBucketListItem(testDb, user.id);
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    const item = await makeBucketListItem(orm, user.id);
     await withHarness(user.id, async (h) => {
       const result = await h.client.callTool({ name: 'delete_bucket_list_item', arguments: { itemId: item.id } });
       expect(result.isError).toBe(true);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// list_bucket_list
+// ---------------------------------------------------------------------------
+
+describe('Tool: list_bucket_list', () => {
+  it("MCP-ATLAS-BUCKET-001: answers the user's own wishes with their ids, shaped like GET /bucket-list", async () => {
+    const { user } = await makeUser(orm);
+    const { user: other } = await makeUser(orm);
+    const kyoto = await makeBucketListItem(orm, user.id, { name: 'Kyoto', country_code: 'JP', notes: 'In autumn' });
+    await makeBucketListItem(orm, other.id, { name: "Other's Wish" });
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({ name: 'list_bucket_list', arguments: {} });
+      const data = parseToolResult(result) as { items: Array<Record<string, unknown>> };
+      expect(data.items).toHaveLength(1);
+      expect(data.items[0]).toMatchObject({ id: kyoto.id, name: 'Kyoto', country_code: 'JP', notes: 'In autumn' });
+    });
+  });
+
+  it('MCP-ATLAS-BUCKET-002: answers an empty list, and reads for a demo user too', async () => {
+    process.env.DEMO_MODE = 'true';
+    const { user } = await makeUser(orm, { email: 'demo@nomad.app' });
+    await withHarness(user.id, async (h) => {
+      const result = await h.client.callTool({ name: 'list_bucket_list', arguments: {} });
+      expect(result.isError).toBeFalsy();
+      expect(parseToolResult(result)).toEqual({ items: [] });
     });
   });
 });

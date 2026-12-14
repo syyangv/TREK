@@ -8,7 +8,7 @@ import type { Category } from '../../../../src/types'
 import { resetAllStores } from '../../../helpers/store'
 import { useTranslation } from '../../../../src/i18n'
 
-// FE-MOB-CPLSH-001 to FE-MOB-CPLSH-037
+// FE-MOB-CPLSH-001 to FE-MOB-CPLSH-047
 
 // react-markdown ships ESM-only chunks jsdom chokes on; the sheet only needs
 // the raw description text to reach the renderer.
@@ -17,6 +17,37 @@ vi.mock('react-markdown', () => ({
 }))
 vi.mock('remark-gfm', () => ({ default: () => ({}) }))
 vi.mock('remark-breaks', () => ({ default: () => ({}) }))
+
+// What All places reads of the place fills the tabs; those have their own tests, here the list's own part.
+const library = vi.hoisted(() => ({ reload: vi.fn(), calls: [] as unknown[][] }))
+vi.mock('../../../../src/components/Collections/useLibraryPlace', () => ({
+  useLibraryPlace: (...args: unknown[]) => {
+    library.calls.push(args)
+    return { data: null, reload: library.reload }
+  },
+}))
+// The tabs' own writes report through onChanged; which callback they get is what the list relies on.
+const tabs = vi.hoisted(() => ({ changed: [] as Array<(() => void) | undefined> }))
+vi.mock('../../../../src/components/Collections/usePlaceTags', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/components/Collections/usePlaceTags')>()
+  return {
+    ...actual,
+    usePlaceTags: (args: Parameters<typeof actual.usePlaceTags>[0]) => {
+      tabs.changed.push(args.onChanged)
+      return actual.usePlaceTags(args)
+    },
+  }
+})
+vi.mock('../../../../src/components/Collections/usePlaceSheet', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/components/Collections/usePlaceSheet')>()
+  return {
+    ...actual,
+    usePlaceSheet: (args: Parameters<typeof actual.usePlaceSheet>[0]) => {
+      tabs.changed.push(args.onChanged)
+      return actual.usePlaceSheet(args)
+    },
+  }
+})
 
 type Props = ComponentProps<typeof MCollPlaceSheet>
 
@@ -94,11 +125,11 @@ describe('MCollPlaceSheet', () => {
     delete window.__addToast
   })
 
-  it('FE-MOB-CPLSH-001: heads the sheet with the place, its category chip and address', () => {
+  it('FE-MOB-CPLSH-001: heads the sheet with the place, its category icon and address', () => {
     setup()
     expect(screen.getByRole('dialog', { name: 'Narisawa' })).toBeInTheDocument()
     expect(screen.getByText('Narisawa')).toBeInTheDocument()
-    expect(screen.getByText('Restaurant')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Restaurant' })).toBeInTheDocument()
     expect(screen.getByText('2-6-15 Minami-Aoyama')).toBeInTheDocument()
   })
 
@@ -120,6 +151,9 @@ describe('MCollPlaceSheet', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Visited' }))
     expect(onSetStatus).toHaveBeenCalledWith('visited')
+    // #2567: the fourth status sits in the same cycle.
+    fireEvent.click(screen.getByRole('button', { name: 'Want to revisit' }))
+    expect(onSetStatus).toHaveBeenCalledWith('revisit')
   })
 
   it('FE-MOB-CPLSH-005: a read-only member cannot change the status or edit', () => {
@@ -128,9 +162,9 @@ describe('MCollPlaceSheet', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
   })
 
-  it('FE-MOB-CPLSH-006: assigned labels are shown, unassigned ones are not', () => {
+  it('FE-MOB-CPLSH-006: the labels are the tags of the place, not chips beside the description', () => {
     setup()
-    expect(screen.getByText('Must see')).toBeInTheDocument()
+    expect(screen.queryByText('Must see')).not.toBeInTheDocument()
     expect(screen.queryByText('Rainy day')).not.toBeInTheDocument()
   })
 
@@ -175,18 +209,17 @@ describe('MCollPlaceSheet', () => {
     expect(screen.getByDisplayValue('Narisawa')).toBeInTheDocument()
     expect(screen.getByDisplayValue('Two stars, book early')).toBeInTheDocument()
     expect(screen.getByDisplayValue('https://narisawa.example/menu')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Must see' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Rainy day' })).toHaveAttribute('aria-pressed', 'false')
+    // The labels are tags now, set in the tags card, not in the form.
+    expect(screen.queryByRole('button', { name: 'Rainy day' })).not.toBeInTheDocument()
     // The read-only address line gives way to the editable field (#1870).
     expect(screen.queryByText('2-6-15 Minami-Aoyama')).not.toBeInTheDocument()
     expect(screen.getByDisplayValue('2-6-15 Minami-Aoyama')).toBeInTheDocument()
   })
 
-  it('FE-MOB-CPLSH-013: saving sends the trimmed name, labels, category and normalised links', async () => {
+  it('FE-MOB-CPLSH-013: saving sends the trimmed name, category and normalised links, never the tags or notes', async () => {
     const { onSave } = setup()
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByDisplayValue('Narisawa'), { target: { value: '  Narisawa Tokyo ' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Rainy day' }))
     fireEvent.change(screen.getByDisplayValue('https://www.booking.example/x'), { target: { value: 'booking.example/y' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -199,8 +232,8 @@ describe('MCollPlaceSheet', () => {
         { label: 'Menu', url: 'https://narisawa.example/menu' },
         { label: undefined, url: 'https://booking.example/y' },
       ],
+      // Tags and notes are written by their own tabs, so the form leaves them alone.
       category_id: 3,
-      label_ids: [11, 12],
     }))
     // Back to the read view.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument())
@@ -247,11 +280,13 @@ describe('MCollPlaceSheet', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument())
   })
 
-  it('FE-MOB-CPLSH-018: cancel throws the edits away and returns to the read view', () => {
+  it('FE-MOB-CPLSH-018: Escape dismisses the focused editor and returns to the read view', () => {
     const { onSave } = setup()
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const editor = screen.getByRole('dialog', { name: 'Edit Place' })
+    expect(editor).toHaveFocus()
     fireEvent.change(screen.getByDisplayValue('Narisawa'), { target: { value: 'Something else' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(editor, { key: 'Escape' })
     expect(onSave).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
@@ -417,5 +452,106 @@ describe('MCollPlaceSheet', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     expect(screen.getByPlaceholderText('Street, City, Country')).toHaveValue('2-6-15 Minami-Aoyama')
+  })
+
+  // ── Cover controls beside the close button ─────────────────────────────────
+
+  it('FE-MOB-CPLSH-038: the camera sits beside the close control in the detail header', () => {
+    setup({ onUploadImage: vi.fn() })
+    const camera = screen.getByRole('button', { name: 'Upload image' })
+    const close = screen.getByRole('button', { name: 'Close' })
+
+    const row = close.parentElement as HTMLElement
+    expect(row).toContainElement(camera)
+    expect(camera.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(camera).toHaveClass('rounded-full', 'bg-m-ic')
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    const clicked = vi.fn()
+    input.addEventListener('click', clicked)
+    fireEvent.click(camera)
+    expect(clicked).toHaveBeenCalledTimes(1)
+  })
+
+  it('FE-MOB-CPLSH-039: with a custom cover the row reads remove, change, close', () => {
+    setup({ onUploadImage: vi.fn(), place: place({ image_url: '/uploads/places/n.jpg' }) })
+    const remove = screen.getByRole('button', { name: 'Remove image' })
+    const change = screen.getByRole('button', { name: 'Change image' })
+    const close = screen.getByRole('button', { name: 'Close' })
+
+    const buttons = Array.from((close.parentElement as HTMLElement).querySelectorAll('button'))
+    expect(buttons.slice(-3)).toEqual([remove, change, close])
+    expect(remove.className).toBe(change.className)
+  })
+
+  it('FE-MOB-CPLSH-040: the title and cover are in the same header when there is no category', () => {
+    setup({ onUploadImage: vi.fn(), place: place({ category: undefined, category_id: null, image_url: '/uploads/places/n.jpg' }) })
+    const header = screen.getByRole('button', { name: 'Close' }).closest('header')
+    expect(header).toContainElement(screen.getByRole('button', { name: 'Cover image' }))
+    expect(header).toContainElement(screen.getByRole('heading', { name: 'Narisawa' }))
+  })
+
+  it('FE-MOB-CPLSH-041: a long category stays an icon alongside the title', () => {
+    const long = 'Restaurants, cafes and late night bars'
+    setup({
+      onUploadImage: vi.fn(),
+      place: place({ category: { id: 3, name: long, color: '#E8843D', icon: 'Utensils' }, image_url: '/uploads/places/n.jpg' }),
+    })
+    const heading = screen.getByRole('heading', { name: 'Narisawa' })
+    const icon = screen.getByRole('img', { name: long })
+
+    expect(heading.parentElement).toContainElement(icon)
+    expect(screen.queryByText(long)).not.toBeInTheDocument()
+  })
+})
+
+describe('MCollPlaceSheet navigation (#2091)', () => {
+  it('FE-MOB-CPLSH-042: a located place offers the navigation apps from the sheet', async () => {
+    setup({ place: place({ lat: 35.67, lng: 139.72 }) })
+
+    const nav = screen.getByRole('button', { name: /^Navigation$/ })
+    fireEvent.click(nav)
+
+    expect(await screen.findByText('Google Maps')).toBeInTheDocument()
+    expect(screen.getByText('Waze')).toBeInTheDocument()
+  })
+
+  it('FE-MOB-CPLSH-043: a place with an address but no pin still navigates, by search', async () => {
+    setup({ place: place({ lat: null, lng: null }) })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Navigation$/ }))
+    expect(await screen.findByText('Google Maps')).toBeInTheDocument()
+    // Waze needs a position, so it is not offered for a place without one.
+    expect(screen.queryByText('Waze')).toBeNull()
+  })
+
+  it('FE-MOB-CPLSH-044: a place with nowhere to navigate to shows no button', () => {
+    setup({ place: place({ lat: null, lng: null, address: null, name: '' }) })
+    expect(screen.queryByRole('button', { name: /Navigation|Google Maps/ })).toBeNull()
+  })
+
+  it('FE-MOB-CPLSH-045: reads the saved place as All places does, again whenever the list changes it', () => {
+    library.calls = []
+    const shown = place()
+    setup({ place: shown })
+    expect(library.calls[library.calls.length - 1]).toEqual(['list', 7, shown])
+    expect(screen.getAllByRole('tab')).toHaveLength(5)
+  })
+
+  it('FE-MOB-CPLSH-046: a closed sheet reads no place', () => {
+    library.calls = []
+    setup({ place: null })
+    expect(library.calls[library.calls.length - 1]).toEqual(['list', null, null])
+  })
+
+  it('FE-MOB-CPLSH-047: a tag, note or picture written from the tabs reads the place and the list again', () => {
+    tabs.changed = []
+    library.reload.mockClear()
+    const onPlaceChanged = vi.fn()
+    setup({ onPlaceChanged })
+    expect(tabs.changed.length).toBeGreaterThanOrEqual(2)
+    for (const changed of tabs.changed.slice(-2)) changed?.()
+    expect(library.reload).toHaveBeenCalledTimes(2)
+    expect(onPlaceChanged).toHaveBeenCalledTimes(2)
   })
 })

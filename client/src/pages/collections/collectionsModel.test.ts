@@ -6,6 +6,7 @@ import {
   filterPlaces,
   sortPlaces,
   statusCounts,
+  distinctStatusCounts,
   presentCategories,
   presentLabels,
   mappablePlaces,
@@ -39,6 +40,7 @@ interface PlaceLike {
   created_at?: string;
   label_ids?: number[];
   rating_avg?: number | null;
+  source_place_id?: number | null;
 }
 function cp(overrides: PlaceLike): CollectionPlace {
   return {
@@ -53,6 +55,17 @@ const HOLE = undefined as unknown as CollectionPlace;
 describe('collectionsModel', () => {
   // ── filterPlaces ────────────────────────────────────────────────────────────
   describe('filterPlaces', () => {
+    it('FE-COLLECTIONS-MODEL-045: the search finds Óbidos and São Brás typed without accents (#3075)', () => {
+      const places = [
+        cp({ id: 1, name: 'Óbidos', status: 'idea' }),
+        cp({ id: 2, name: 'São Brás de Alportel', status: 'idea' }),
+        cp({ id: 3, name: 'Lagos', status: 'idea', address: 'Rua de Évora' }),
+      ];
+      expect(filterPlaces(places, 'all', 'obidos').map(p => p.id)).toEqual([1]);
+      expect(filterPlaces(places, 'all', 'Sao Bras').map(p => p.id)).toEqual([2]);
+      expect(filterPlaces(places, 'all', 'evora').map(p => p.id)).toEqual([3]);
+    });
+
     it('FE-COLLECTIONS-MODEL-001: status filter keeps only the matching status', () => {
       const places = [
         cp({ id: 1, name: 'A', status: 'idea' }),
@@ -171,14 +184,14 @@ describe('collectionsModel', () => {
       expect(sortPlaces(places).map(p => p.id)).toEqual([2, 3, 1]);
     });
 
-    it('FE-COLLECTIONS-MODEL-011: ties on sort_order fall back to created_at newest-first', () => {
+    it('FE-COLLECTIONS-MODEL-011: ties on sort_order fall back to oldest first, then id, as the server orders them', () => {
       const places = [
+        cp({ id: 4, name: 'D', status: 'idea', sort_order: 0, created_at: '2025-02-01T00:00:00Z' }),
         cp({ id: 1, name: 'A', status: 'idea', sort_order: 0, created_at: '2025-01-01T00:00:00Z' }),
         cp({ id: 2, name: 'B', status: 'idea', sort_order: 0, created_at: '2025-03-01T00:00:00Z' }),
         cp({ id: 3, name: 'C', status: 'idea', sort_order: 0, created_at: '2025-02-01T00:00:00Z' }),
       ];
-      // newest created_at first
-      expect(sortPlaces(places).map(p => p.id)).toEqual([2, 3, 1]);
+      expect(sortPlaces(places).map(p => p.id)).toEqual([1, 3, 4, 2]);
     });
 
     it('FE-COLLECTIONS-MODEL-012: missing sort_order is treated as 0', () => {
@@ -220,6 +233,19 @@ describe('collectionsModel', () => {
   });
 
   // ── statusCounts ────────────────────────────────────────────────────────────
+  describe('distinctStatusCounts', () => {
+    it('FE-COLLECTIONS-MODEL-047: a place kept in two lists counts once, under each status its copies have', () => {
+      const places = [
+        cp({ id: 9, name: 'Belem', status: 'want', source_place_id: 1 }),
+        cp({ id: 10, name: 'Belem', status: 'visited', source_place_id: 1 }),
+        cp({ id: 11, name: 'Belem', status: 'visited', source_place_id: 1 }),
+        cp({ id: 2, name: 'Senso-ji', status: 'idea' }),
+      ];
+      expect(distinctStatusCounts(places)).toEqual({ all: 2, idea: 1, want: 1, visited: 1, revisit: 0 });
+      expect(distinctStatusCounts([])).toEqual({ all: 0, idea: 0, want: 0, visited: 0, revisit: 0 });
+    });
+  });
+
   describe('statusCounts', () => {
     it('FE-COLLECTIONS-MODEL-014: counts per status plus a total under all', () => {
       const places = [
@@ -230,11 +256,11 @@ describe('collectionsModel', () => {
         cp({ id: 5, name: 'E', status: 'visited' }),
         cp({ id: 6, name: 'F', status: 'visited' }),
       ];
-      expect(statusCounts(places)).toEqual({ all: 6, idea: 2, want: 1, visited: 3 });
+      expect(statusCounts(places)).toEqual({ all: 6, idea: 2, want: 1, visited: 3, revisit: 0 });
     });
 
     it('FE-COLLECTIONS-MODEL-015: empty input yields all zeros', () => {
-      expect(statusCounts([])).toEqual({ all: 0, idea: 0, want: 0, visited: 0 });
+      expect(statusCounts([])).toEqual({ all: 0, idea: 0, want: 0, visited: 0, revisit: 0 });
     });
 
     it('FE-COLLECTIONS-MODEL-016: undefined entries are skipped from every count', () => {
@@ -244,7 +270,12 @@ describe('collectionsModel', () => {
         cp({ id: 2, name: 'B', status: 'want' }),
       ];
       expect(() => statusCounts(places)).not.toThrow();
-      expect(statusCounts(places)).toEqual({ all: 2, idea: 1, want: 1, visited: 0 });
+      expect(statusCounts(places)).toEqual({ all: 2, idea: 1, want: 1, visited: 0, revisit: 0 });
+    });
+
+    it('FE-COLLECTIONS-MODEL-046: a place to revisit counts under its own status (#2567)', () => {
+      const places = [cp({ id: 1, name: 'A', status: 'revisit' }), cp({ id: 2, name: 'B', status: 'visited' })];
+      expect(statusCounts(places)).toEqual({ all: 2, idea: 0, want: 0, visited: 1, revisit: 1 });
     });
   });
 
@@ -341,14 +372,15 @@ describe('collectionsModel', () => {
 
   // ── status metadata + cycle ─────────────────────────────────────────────────
   describe('status metadata', () => {
-    it('FE-COLLECTIONS-MODEL-040: nextStatus cycles idea → want → visited → idea', () => {
+    it('FE-COLLECTIONS-MODEL-040: nextStatus cycles idea → want → visited → revisit → idea', () => {
       expect(nextStatus('idea')).toBe('want');
       expect(nextStatus('want')).toBe('visited');
-      expect(nextStatus('visited')).toBe('idea');
+      expect(nextStatus('visited')).toBe('revisit');
+      expect(nextStatus('revisit')).toBe('idea');
     });
 
     it('FE-COLLECTIONS-MODEL-041: STATUS_ORDER holds every status exactly once', () => {
-      expect(STATUS_ORDER).toEqual(['idea', 'want', 'visited']);
+      expect(STATUS_ORDER).toEqual(['idea', 'want', 'visited', 'revisit']);
     });
 
     it('FE-COLLECTIONS-MODEL-042: every status has a label key, an icon and both colours', () => {

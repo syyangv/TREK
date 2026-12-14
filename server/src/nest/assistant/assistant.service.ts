@@ -1,0 +1,959 @@
+import { AssistantMessages } from '../../db/entities/AssistantMessages.entity';
+import { AssistantThreads } from '../../db/entities/AssistantThreads.entity';
+import { AssistantToolCalls } from '../../db/entities/AssistantToolCalls.entity';
+import {
+  ASSISTANT_MESSAGE_PARTS_WRITE,
+  ASSISTANT_PROVIDER_STATE,
+  ASSISTANT_TOOL_ARGS,
+  ASSISTANT_TOOL_PREVIEW,
+  ASSISTANT_TOOL_PREVIEW_WRITE,
+  ASSISTANT_TOOL_RESULT,
+} from '../../db/json-columns';
+import type {
+  AssistantMessageRow,
+  AssistantMessagesRepository,
+} from '../../db/repositories/AssistantMessages.repository';
+import type { AssistantThreadRow, AssistantThreadsRepository } from '../../db/repositories/AssistantThreads.repository';
+import type {
+  AssistantToolCallRow,
+  AssistantToolCallsRepository,
+} from '../../db/repositories/AssistantToolCalls.repository';
+import { dbNow, utcSuffix } from '../../db/types';
+import { decodeJson, encodeJson } from '../../utils/json-column';
+import { AiChatClientService } from '../ai-connections/ai-chat-client.service';
+import { aiRefusal } from '../ai-connections/ai-connections.constants';
+import { AiConnectionsService } from '../ai-connections/ai-connections.service';
+import type { ResolvedAiConnection } from '../ai-connections/ai-connections.types';
+import { AiUsageService } from '../ai-connections/ai-usage.service';
+import { logError } from '../audit/audit-log.logger';
+import { conflict, DomainError } from '../common/domain-error';
+import { RateLimitService } from '../common/rate-limit.service';
+import { armKeepalive, type SseStream } from '../common/sse-stream';
+import { withRequestContext } from '../database/request-context';
+import { UnitOfWork } from '../database/unit-of-work';
+import { SettingsService } from '../settings/settings.service';
+import { runAgentLoop, type AgentStore, type HeldCall, type StepRecord } from './assistant-agent';
+import type { AttachedFileReader } from './assistant-attached-file';
+import { attachedPort } from './assistant-attachment-tools';
+import { AssistantAttachmentsService } from './assistant-attachments.service';
+import { AssistantBookingImportService } from './assistant-booking-import.service';
+import {
+  BOOKING_PLACE_REFUSAL,
+  bookingConfirmationFrom,
+  bookingEntryIntent,
+  isStandaloneBookingRequest,
+  savesBooking,
+} from './assistant-booking-intent';
+import { mentionItems } from './assistant-cards.helpers';
+import { todayIn } from './assistant-context';
+import { AssistantDecisionExecutor } from './assistant-decision-executor';
+import { DISCARDED, NOT_RUN, type Outcome, withCancelled } from './assistant-decisions.helpers';
+import { AssistantFileAnswers, type FileAnswerRows } from './assistant-file-answer.service';
+import { HIKE_PLANNING_CONTEXT, isHikePlanningRequest, wantsChallengingHike } from './assistant-hike-intent';
+import { messageIdOf, messageTextOf, partsOf, toChatHistory, toThreadMessages } from './assistant-history';
+import { rememberForTrip, rememberingPort } from './assistant-memory';
+import { AssistantScopes, findScopedCall, scopedThreads, tripScope } from './assistant-scope';
+import { AssistantStreamRegistry } from './assistant-stream.registry';
+import { titleFrom } from './assistant-title';
+import { BOOKING_TOOL_GROUP, TOUR_TOOL_GROUP, USE_TOOLS_TOOL } from './assistant-tool-offer';
+import {
+  ASSISTANT_SERVER_WRITE_TOOLS,
+  createsPlace,
+  decisionCutoff,
+  DIAGNOSTIC_PLACE_REFUSAL,
+  foundPlaceArgs,
+  IMPORT_BOOKING_TOOL,
+  isDiagnosticPlaceWrite,
+  REMEMBER_TOOL,
+  TURNS_PER_MINUTE,
+  writeToolOf,
+} from './assistant-tools.constants';
+import { AssistantToolsService, type AssistantToolSession, type ToolRun } from './assistant-tools.service';
+import { AssistantTourFileService } from './assistant-tour-file.service';
+import { readTripCard } from './assistant-trip-scope';
+import { unchangedSinceApplied, undoSnapshotOf, undoTargetsOf } from './assistant-undo.helpers';
+import { AssistantVision } from './assistant-vision';
+import { AssistantCardContext } from './cards/card-context';
+import { ASSISTANT_UNDO_MAP } from './cards/registry';
+import { UiStreamWriter } from './ui-stream.writer';
+import { MikroORM } from '@mikro-orm/core';
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { Injectable } from '@nestjs/common';
+import type {
+  AssistantAttachmentRequest,
+  AssistantChatRequest,
+  AssistantDecision,
+  AssistantDecisionsRequest,
+  AssistantFocus,
+  AssistantMention,
+  AssistantMessagePart,
+  AssistantPlanEdits,
+  AssistantScope,
+  AssistantThreadListResponse,
+  AssistantThreadResponse,
+  AssistantThreadSummary,
+} from '@trek/shared';
+import { isAssistantTourFile } from '@trek/shared';
+
+import { randomUUID } from 'node:crypto';
+
+/** Threads the history list shows. */
+const THREADS_LISTED = 20;
+/** Message rows a thread is shown with. */
+const THREAD_ROWS = 50;
+/** Message rows a turn sends the provider. */
+const HISTORY_ROWS = 120;
+
+/** The longest file name a message keeps. */
+const MAX_FILE_NAME_CHARS = 255;
+
+/**
+ * Where a streamed turn goes: the stream, which the turn opens only once every
+ * refusal is past (a refusal before it is a JSON answer), and the signal that
+ * the client went away.
+ */
+export interface TurnChannel {
+  open(): SseStream;
+  signal: AbortSignal;
+}
+
+/** What a turn runs with, whichever request started it. */
+interface TurnSpec {
+  userId: number;
+  scope: AssistantScope;
+  threadId: number;
+  connection: ResolvedAiConnection;
+  locale: string;
+  timeZone: string;
+  focus: AssistantFocus | null;
+  mentions: readonly AssistantMention[];
+  quota: { used: number; limit: number } | null;
+  /** The row the first step writes into, when the turn created it already (a chat turn). */
+  firstRowId: number | null;
+  /** The client draws Studio pages for this turn (assistant-vision.ts). */
+  renders?: boolean;
+}
+
+/** What a turn opens with: its thread (null for a new one), the user's message, and what is written with them. */
+interface TurnOpening {
+  threadId: number | null;
+  titleText: string;
+  model: string;
+  userParts: AssistantMessagePart[];
+  alongside?: (threadId: number) => Promise<void>;
+}
+
+function summaryOf(thread: AssistantThreadRow): AssistantThreadSummary {
+  return {
+    id: thread.id,
+    title: thread.title,
+    lastMessageAt: utcSuffix(thread.last_message_at) ?? thread.last_message_at,
+  };
+}
+
+function encodeParts(parts: AssistantMessagePart[]): string {
+  return encodeJson(ASSISTANT_MESSAGE_PARTS_WRITE, parts);
+}
+
+const threadNotFound = () => aiRefusal('not_found', 'Conversation not found');
+
+/**
+ * The assistant: a user's conversations about one trip or (in TREK Studio)
+ * one journey, the turns that answer them, the decisions on the changes a
+ * turn proposes and the undo of an applied one. What differs between the two
+ * scopes (the threads, the tools, the context) is AssistantScopes'.
+ *
+ * A turn checks everything that can refuse it first (the rate limit, the
+ * connection, the daily limit, one turn per user at a time), so a refusal is
+ * a JSON answer with its code; only then does it open the stream. Every write
+ * a change makes goes through the MCP tools with the user's own rights (see
+ * AssistantToolsService), with the arguments the server stored, never ones
+ * the client sends back.
+ */
+@Injectable()
+export class AssistantService {
+  constructor(
+    @InjectRepository(AssistantThreads) private readonly threads: AssistantThreadsRepository,
+    @InjectRepository(AssistantMessages) private readonly messages: AssistantMessagesRepository,
+    @InjectRepository(AssistantToolCalls) private readonly toolCalls: AssistantToolCallsRepository,
+    private readonly connections: AiConnectionsService,
+    private readonly chatClients: AiChatClientService,
+    private readonly usage: AiUsageService,
+    private readonly tools: AssistantToolsService,
+    private readonly bookings: AssistantBookingImportService,
+    private readonly fileAnswers: AssistantFileAnswers,
+    private readonly attachments: AssistantAttachmentsService,
+    private readonly tourFiles: AssistantTourFileService,
+    private readonly settings: SettingsService,
+    private readonly rateLimit: RateLimitService,
+    private readonly streams: AssistantStreamRegistry,
+    private readonly uow: UnitOfWork,
+    private readonly orm: MikroORM,
+    private readonly cardContext: AssistantCardContext,
+    private readonly decisionExecutor: AssistantDecisionExecutor,
+    private readonly scopes: AssistantScopes,
+    private readonly vision: AssistantVision,
+  ) {}
+
+  async listThreads(userId: number, scope: AssistantScope): Promise<AssistantThreadListResponse> {
+    return { threads: (await scopedThreads(this.threads, scope).list(userId, THREADS_LISTED)).map(summaryOf) };
+  }
+
+  async getThread(userId: number, scope: AssistantScope, threadId: number): Promise<AssistantThreadResponse> {
+    const thread = await scopedThreads(this.threads, scope).find(threadId, userId);
+    if (!thread) throw threadNotFound();
+    const rows = await this.messages.listLatest(threadId, THREAD_ROWS);
+    return { thread: summaryOf(thread), messages: toThreadMessages(rows, await this.callsOf(rows), new Date()) };
+  }
+
+  /** Deletes the thread with its rows, then the bytes of the files attached in it. */
+  async deleteThread(userId: number, scope: AssistantScope, threadId: number): Promise<void> {
+    const kept = scope.kind === 'trip' ? await this.attachments.objectsOfThread(threadId, userId) : [];
+    if (!(await scopedThreads(this.threads, scope).remove(threadId, userId))) throw threadNotFound();
+    await this.attachments.dropObjects(kept);
+  }
+
+  /** Stops the user's running turn, wherever it runs; nothing to stop is not an error. */
+  async stop(userId: number): Promise<void> {
+    await this.streams.abort(userId);
+  }
+
+  /**
+   * A new message, in a thread of the user's on this trip or journey or
+   * (threadId null) a new one, answered as a stream.
+   *
+   * @txIndependent a streamed turn writes as it goes: the opening rows in one
+   * transaction, then each step on its own, with the provider's answer between.
+   */
+  async chat(userId: number, scope: AssistantScope, req: AssistantChatRequest, channel: TurnChannel): Promise<void> {
+    await this.admit(userId);
+    const connection = await this.connections.resolveForUser(userId);
+    const dailyTurns = await this.withinDailyLimit(userId, connection);
+    await this.claimed(userId, channel.signal, async (signal) => {
+      // Days, places and bookings are named with "@" in a trip only.
+      const tripId = scope.kind === 'trip' ? scope.tripId : null;
+      const mentions = tripId !== null ? (req.mentions ?? []) : [];
+      // The labels the message keeps come from the trip, never from the request.
+      const card = mentions.length > 0 && tripId !== null ? await readTripCard(this.tools, userId, tripId) : null;
+      const items = card ? mentionItems(card, mentions, req.locale) : [];
+      const begun = await this.beginTurn(userId, scope, {
+        threadId: req.threadId,
+        titleText: req.text,
+        model: connection.model,
+        userParts: [
+          { type: 'text', text: req.text },
+          ...(items.length > 0 ? [{ type: 'data-trek-mentions' as const, data: { items } }] : []),
+        ],
+      });
+      const stream = channel.open();
+      const w = new UiStreamWriter(stream);
+      w.start(messageIdOf(begun.rowId));
+      if (begun.created) w.thread(begun.threadId, begun.title);
+      await this.usage.record(userId, connection.paidBy, { turns: 1 });
+      const quota =
+        connection.paidBy === 'instance' && dailyTurns !== null
+          ? { used: await this.usage.instanceTurnsToday(userId), limit: dailyTurns }
+          : null;
+      const spec: TurnSpec = {
+        userId,
+        scope,
+        threadId: begun.threadId,
+        connection,
+        locale: req.locale,
+        timeZone: req.timeZone,
+        focus: req.focus ?? null,
+        mentions,
+        quota,
+        firstRowId: begun.rowId,
+        renders: req.renders === true,
+      };
+      await this.converse(spec, stream, w, signal);
+    });
+  }
+
+  /**
+   * A file the user attached, in a thread of theirs on this trip or (no
+   * threadId) a new one, answered as a stream: the file is read into bookings,
+   * or a route file (GPX, KML, KMZ) into its tracks, and each is proposed as a
+   * change card, applied or discarded like any other (AssistantFileAnswers).
+   * No model is asked here; the decision on the cards starts the next answer.
+   * Refused like a chat turn, and also when nothing here reads files.
+   *
+   * @txIndependent the opening rows are one transaction and the proposals
+   * another, with the file being read between them.
+   */
+  async attach(
+    userId: number,
+    tripId: number,
+    req: AssistantAttachmentRequest,
+    file: Express.Multer.File,
+    channel: TurnChannel,
+  ): Promise<void> {
+    await this.admit(userId);
+    const reader: AttachedFileReader = isAssistantTourFile(file.originalname) ? this.tourFiles : this.bookings;
+    await reader.ensureReadable(userId, tripId, file);
+    const connection = await this.connections.resolveForUser(userId);
+    await this.withinDailyLimit(userId, connection);
+    await this.claimed(userId, channel.signal, async (signal) => {
+      const name = file.originalname.slice(0, MAX_FILE_NAME_CHARS);
+      // The file is kept before anything is written: a storage that refuses it refuses the turn.
+      const kept = await this.attachments.stash(file, name);
+      const begun = await this.beginTurn(userId, tripScope(tripId), {
+        threadId: req.threadId ?? null,
+        titleText: name,
+        model: connection.model,
+        userParts: [{ type: 'attachment', name, mime: kept.mime, size: file.size, attachmentId: kept.id }],
+        alongside: (threadId) => this.attachments.record(kept, { threadId, userId, tripId }),
+      }).catch(async (err: unknown) => {
+        await this.attachments.discard(kept);
+        throw err;
+      });
+      const stream = channel.open();
+      const w = new UiStreamWriter(stream);
+      w.start(messageIdOf(begun.rowId));
+      if (begun.created) w.thread(begun.threadId, begun.title);
+      const stopKeepalive = armKeepalive(stream);
+      try {
+        const { locale, timeZone } = req;
+        const { threadId, rowId } = begun;
+        const turn = {
+          userId,
+          tripId,
+          threadId,
+          rowId,
+          locale,
+          timeZone,
+          name,
+          mime: kept.mime,
+          attachmentId: kept.id,
+          textStatus: kept.textStatus,
+        };
+        await this.fileAnswers.answer(turn, file, reader, { w, signal, rows: this.answerRows(turn) });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        logError(`[assistant] attachment in thread ${begun.threadId} failed: ${reason}`);
+        w.error('generic');
+        w.finish('error');
+      } finally {
+        stopKeepalive();
+        w.close();
+      }
+    });
+  }
+
+  /**
+   * The user's decisions on the changes the last step proposed: every one of
+   * them, applied or discarded. The applied ones run with their stored
+   * arguments, then the turn goes on with their results.
+   *
+   * @txIndependent the decisions are taken in one transaction; what follows is
+   * a streamed turn that writes each change and each step on its own.
+   */
+  async decide(
+    userId: number,
+    scope: AssistantScope,
+    threadId: number,
+    req: AssistantDecisionsRequest,
+    channel: TurnChannel,
+  ): Promise<void> {
+    if (!(await scopedThreads(this.threads, scope).find(threadId, userId))) throw threadNotFound();
+    await this.admit(userId);
+    const open = await this.toolCalls.listOpen(threadId, decisionCutoff());
+    const approved = new Set(
+      req.decisions.filter((decision) => decision.approved).map((decision) => decision.toolCallId),
+    );
+    if (
+      approved.size === 0 ||
+      (open.length > 0 && open.every((call) => ASSISTANT_SERVER_WRITE_TOOLS[call.tool_name]?.quiet === true)) ||
+      (scope.kind === 'trip' &&
+        (await this.endsWithBookingReceipt(
+          threadId,
+          open.filter((call) => approved.has(call.id)),
+        )))
+    ) {
+      await this.decideQuietly(userId, scope, threadId, req, channel);
+      return;
+    }
+    const connection = await this.connections.resolveForUser(userId);
+    const dailyTurns = await this.withinDailyLimit(userId, connection);
+    await this.claimed(userId, channel.signal, async (signal) => {
+      const decided = await this.claimDecisions(threadId, req.decisions);
+      // Taken but not run yet: whatever ends the turn before a change ran records it as failed.
+      const unrun = new Set(decided.filter(({ approved }) => approved).map(({ call }) => call.id));
+      const settle = () => this.failUnrun(threadId, decided, unrun);
+      try {
+        const stream = channel.open();
+        const w = new UiStreamWriter(stream);
+        w.start(messageIdOf(await this.answerStart(threadId, decided[0].call.message_id)));
+        const quota =
+          connection.paidBy === 'instance' && dailyTurns !== null
+            ? { used: await this.usage.instanceTurnsToday(userId), limit: dailyTurns }
+            : null;
+        const spec: TurnSpec = {
+          userId,
+          scope,
+          threadId,
+          connection,
+          locale: req.locale,
+          timeZone: req.timeZone,
+          focus: null,
+          mentions: [],
+          quota,
+          firstRowId: null,
+          renders: req.renders === true,
+        };
+        await this.converse(
+          spec,
+          stream,
+          w,
+          signal,
+          (session) =>
+            this.decisionExecutor.apply(
+              (name, args) => this.runChange(session, { userId, scope, threadId }, name, args),
+              threadId,
+              decided,
+              {
+                w,
+                unrun,
+                scope,
+              },
+            ),
+          settle,
+        );
+      } finally {
+        await settle();
+      }
+    });
+  }
+
+  /** The booking receipt is the answer to a single save or link request. */
+  private async endsWithBookingReceipt(threadId: number, calls: readonly AssistantToolCallRow[]): Promise<boolean> {
+    if (calls.length === 0 || !calls.every((call) => savesBooking(call.tool_name))) return false;
+    const messageIds = new Set(calls.map((call) => call.message_id));
+    if (messageIds.size !== 1) return false;
+    const request = await this.messages.lastUserBefore(threadId, calls[0].message_id);
+    return !!request && isStandaloneBookingRequest(messageTextOf(request));
+  }
+
+  /**
+   * A discard or a decision whose receipt completes the request can finish
+   * without a model connection or daily quota.
+   *
+   * @txIndependent like `decide`: the decisions in one transaction, then each
+   * change runs its tool, which commits on its own, before it is recorded.
+   */
+  private async decideQuietly(
+    userId: number,
+    scope: AssistantScope,
+    threadId: number,
+    req: AssistantDecisionsRequest,
+    channel: TurnChannel,
+  ): Promise<void> {
+    await this.claimed(userId, channel.signal, async () => {
+      const decided = await this.claimDecisions(threadId, req.decisions);
+      const unrun = new Set(decided.filter(({ approved }) => approved).map(({ call }) => call.id));
+      const w = new UiStreamWriter(channel.open());
+      let opened: AssistantToolSession | null = null;
+      try {
+        w.start(messageIdOf(await this.answerStart(threadId, decided[0].call.message_id)));
+        const session = await this.scopes.open(userId, scope);
+        opened = session;
+        const run = (name: string, args: Record<string, unknown>) =>
+          this.runChange(session, { userId, scope, threadId }, name, args);
+        await this.decisionExecutor.apply(run, threadId, decided, { w, unrun, scope });
+        w.finish('stop');
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        logError(`[assistant] decision in thread ${threadId} failed: ${reason}`);
+        w.error('generic');
+        w.finish('error');
+      } finally {
+        await opened?.close();
+        try {
+          await this.failUnrun(threadId, decided, unrun);
+        } finally {
+          w.close();
+        }
+      }
+    });
+  }
+
+  /**
+   * Runs one applied change: a booking from a file through the booking import,
+   * a found place or a taken proposal through the tool it names, anything else through its own tool.
+   * A booking and a trip note belong to a trip; a journey's session holds neither.
+   */
+  private runChange(
+    session: AssistantToolSession,
+    at: { userId: number; scope: AssistantScope; threadId: number },
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<ToolRun> {
+    const { userId, scope, threadId } = at;
+    const tripId = scope.kind === 'trip' ? scope.tripId : null;
+    const tool = writeToolOf(name, args);
+    if (isDiagnosticPlaceWrite(tool, args)) return Promise.resolve({ ok: false, value: DIAGNOSTIC_PLACE_REFUSAL });
+    if (tripId !== null && this.attachments.handles(name)) {
+      return this.inContext(() => this.attachments.applyChange(name, { userId, threadId, tripId }, args));
+    }
+    if (name === IMPORT_BOOKING_TOOL && tripId !== null) {
+      return this.inContext(() => this.bookings.apply(userId, tripId, args, threadId));
+    }
+    if (tool !== name) return session.call(tool, foundPlaceArgs(args));
+    if (name === REMEMBER_TOOL && tripId !== null) {
+      return this.inContext(() => rememberForTrip(this.settings, userId, tripId, args));
+    }
+    return session.call(name, args);
+  }
+
+  /**
+   * Takes an applied change back, once, within its window, and only while what
+   * it created is as it left it; otherwise 409 and the change stays.
+   *
+   * @txIndependent the undo tool commits on its own between the claim and the
+   * claim's release on failure, so the two cannot share a transaction.
+   */
+  async undo(userId: number, scope: AssistantScope, toolCallId: string): Promise<void> {
+    await this.admit(userId);
+    const call = await findScopedCall(this.toolCalls, scope, toolCallId, userId);
+    if (!call) throw aiRefusal('not_found', 'Change not found');
+    const stale = () => conflict('This change cannot be undone any more', { code: 'stale' });
+    const args = decodeJson(ASSISTANT_TOOL_ARGS, call.args, `tool call ${call.id}`);
+    const tool = writeToolOf(call.tool_name, args);
+    const undo = ASSISTANT_UNDO_MAP[tool];
+    const result = decodeJson(ASSISTANT_TOOL_RESULT, call.result, `tool call ${call.id}`);
+    const preview = decodeJson(ASSISTANT_TOOL_PREVIEW, call.preview, `tool call ${call.id}`);
+    const undoArgs = undo && call.state === 'executed' ? undo.args(args, result, preview) : null;
+    if (!undo || !undoArgs) throw stale();
+    const onTrip = scope.kind === 'trip';
+    const session = await this.scopes.open(userId, scope, undoTargetsOf(undo.tool, tool, args, result, onTrip));
+    try {
+      const snapshot = await undoSnapshotOf(session, tool, args, result, { tripReads: onTrip });
+      if (!snapshot || !unchangedSinceApplied(tool, result, snapshot, { args, preview })) throw stale();
+      if (!(await this.toolCalls.claimUndo(call.id, userId, dbNow()))) throw stale();
+      const run = await session.call(undo.tool, undoArgs);
+      if (!run.ok) {
+        await this.toolCalls.recordOutcome(call.id, 'executed', call.result, call.undo_until);
+        throw stale();
+      }
+    } finally {
+      await session.close();
+    }
+  }
+
+  // ── Internals ──────────────────────────────────────────────────────────────
+
+  private async admit(userId: number): Promise<void> {
+    if (!(await this.rateLimit.check('assistant', String(userId), TURNS_PER_MINUTE, 60_000, Date.now()))) {
+      throw aiRefusal('too_many_requests', 'Too many requests, try again in a minute');
+    }
+  }
+
+  /**
+   * Refuses a turn on the instance's connection once the user's turns of the
+   * day reached the admin's limit; answers that limit. A decision counts no
+   * turn of its own, but runs the model again, so it is held to the limit too.
+   */
+  private async withinDailyLimit(userId: number, connection: ResolvedAiConnection): Promise<number | null> {
+    if (connection.managed) return null;
+    const { dailyTurns } = await this.connections.readSettings();
+    if (connection.paidBy === 'instance' && (await this.usage.instanceTurnsToday(userId)) >= dailyTurns) {
+      throw aiRefusal('daily_limit', 'The daily limit of the assistant is reached');
+    }
+    return dailyTurns;
+  }
+
+  /** Runs `fn` as the user's one running turn, stoppable from the client and from a `stop`. */
+  private async claimed(
+    userId: number,
+    client: AbortSignal,
+    fn: (signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    const controller = new AbortController();
+    if (!(await this.streams.claim(userId, controller))) {
+      throw aiRefusal('busy', 'The assistant is already answering in another window');
+    }
+    try {
+      await fn(AbortSignal.any([client, controller.signal]));
+    } finally {
+      await this.streams.release(userId, controller);
+    }
+  }
+
+  /**
+   * A turn's opening rows, in one transaction: the thread (found or, with
+   * `threadId` null, created and titled from `titleText`), the user's message,
+   * and the row the answer's first step writes into, with whatever goes
+   * `alongside` them (the row of an attached file). Changes still waiting in
+   * the thread are cancelled: the user moved on.
+   */
+  private async beginTurn(userId: number, scope: AssistantScope, opening: TurnOpening) {
+    const { threadId, titleText, model, userParts, alongside } = opening;
+    const now = dbNow();
+    const threads = scopedThreads(this.threads, scope);
+    return this.uow.transactional(async () => {
+      let id: number;
+      let title: string;
+      if (threadId === null) {
+        title = titleFrom(titleText);
+        id = await threads.create(userId, title, now);
+      } else {
+        const thread = await threads.find(threadId, userId);
+        if (!thread) throw threadNotFound();
+        id = thread.id;
+        title = thread.title;
+        await this.cancelOpen(id, now);
+      }
+      const base = { threadId: id, providerState: null, createdAt: now };
+      await this.messages.append({
+        ...base,
+        role: 'user',
+        parts: encodeParts(userParts),
+        status: 'complete',
+        model: null,
+      });
+      const rowId = await this.messages.append({ ...base, role: 'assistant', parts: '[]', status: 'aborted', model });
+      await this.threads.touch(id, now);
+      await alongside?.(id);
+      return { threadId: id, title, created: threadId === null, rowId };
+    });
+  }
+
+  /**
+   * How the answer to an attached file writes its first row.
+   * @txIndependent hands out two ways to write the row; an answer takes one, and each is its own transaction.
+   */
+  private answerRows(turn: { threadId: number; rowId: number }): FileAnswerRows {
+    const fieldsOf = (parts: AssistantMessagePart[]) => ({ parts: encodeParts(parts), providerState: null });
+    return {
+      save: (parts, status) => this.saveRow(turn.threadId, turn.rowId, fieldsOf(parts), status),
+      hold: (parts, held) => this.holdChanges(turn.threadId, turn.rowId, fieldsOf(parts), held),
+    };
+  }
+
+  private async cancelOpen(threadId: number, now: string): Promise<void> {
+    const open = await this.toolCalls.listOpen(threadId, decisionCutoff());
+    const claimed = await Promise.all(
+      open.map((call) => this.toolCalls.claimDecision(call.id, threadId, false, dbNow(new Date(0)), now)),
+    );
+    const cancelled = new Set(open.filter((_call, i) => claimed[i]).map((call) => call.id));
+    await Promise.all(
+      [...new Set(open.map((call) => call.message_id))].map((id) => this.markCancelled(id, threadId, cancelled)),
+    );
+  }
+
+  /** Marks the cancelled changes of one message as such, and the message as done. */
+  private async markCancelled(messageId: number, threadId: number, cancelled: ReadonlySet<string>): Promise<void> {
+    const row = await this.messages.findInThread(messageId, threadId);
+    if (!row) return;
+    const parts = withCancelled(partsOf(row), cancelled);
+    await this.messages.update(messageId, { parts: encodeParts(parts), status: 'complete' });
+  }
+
+  /**
+   * Records the decisions, each only while its change still waits and is less
+   * than a day old. The request must name every change waiting within its day
+   * and nothing else (422); when none could be taken any more, 409.
+   */
+  private async claimDecisions(
+    threadId: number,
+    decisions: AssistantDecision[],
+  ): Promise<Array<{ call: AssistantToolCallRow; approved: boolean; planEdits?: AssistantPlanEdits }>> {
+    const now = new Date();
+    const notBefore = decisionCutoff(now);
+    const open = await this.toolCalls.listOpen(threadId, notBefore);
+    if (open.length === 0) throw conflict('No change is waiting for a decision', { code: 'generic' });
+    const wanted = new Map(decisions.map((decision) => [decision.toolCallId, decision]));
+    const complete =
+      wanted.size === decisions.length && wanted.size === open.length && open.every((call) => wanted.has(call.id));
+    if (!complete) {
+      throw new DomainError(422, 'Decide on every change that is waiting', { details: { code: 'generic' } });
+    }
+    // In the order the decisions name them, the order the chat shows the changes in: the changes of one step
+    // share their time, and their ids sort at random, so only this order lets "undo all" walk them back.
+    const position = new Map(decisions.map((decision, i) => [decision.toolCallId, i]));
+    const ordered = [...open].sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
+    const decided = await this.uow.transactional(async () => {
+      const claims = ordered.map((call) => ({
+        call,
+        approved: wanted.get(call.id)?.approved === true,
+        planEdits: wanted.get(call.id)?.planEdits,
+      }));
+      const taken = await Promise.all(
+        claims.map(({ call, approved }) =>
+          this.toolCalls.claimDecision(call.id, threadId, approved, notBefore, dbNow(now)),
+        ),
+      );
+      return claims.filter((_claim, i) => taken[i]);
+    });
+    if (decided.length === 0) {
+      throw conflict('These changes were decided already or have expired', { code: 'generic' });
+    }
+    return decided;
+  }
+
+  /**
+   * The approved changes the turn ended before running (the tool session did
+   * not open, the stream broke): recorded as failed, so the thread shows them
+   * as not applied and nobody takes them for a change that ran. Once: the set
+   * is emptied first, so the stream's close and the caller's cleanup do not
+   * both record them.
+   *
+   * @txIndependent each outcome is written on its own, like the ones that ran.
+   */
+  private async failUnrun(
+    threadId: number,
+    decided: Array<{ call: AssistantToolCallRow; approved: boolean }>,
+    unrun: Set<string>,
+  ): Promise<void> {
+    if (unrun.size === 0) return;
+    const pending = new Set(unrun);
+    unrun.clear();
+    const outcomes = new Map<string, Outcome>();
+    for (const { call, approved } of decided) {
+      if (!approved) outcomes.set(call.id, { approved: false, result: DISCARDED, isError: false });
+      else if (pending.has(call.id)) outcomes.set(call.id, { approved: true, result: NOT_RUN, isError: true });
+    }
+    const failed = decided.filter(({ call, approved }) => approved && pending.has(call.id));
+    await Promise.all(
+      failed.map(({ call }) =>
+        this.inContext(() =>
+          this.toolCalls.recordOutcome(call.id, 'failed', encodeJson(ASSISTANT_TOOL_RESULT, NOT_RUN), null),
+        ),
+      ),
+    );
+    await this.decisionExecutor.record(threadId, decided[0].call.message_id, outcomes, []);
+  }
+
+  /** The first row of the answer a step belongs to: the message id the client knows it under. */
+  private async answerStart(threadId: number, rowId: number): Promise<number> {
+    const rows = await this.messages.listLatest(threadId, HISTORY_ROWS);
+    let index = rows.findIndex((row) => row.id === rowId);
+    if (index < 0) return rowId;
+    while (index > 0 && rows[index - 1].role === 'assistant') index--;
+    return rows[index].id;
+  }
+
+  /** The tool call rows behind the held changes of these messages, by id. */
+  private async callsOf(rows: readonly AssistantMessageRow[]): Promise<Map<string, AssistantToolCallRow>> {
+    const held = rows.filter((row) => partsOf(row).some((part) => part.type === 'tool-call' && part.approval));
+    const lists = await Promise.all(held.map((row) => this.toolCalls.listByMessage(row.id)));
+    return new Map(lists.flat().map((call) => [call.id, call]));
+  }
+
+  /** How a trip's turn keeps a note at once; a journey's has no trip notes. */
+  private remembering(userId: number, scope: AssistantScope) {
+    if (scope.kind !== 'trip') return null;
+    const { tripId } = scope;
+    return (args: Record<string, unknown>) =>
+      this.inContext(() => rememberForTrip(this.settings, userId, tripId, args));
+  }
+
+  /**
+   * The turn itself, once the stream is open: the tool session, the trip or
+   * book card, the history, then the agent loop. Whatever fails after this
+   * point ends the stream with an error chunk instead of a JSON answer.
+   *
+   * @txIndependent each step is saved when it is complete, with the provider's
+   * answer and the tool calls between two saves.
+   */
+  private async converse(
+    spec: TurnSpec,
+    stream: SseStream,
+    w: UiStreamWriter,
+    signal: AbortSignal,
+    prelude?: (session: AssistantToolSession) => Promise<boolean>,
+    settle?: () => Promise<void>,
+  ): Promise<void> {
+    const stopKeepalive = armKeepalive(stream);
+    let opened: AssistantToolSession | null = null;
+    try {
+      const session = await this.scopes.open(spec.userId, spec.scope);
+      opened = session;
+      if (prelude && !(await prelude(session))) {
+        w.finish('stop');
+        return;
+      }
+      const { card, system, context, gate } = await this.scopes.turnOf(session, spec.scope, {
+        ...spec,
+        now: new Date(),
+      });
+      const rows = await this.inContext(() => this.messages.listLatest(spec.threadId, HISTORY_ROWS));
+      const request = rows[rows.map((row) => row.role).lastIndexOf('user')];
+      const requestText = spec.scope.kind === 'trip' && request ? messageTextOf(request) : '';
+      const booking = bookingEntryIntent(requestText);
+      const hike = isHikePlanningRequest(requestText);
+      const challengingHike = request === rows.find((row) => row.role === 'user') && wantsChallengingHike(requestText);
+      const groups = [...(booking ? [BOOKING_TOOL_GROUP] : []), ...(hike ? [TOUR_TOOL_GROUP] : [])];
+      if (groups.length) await session.call(USE_TOOLS_TOOL, { groups });
+      const calls = await this.inContext(() => this.callsOf(rows));
+      const providerIds = new Map([...calls.values()].map((call) => [call.id, call.provider_call_id]));
+      const attached =
+        spec.scope.kind === 'trip'
+          ? await this.inContext(() => this.attachments.turnFor(spec.userId, spec.threadId, spec.connection))
+          : null;
+      const history = toChatHistory(rows, providerIds, attached?.texts);
+      const today = todayIn(spec.timeZone, new Date());
+      const { userId, threadId, connection } = spec;
+      const seen = { userId, threadId, connection, renders: spec.renders === true, w, signal };
+      const seeing = await this.vision.turnTools(spec.scope, session, seen);
+      const outcome = await runAgentLoop(
+        {
+          client: this.chatClients.create(spec.connection),
+          tools: attachedPort(
+            rememberingPort(seeing.tools, this.remembering(userId, spec.scope)),
+            attached?.turn ?? null,
+          ),
+          store: this.stepStore(spec),
+          describe: this.cardContext.forTurn(gate.reader, card, spec.locale, today).describe,
+          bookingConfirmation: bookingConfirmationFrom(requestText),
+          challengingHike,
+          refusalOf: (tool, args) =>
+            booking === 'booking' && createsPlace(tool)
+              ? Promise.resolve(BOOKING_PLACE_REFUSAL)
+              : gate.refusalOf(tool, args),
+          vision: seeing.vision,
+          // The admin's switch; the provider's own search, so nothing goes anywhere the conversation does not.
+          webSearch: (await this.inContext(() => this.settings.getAppSetting('ai_assistant_web_search'))) !== 'false',
+          newId: randomUUID,
+          quota: spec.quota,
+          card,
+          today,
+        },
+        {
+          system,
+          context: [
+            context,
+            booking === 'booking'
+              ? 'Record the requested booking using the available bookings tools. Reuse an existing place or record a standalone booking.'
+              : '',
+            hike ? HIKE_PLANNING_CONTEXT : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          cacheKey: `trek-thread-${spec.threadId}`,
+          history,
+          usedCallIds: new Set(
+            history.flatMap((message) =>
+              message.role === 'assistant' ? message.toolCalls.map((call) => call.id) : [],
+            ),
+          ),
+        },
+        w,
+        signal,
+      );
+      await this.inContext(async () => {
+        if (outcome.end !== 'aborted') {
+          await this.connections.noteOutcome(spec.connection, outcome.end === 'failed' ? outcome.code : null);
+        }
+        await this.usage.record(spec.userId, spec.connection.paidBy, {
+          inputTokens: outcome.inputTokens,
+          cachedInputTokens: outcome.cachedInputTokens,
+          outputTokens: outcome.outputTokens,
+        });
+      });
+    } catch (err) {
+      logError(
+        `[assistant] turn in thread ${spec.threadId} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      w.error('generic');
+      w.finish('error');
+    } finally {
+      stopKeepalive();
+      await opened?.close();
+      try {
+        // Before the close: the client reads the thread again once the stream ends.
+        await settle?.();
+      } finally {
+        w.close();
+      }
+    }
+  }
+
+  /**
+   * Where the loop keeps its steps: one row each, the chat turn's first one made already.
+   * @txIndependent each step is opened and saved on its own, with a provider's answer between them.
+   */
+  private stepStore(spec: TurnSpec): AgentStore {
+    let first = spec.firstRowId;
+    const fields = (step: StepRecord) => ({
+      parts: encodeParts(step.parts),
+      providerState: step.providerState ? encodeJson(ASSISTANT_PROVIDER_STATE, step.providerState) : null,
+    });
+    return {
+      openStep: async () => {
+        if (first !== null) {
+          const rowId = first;
+          first = null;
+          return rowId;
+        }
+        return this.inContext(() =>
+          this.messages.append({
+            threadId: spec.threadId,
+            role: 'assistant',
+            parts: '[]',
+            providerState: null,
+            status: 'aborted',
+            model: spec.connection.model,
+            createdAt: dbNow(),
+          }),
+        );
+      },
+      saveStep: (rowId, step, status) => this.saveRow(spec.threadId, rowId, fields(step), status),
+      holdStep: (rowId, step, held) => this.holdChanges(spec.threadId, rowId, fields(step), held),
+    };
+  }
+
+  /** Writes a finished step into its row. */
+  private saveRow(
+    threadId: number,
+    rowId: number,
+    fields: { parts: string; providerState: string | null },
+    status: 'complete' | 'aborted' | 'error',
+  ): Promise<void> {
+    return this.inContext(() =>
+      this.uow.transactional(async () => {
+        await this.messages.update(rowId, { ...fields, status });
+        await this.threads.touch(threadId, dbNow());
+      }),
+    );
+  }
+
+  /** Writes a step that ends waiting for the user, together with the changes it holds. */
+  private holdChanges(
+    threadId: number,
+    rowId: number,
+    fields: { parts: string; providerState: string | null },
+    held: HeldCall[],
+  ): Promise<void> {
+    return this.inContext(() =>
+      this.uow.transactional(async () => {
+        const now = dbNow();
+        await this.toolCalls.insertProposals(held.map((change) => this.proposalOf(threadId, rowId, change, now)));
+        await this.messages.update(rowId, { ...fields, status: 'awaiting_approval' });
+        await this.threads.touch(threadId, now);
+      }),
+    );
+  }
+
+  private proposalOf(threadId: number, messageId: number, change: HeldCall, createdAt: string) {
+    return {
+      id: change.id,
+      threadId,
+      messageId,
+      providerCallId: change.providerCallId,
+      toolName: change.toolName,
+      args: encodeJson(ASSISTANT_TOOL_ARGS, change.args),
+      preview: encodeJson(ASSISTANT_TOOL_PREVIEW_WRITE, change.preview),
+      createdAt,
+    };
+  }
+
+  /**
+   * A database step of a streaming turn in a context of its own: the request's
+   * would otherwise carry everything the turn touched for as long as it streams.
+   */
+  private inContext<T>(fn: () => Promise<T>): Promise<T> {
+    return withRequestContext(this.orm, fn);
+  }
+}

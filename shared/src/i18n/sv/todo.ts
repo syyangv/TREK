@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Ingen lista',
   'todo.namePlaceholder': 'Uppgiftsnamn',
   'todo.descriptionPlaceholder': 'Beskrivning (valfritt)',
+  'todo.editDescription': 'Klicka för att redigera, länkar öppnas direkt',
   'todo.unassigned': 'Ej tilldelad',
   'todo.noCategory': 'Ingen lista',
   'todo.hasDescription': 'Har beskrivning',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Uppgift',
   'todo.detail.description': 'Beskrivning',
   'todo.detail.category': 'Lista',
-  'todo.detail.startDate': 'Startdatum',
   'todo.detail.dueDate': 'Förfallodag',
   'todo.detail.assignedTo': 'Tilldelad till',
   'todo.detail.delete': 'Radera',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Prioritet',
   'todo.detail.noPriority': 'Ingen',
   'todo.detail.create': 'Skapa uppgift',
+  'todo.progressCount': '{done} av {total} klara',
+  'todo.allDone': 'Allt klart!',
+  'todo.filter.myShort': 'Mina',
+  'todo.detail.startDate': 'Startdatum', // en-fallback
 };
 export default todo;

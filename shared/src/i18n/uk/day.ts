@@ -7,7 +7,7 @@ const day: TranslationStrings = {
   'day.sunrise': 'Схід',
   'day.sunset': 'Захід',
   'day.hourlyForecast': 'Погодний прогноз по годинах',
-  'day.climateHint': 'Історичні середні — реальний прогноз доступний за 16 днів до цієї дати.',
+  'day.climateHint': 'Історичні середні: реальний прогноз доступний за 16 днів до цієї дати.',
   'day.noWeather': 'Дані про погоду недоступні. Додайте місце з координатами.',
   'day.weatherFor': 'Прогноз для {name}',
   'day.overview': 'Огляд дня',
@@ -19,10 +19,9 @@ const day: TranslationStrings = {
   'day.checkIn': 'Заїзд',
   'day.checkInUntil': 'До',
   'day.checkOut': 'Виїзд',
+  'day.openStayBooking': 'Відкрити бронювання',
   'day.confirmation': 'Підтвердження',
   'day.editAccommodation': 'Редагувати проживання',
   'day.reservations': 'Бронювання',
-  'day.plan': 'План',
-  'day.noPlannedItems': 'На цей день ще нічого не заплановано',
 };
 export default day;

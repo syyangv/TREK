@@ -51,45 +51,48 @@ const system_notice: TranslationStrings = {
   'system_notice.thank_you_support.highlight_community': 'Φτιαγμένο μαζί με την κοινότητα',
   'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
   'system_notice.thank_you_support.cta_kofi': 'Στηρίξτε στο Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Μηνιαία στο Patreon',
   'system_notice.pager.prev': 'Προηγούμενη ειδοποίηση',
   'system_notice.pager.next': 'Επόμενη ειδοποίηση',
   'system_notice.pager.counter': '{current} / {total}',
   'system_notice.pager.goto': 'Μετάβαση στην ειδοποίηση {n}',
   'system_notice.pager.position': 'Ειδοποίηση {current} από {total}',
-  'system_notice.release_400.eyebrow': 'Ενημερώθηκε',
-  'system_notice.release_400.tag': 'Έκδοση',
-  'system_notice.release_400.headline': 'Η μεγαλύτερη έκδοση που είχε ποτέ το TREK.',
-  'system_notice.release_400.intro':
-    'Το TREK αποκτά τηλέφωνο, και βιβλίο. Αυτή την έκδοση την έγραψαν δεκαεννέα άτομα — και μαζί της έφυγαν περίπου εκατόν πενήντα σφάλματα που αναφέρατε.',
-  'system_notice.release_400.feature_mobile_title': 'Το TREK σε κινητό',
-  'system_notice.release_400.feature_mobile_body':
-    'Οτιδήποτε κάτω από 768px έχει πλέον δικό του περιβάλλον — ένα γυάλινο dock, δικά του πάνελ, δικό του σχεδιαστή ταξιδιού. Ανοίξτε το TREK στο κινητό σας.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'Το PDF του Journey έγινε σχεδιαστής βιβλίου φωτογραφιών. Στήνει το βιβλίο όταν του το ζητήσετε, και μετά κάνει στην άκρη.',
-  'system_notice.release_400.feature_vacay_title': 'Το Vacay μαθαίνει τα υπόλοιπα',
-  'system_notice.release_400.feature_vacay_body':
-    'Μισές ημέρες, ρεπό και ευέλικτες ημέρες, σχολικές αργίες στο πλέγμα — και ένα έτος αδειών που δεν χρειάζεται να ξεκινά τον Ιανουάριο.',
-  'system_notice.release_400.feature_places_title': 'Οι τοποθεσίες συστήνονται, τα αρχεία φεύγουν',
-  'system_notice.release_400.feature_places_body':
-    'Εικόνες και περιγραφή συμπληρώνονται μόνες τους πριν αποθηκεύσετε μια τοποθεσία. Και τα αρχεία σας δεν χρειάζεται πια να μένουν στον δίσκο όπου τρέχει το TREK.',
-  'system_notice.release_400.footnote':
-    'Και αυτές είναι τέσσερις. Η 4.0.0 φέρνει αρκετές εκατοντάδες ακόμη αλλαγές, από τα Collections και το Atlas μέχρι όλο τον server από κάτω.',
-  'system_notice.release_400.note_eyebrow': 'Μια σημείωση από τον δημιουργό',
-  'system_notice.release_400.note_title': 'Ευχαριστώ που χρησιμοποιείτε το TREK.',
-  'system_notice.release_400.note_body':
-    'Το TREK ξεκίνησε ως ένα μικρό εργαλείο για τα δικά μου ταξίδια, γραμμένο στον ελεύθερό μου χρόνο. Έτσι είναι ακόμα: βράδια, σαββατοκύριακα, οι ώρες δίπλα σε μια δουλειά πλήρους απασχόλησης.\n\nΓια κάποιο διάστημα ήμουν μόνο εγώ. Όχι πια — δεκαεννέα άτομα έβγαλαν αυτή την έκδοση, και χιλιάδες από εσάς ήρθατε με αστέρια, αναφορές, μεταφράσεις και pull requests. Είμαι ευγνώμων για κάθε κομμάτι της.',
-  'system_notice.release_400.promise_label': 'Η υπόσχεση',
-  'system_notice.release_400.promise_text':
-    'Η ανοιχτού κώδικα πλευρά του TREK μένει δωρεάν, για πάντα. Καμία έκδοση επί πληρωμή, καμία συνδρομή, καμία παγίδα. Το υπόσχομαι.',
-  'system_notice.release_400.note_body_after':
-    'Η 4.0.0 πήρε εβδομάδες από ξενύχτια — μια εφαρμογή για κινητό, έναν σχεδιαστή βιβλίου, μια μετάβαση του server, τα περισσότερα γραμμένα ανάμεσα στα μεσάνυχτα και τις δύο. Δεν είναι παράπονο: μου αρέσει να το φτιάχνω. Είναι απλώς η ειλικρινής απάντηση στο πώς βγαίνει μια τόσο μεγάλη έκδοση από ένα έργο του ελεύθερου χρόνου.',
-  'system_notice.release_400.note_closing': 'Σας ευχαριστώ που είστε εδώ.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Η στήριξη είναι αυτό που κρατά όλο αυτό ζωντανό — servers, domains και οι ξενύχτιες που γίνονται εκδόσεις σαν κι αυτή. Αν το TREK αξίζει κάτι για εσάς, ένας καφές είναι ο πιο άμεσος τρόπος να συνεχίσει.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Στηρίξτε στο Ko-fi',
+  'system_notice.release_notes.eyebrow': 'Ενημερώθηκε',
+  'system_notice.release_notes.headline': 'Τα μέρη σας, ο κόσμος σας, οι ιστορίες σας.',
+  'system_notice.release_notes.intro':
+    'Οι συλλογές έγιναν «Τα μέρη μου», τα ταξίδια σας περιστρέφονται σε μια υδρόγειο και οι ιστορίες σας στο Ταξίδι βρίσκουν πλέον αναγνώστες.',
+  'system_notice.release_notes.features_label': 'Τα σημαντικότερα',
+  'system_notice.release_notes.features_aside': 'Και δεν είναι μόνο αυτά',
+  'system_notice.release_notes.feature_places_title': 'Όλα τα μέρη σε μία βιβλιοθήκη',
+  'system_notice.release_notes.feature_places_body':
+    'Μέρη από όλα τα ταξίδια και τις λίστες σας, με σημειώσεις, επισκέψεις και φωτογραφίες. Τα διπλότυπα συγχωνεύονται με δυνατότητα αναίρεσης.',
+  'system_notice.release_notes.feature_atlas_title': 'Το Atlas σας σε υδρόγειο 3D',
+  'system_notice.release_notes.feature_atlas_body':
+    'Διαδρομές πτήσεων από τις κρατήσεις σας, περιοχές, διακριτικά και ένα χρονολόγιο με όσα μέρη έχετε επισκεφθεί.',
+  'system_notice.release_notes.feature_journey_title': 'Ταξίδι για τους αναγνώστες σας',
+  'system_notice.release_notes.feature_journey_body':
+    'Δημόσιοι σύνδεσμοι με κωδικό και λήξη, αριθμός προβολών και σχόλια επισκεπτών.',
+  'system_notice.release_notes.footnote':
+    'Επιπλέον χάρτες MapLibre, PostgreSQL 19, ανανεωμένη εφαρμογή σε κινητά και υπολογιστές και 19 διορθώσεις ασφαλείας.',
+  'system_notice.release_notes.notes_label': 'Σημειώσεις έκδοσης',
+  'system_notice.release_notes.note_eyebrow': 'Μια σημείωση από τον δημιουργό',
+  'system_notice.release_notes.note_title': 'Εσείς είστε ο λόγος που συνεχίζω να φτιάχνω το TREK.',
+  'system_notice.release_notes.note_body':
+    'Το TREK ξεκίνησε ως ένα μικρό εργαλείο για τα δικά μου ταξίδια, φτιαγμένο μετά τη δουλειά. Σχεδόν ό,τι χρησιμοποιείτε σήμερα προέκυψε αργά το βράδυ, τα Σαββατοκύριακα ή στα τρένα, δίπλα σε μια δουλειά πλήρους απασχόλησης, και συχνά αναρωτιόμουν αν θα το άνοιγε ποτέ κανείς.',
+  'system_notice.release_notes.promise_label': 'Η υπόσχεση',
+  'system_notice.release_notes.promise_lead': 'Το TREK μένει δωρεάν, για πάντα.',
+  'system_notice.release_notes.promise_text':
+    'Κάθε λειτουργία, κάθε ενημέρωση, για όλους. Καμία έκδοση επί πληρωμή, καμία συνδρομή, καμία παγίδα.',
+  'system_notice.release_notes.note_body_after':
+    'Μετά ήρθατε εσείς, με τα χιλιάδες: με αστέρια, αναφορές σφαλμάτων, μεταφράσεις και pull requests από ανθρώπους που δεν έχω γνωρίσει ποτέ. Ακόμη δεν μου φαίνεται εντελώς αληθινό.',
+  'system_notice.release_notes.note_closing': 'Σας ευχαριστώ που είστε εδώ. Maurice',
+  'system_notice.release_notes.support_label': 'Χάρη σε εσάς',
+  'system_notice.release_notes.support_lead': 'Το TREK υπάρχει μόνο χάρη στις δωρεές.',
+  'system_notice.release_notes.support_text':
+    'Πληρώνουν τους διακομιστές και μου δίνουν τον χρόνο να συνεχίσω να το χτίζω. Ακόμη και ένας καφές βοηθά να μένει το TREK δωρεάν για όλους.',
+  'system_notice.release_notes.cta_bmc': 'Buy me a coffee',
+  'system_notice.release_notes.cta_kofi': 'Στηρίξτε στο Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Μηνιαία στο Patreon',
+  'system_notice.release_notes.apps_title': 'Το TREK είναι πλέον στο κινητό σας',
 };
 export default system_notice;

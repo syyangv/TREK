@@ -1,11 +1,12 @@
-// FE-ADMIN-DUS-001 to FE-ADMIN-DUS-027
+// FE-ADMIN-DUS-001 to FE-ADMIN-DUS-031
 import { render, screen, waitFor, within, fireEvent } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { server } from '../../../tests/helpers/msw/server';
 import { resetAllStores, seedStore } from '../../../tests/helpers/store';
 import { buildAdmin } from '../../../tests/helpers/factories';
 import { useAuthStore } from '../../store/authStore';
+import { AMAP_ROAD } from '../../constants/mapDefaults';
 import { ToastContainer } from '../shared/Toast';
 import DefaultUserSettingsTab from './DefaultUserSettingsTab';
 
@@ -43,9 +44,9 @@ function withToast() {
   return render(<><ToastContainer /><DefaultUserSettingsTab /></>);
 }
 
-/** The selected option button is the one drawn with the strong border token. */
+/** The selected option is the pressed button of its segmented group. */
 function isActive(button: HTMLElement): boolean {
-  return (button.style.border || '').includes('var(--text-primary)');
+  return button.getAttribute('aria-pressed') === 'true';
 }
 
 /**
@@ -69,7 +70,7 @@ function cartoInput(): HTMLInputElement {
 }
 
 /** Opens a CustomSelect by its trigger label and picks an option from the portal. */
-async function pickFromSelect(user: ReturnType<typeof userEvent.setup>, trigger: string, option: string) {
+async function pickFromSelect(user: ReturnType<typeof userEvent.setup>, trigger: string, option: string | RegExp) {
   await user.click(screen.getByRole('button', { name: trigger }));
   const choices = await screen.findAllByRole('button', { name: option });
   await user.click(choices[choices.length - 1]);
@@ -220,6 +221,18 @@ describe('DefaultUserSettingsTab', () => {
     expect(screen.getByTestId('map-preview')).toHaveAttribute('data-tile', url);
   });
 
+  it('FE-ADMIN-DUS-029: the Amap presets a user can pick are offered as instance defaults too', async () => {
+    const user = userEvent.setup();
+    const { puts } = stubDefaults();
+    render(<DefaultUserSettingsTab />);
+    await screen.findByText('Default User Settings');
+
+    await pickFromSelect(user, 'Select template...', '高德地图 (Amap)');
+
+    await waitFor(() => expect(puts).toEqual([{ map_tile_url: AMAP_ROAD }]));
+    expect(screen.getByTestId('map-preview')).toHaveAttribute('data-tile', AMAP_ROAD);
+  });
+
   it('FE-ADMIN-DUS-011: a hand-typed tile URL is saved on blur', async () => {
     const user = userEvent.setup();
     const { puts } = stubDefaults();
@@ -328,12 +341,43 @@ describe('DefaultUserSettingsTab', () => {
     expect(input).toHaveValue('pk.old');
     await user.clear(input);
     await user.type(input, 'pk.new');
-    fireEvent.blur(input);
+    // Leave the field for real: fireEvent.blur keeps the focus on it, so the reset click
+    // would blur it a second time and race that save against the reset request
+    await user.tab();
+    expect(input).not.toHaveFocus();
     await waitFor(() => expect(puts).toEqual([{ mapbox_access_token: 'pk.new' }]));
 
-    // Clicking the reset link also blurs the field again, so only the last PUT is checked
     await user.click(resetLink('Shared Mapbox token'));
-    await waitFor(() => expect(puts[puts.length - 1]).toEqual({ mapbox_access_token: null }));
+    await waitFor(() => expect(puts).toEqual([{ mapbox_access_token: 'pk.new' }, { mapbox_access_token: null }]));
+    await waitFor(() => expect(screen.getByPlaceholderText('pk.eyJ…')).toHaveValue(''));
+  });
+
+  it('FE-ADMIN-DUS-032: a reset clicked while the save of the field is still out is the one that stays', async () => {
+    const user = userEvent.setup();
+    const { state } = stubDefaults({ map_provider: 'mapbox-gl', mapbox_access_token: 'pk.old' });
+    // The save is the slower request: sent at once, the reset would overtake it.
+    const done: string[] = [];
+    server.use(
+      http.put('/api/admin/default-user-settings', async ({ request }) => {
+        const body = await request.json() as Record<string, unknown>;
+        if (body.mapbox_access_token !== null) await delay(100);
+        if (body.mapbox_access_token === null) delete state.mapbox_access_token;
+        else state.mapbox_access_token = body.mapbox_access_token;
+        done.push(body.mapbox_access_token === null ? 'reset' : 'save');
+        return HttpResponse.json({ ...state });
+      }),
+    );
+    render(<DefaultUserSettingsTab />);
+    await screen.findByText('Shared Mapbox token');
+
+    const input = screen.getByPlaceholderText('pk.eyJ…');
+    await user.clear(input);
+    await user.type(input, 'pk.new');
+    // The click leaves the field, which saves it, and resets it right after.
+    await user.click(resetLink('Shared Mapbox token'));
+
+    await waitFor(() => expect(done).toEqual(['save', 'reset']));
+    expect(state.mapbox_access_token).toBeUndefined();
     await waitFor(() => expect(screen.getByPlaceholderText('pk.eyJ…')).toHaveValue(''));
   });
 
@@ -382,10 +426,11 @@ describe('DefaultUserSettingsTab', () => {
     render(<DefaultUserSettingsTab />);
     await screen.findByText('3D buildings & terrain');
 
-    // 3D defaults to on, quality mode to off when neither is stored
-    const threeD = within(screen.getByText('3D buildings & terrain').closest('div') as HTMLElement);
+    // 3D defaults to on, quality mode to off when neither is stored. The row
+    // (label left, control right) holds the On/Off pair.
+    const threeD = within(screen.getByText('3D buildings & terrain').closest('.flex-wrap') as HTMLElement);
     expect(isActive(threeD.getByRole('button', { name: 'On' }))).toBe(true);
-    const quality = within(screen.getByText('High-quality mode').closest('div') as HTMLElement);
+    const quality = within(screen.getByText('High-quality mode').closest('.flex-wrap') as HTMLElement);
     expect(isActive(quality.getByRole('button', { name: 'Off' }))).toBe(true);
 
     await user.click(threeD.getByRole('button', { name: 'Off' }));
@@ -435,12 +480,14 @@ describe('DefaultUserSettingsTab', () => {
     expect(input).toHaveValue('ck.old');
     await user.clear(input);
     await user.type(input, 'ck.new');
-    fireEvent.blur(input);
+    // Leave the field for real: fireEvent.blur keeps the focus on it, so the reset click
+    // would blur it a second time and race that save against the reset request
+    await user.tab();
+    expect(input).not.toHaveFocus();
     await waitFor(() => expect(puts).toEqual([{ carto_api_key: 'ck.new' }]));
 
-    // Clicking the reset link also blurs the field again, so only the last PUT is checked
     await user.click(resetLink('Shared CARTO key'));
-    await waitFor(() => expect(puts[puts.length - 1]).toEqual({ carto_api_key: null }));
+    await waitFor(() => expect(puts).toEqual([{ carto_api_key: 'ck.new' }, { carto_api_key: null }]));
     await waitFor(() => expect(cartoInput()).toHaveValue(''));
   });
 
@@ -451,5 +498,51 @@ describe('DefaultUserSettingsTab', () => {
     await screen.findByText('Default User Settings');
 
     expect(screen.queryByText('Shared CARTO key')).not.toBeInTheDocument();
+  });
+});
+
+describe('DefaultUserSettingsTab week start (#2029)', () => {
+  it('FE-ADMIN-DUS-028: the week-start default saves its own key and can be reset', async () => {
+    const user = userEvent.setup();
+    const { puts } = stubDefaults();
+    render(<DefaultUserSettingsTab />);
+    await screen.findByText('Default User Settings');
+
+    await user.click(screen.getByRole('button', { name: 'Sunday' }));
+    await waitFor(() => expect(resetLink('Week starts on')).toBeInTheDocument());
+    await user.click(resetLink('Week starts on'));
+
+    await waitFor(() => expect(puts).toEqual([{ week_start: 'sunday' }, { week_start: null }]));
+  });
+});
+
+describe('DefaultUserSettingsTab date format (#2971)', () => {
+  beforeEach(() => {
+    resetAllStores();
+    seedStore(useAuthStore, { isAuthenticated: true, user: buildAdmin() });
+  });
+
+  it('FE-ADMIN-DUS-030: the date-format default saves its own key', async () => {
+    const user = userEvent.setup();
+    const { puts } = stubDefaults({ date_format: 'YYYY-MM-DD' });
+    render(<DefaultUserSettingsTab />);
+    await screen.findByText('Default User Settings');
+
+    // The choices are labelled by how they write 31 December.
+    await pickFromSelect(user, '2026-12-31', '31.12.2026');
+
+    await waitFor(() => expect(puts).toEqual([{ date_format: 'DD.MM.YYYY' }]));
+    await waitFor(() => expect(screen.getByRole('button', { name: '31.12.2026' })).toBeInTheDocument());
+  });
+
+  it('FE-ADMIN-DUS-031: auto is offered with the example of the interface language', async () => {
+    const user = userEvent.setup();
+    const { puts } = stubDefaults({ date_format: 'DD/MM/YYYY' });
+    render(<DefaultUserSettingsTab />);
+    await screen.findByText('Default User Settings');
+
+    await pickFromSelect(user, '31/12/2026', /\(12\/31\/2026\)/);
+
+    await waitFor(() => expect(puts).toEqual([{ date_format: 'auto' }]));
   });
 });

@@ -1,76 +1,44 @@
 /**
- * Settings integration tests — SET-001 through SET-008.
+ * Settings integration tests — SET-001 through SET-013.
  * Covers GET /api/settings, PUT /api/settings, POST /api/settings/bulk.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
-import request from 'supertest';
-import type { Application } from 'express';
+import { buildApp } from '../../src/bootstrap';
+import { authCookie } from '../helpers/auth';
+import type { FactoryOrm } from '../helpers/factories/context';
+import { makeUser } from '../helpers/factories/users';
+import { resetDatabase } from '../helpers/reset-database';
+import { resetRateLimits } from '../helpers/test-db';
+import { MikroORM } from '@mikro-orm/core';
 import type { INestApplication } from '@nestjs/common';
 
-const { testDb, dbMock } = vi.hoisted(() => {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  db.exec('PRAGMA journal_mode = WAL');
-  db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA busy_timeout = 5000');
-  const mock = {
-    db,
-    closeDb: () => {},
-    reinitialize: () => {},
-    getPlaceWithTags: () => null,
-    canAccessTrip: (tripId: any, userId: number) =>
-      db.prepare(`SELECT t.id, t.user_id FROM trips t LEFT JOIN trip_members m ON m.trip_id = t.id AND m.user_id = ? WHERE t.id = ? AND (t.user_id = ? OR m.user_id IS NOT NULL)`).get(userId, tripId, userId),
-    isOwner: (tripId: any, userId: number) =>
-      !!db.prepare('SELECT id FROM trips WHERE id = ? AND user_id = ?').get(tripId, userId),
-  };
-  return { testDb: db, dbMock: mock };
-});
-
-vi.mock('../../src/db/database', () => dbMock);
-vi.mock('../../src/config', () => ({
-  JWT_SECRET: 'test-jwt-secret-for-trek-testing-only',
-  ENCRYPTION_KEY: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2',
-  updateJwtSecret: () => {},
-  SESSION_DURATION: '24h',
-  SESSION_DURATION_MS: 86400000,
-  SESSION_DURATION_SECONDS: 86400,
-  DEFAULT_LANGUAGE: 'en',
-}));
-vi.mock('../../src/websocket', () => ({ broadcast: vi.fn(), broadcastToUser: vi.fn() }));
-
-import { buildApp } from '../../src/bootstrap';
-import { createTables } from '../../src/db/schema';
-import { runMigrations } from '../../src/db/migrations';
-import { resetTestDb, resetRateLimits } from '../helpers/test-db';
-import { createUser } from '../helpers/factories';
-import { authCookie } from '../helpers/auth';
+import type { Application } from 'express';
+import request from 'supertest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 
 let nestApp: INestApplication;
 let app: Application;
+// The booted app's own ORM, the one the requests write through.
+let orm: FactoryOrm;
 
 beforeAll(async () => {
-  createTables(testDb);
-  runMigrations(testDb);
   nestApp = await buildApp();
+  orm = nestApp.get(MikroORM);
   app = nestApp.getHttpAdapter().getInstance();
 });
 
-beforeEach(() => {
-  resetTestDb(testDb);
-  resetRateLimits(nestApp);
+beforeEach(async () => {
+  await resetDatabase(orm);
+  await resetRateLimits(nestApp);
 });
 
 afterAll(async () => {
   await nestApp.close();
-  testDb.close();
 });
 
 describe('Settings', () => {
   it('SET-001: GET /api/settings returns empty object for new user', async () => {
-    const { user } = createUser(testDb);
-    const res = await request(app)
-      .get('/api/settings')
-      .set('Cookie', authCookie(user.id));
+    const { user } = await makeUser(orm);
+    const res = await request(app).get('/api/settings').set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
     expect(res.body.settings).toBeDefined();
     expect(typeof res.body.settings).toBe('object');
@@ -79,7 +47,7 @@ describe('Settings', () => {
   });
 
   it('SET-002: PUT /api/settings sets a key/value pair', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     const res = await request(app)
       .put('/api/settings')
       .set('Cookie', authCookie(user.id))
@@ -91,11 +59,8 @@ describe('Settings', () => {
   });
 
   it('SET-003: PUT /api/settings updates an existing key', async () => {
-    const { user } = createUser(testDb);
-    await request(app)
-      .put('/api/settings')
-      .set('Cookie', authCookie(user.id))
-      .send({ key: 'theme', value: 'dark' });
+    const { user } = await makeUser(orm);
+    await request(app).put('/api/settings').set('Cookie', authCookie(user.id)).send({ key: 'theme', value: 'dark' });
 
     const res = await request(app)
       .put('/api/settings')
@@ -106,14 +71,12 @@ describe('Settings', () => {
     expect(res.body.value).toBe('light');
 
     // Verify the GET reflects the updated value
-    const getRes = await request(app)
-      .get('/api/settings')
-      .set('Cookie', authCookie(user.id));
+    const getRes = await request(app).get('/api/settings').set('Cookie', authCookie(user.id));
     expect(getRes.body.settings.theme).toBe('light');
   });
 
   it('SET-004: POST /api/settings/bulk upserts multiple settings', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     const res = await request(app)
       .post('/api/settings/bulk')
       .set('Cookie', authCookie(user.id))
@@ -124,15 +87,13 @@ describe('Settings', () => {
   });
 
   it('SET-005: GET /api/settings reflects previously upserted values', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     await request(app)
       .post('/api/settings/bulk')
       .set('Cookie', authCookie(user.id))
       .send({ settings: { theme: 'dark', language: 'fr' } });
 
-    const res = await request(app)
-      .get('/api/settings')
-      .set('Cookie', authCookie(user.id));
+    const res = await request(app).get('/api/settings').set('Cookie', authCookie(user.id));
     expect(res.status).toBe(200);
     expect(res.body.settings.theme).toBe('dark');
     expect(res.body.settings.language).toBe('fr');
@@ -144,17 +105,14 @@ describe('Settings', () => {
   });
 
   it('SET-007: PUT /api/settings without key returns 400', async () => {
-    const { user } = createUser(testDb);
-    const res = await request(app)
-      .put('/api/settings')
-      .set('Cookie', authCookie(user.id))
-      .send({ value: 'dark' });
+    const { user } = await makeUser(orm);
+    const res = await request(app).put('/api/settings').set('Cookie', authCookie(user.id)).send({ value: 'dark' });
     expect(res.status).toBe(400);
     expect(res.body.error).toBeDefined();
   });
 
   it('SET-008: PUT /api/settings with masked value is ignored (no-op)', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     // First set a real value
     await request(app)
       .put('/api/settings')
@@ -171,7 +129,7 @@ describe('Settings', () => {
   });
 
   it('SET-009: POST /api/settings/bulk without settings object returns 400', async () => {
-    const { user } = createUser(testDb);
+    const { user } = await makeUser(orm);
     const res = await request(app)
       .post('/api/settings/bulk')
       .set('Cookie', authCookie(user.id))
@@ -180,18 +138,57 @@ describe('Settings', () => {
   });
 
   it('SET-010: settings are user-scoped (user A cannot see user B settings)', async () => {
-    const { user: userA } = createUser(testDb);
-    const { user: userB } = createUser(testDb);
+    const { user: userA } = await makeUser(orm);
+    const { user: userB } = await makeUser(orm);
 
     await request(app)
       .put('/api/settings')
       .set('Cookie', authCookie(userA.id))
       .send({ key: 'secret_setting', value: 'user_a_secret' });
 
-    const res = await request(app)
-      .get('/api/settings')
-      .set('Cookie', authCookie(userB.id));
+    const res = await request(app).get('/api/settings').set('Cookie', authCookie(userB.id));
     expect(res.status).toBe(200);
     expect(res.body.settings.secret_setting).toBeUndefined();
+  });
+
+  describe('a stored ntfy token stays with its server', () => {
+    const bulk = (userId: number, settings: Record<string, string>) =>
+      request(app).post('/api/settings/bulk').set('Cookie', authCookie(userId)).send({ settings });
+    const storedToken = async (userId: number) =>
+      (await request(app).get('/api/settings').set('Cookie', authCookie(userId))).body.settings.ntfy_token;
+
+    async function userWithToken() {
+      const { user } = await makeUser(orm);
+      await bulk(user.id, { ntfy_topic: 'alerts', ntfy_server: 'https://ntfy.example/push', ntfy_token: 'secret' });
+      expect(await storedToken(user.id)).toBe('••••••••');
+      return user;
+    }
+
+    it('SET-011: moving ntfy_server elsewhere without a new token clears the stored one', async () => {
+      const user = await userWithToken();
+      // What the settings form sends when only the server field changed.
+      const res = await bulk(user.id, { ntfy_topic: 'alerts', ntfy_server: 'https://listener.example/push' });
+      expect(res.status).toBe(200);
+      expect(await storedToken(user.id)).toBe('');
+    });
+
+    it('SET-012: saving the same server, or a new token with the new server, keeps a token', async () => {
+      const user = await userWithToken();
+      await bulk(user.id, { ntfy_server: 'https://NTFY.example:443/push/', ntfy_token: '••••••••' });
+      expect(await storedToken(user.id)).toBe('••••••••');
+
+      await bulk(user.id, { ntfy_server: 'https://ntfy.other.example', ntfy_token: 'other-secret' });
+      expect(await storedToken(user.id)).toBe('••••••••');
+    });
+
+    it('SET-013: PUT of a single ntfy_server to another server clears the stored token too', async () => {
+      const user = await userWithToken();
+      const res = await request(app)
+        .put('/api/settings')
+        .set('Cookie', authCookie(user.id))
+        .send({ key: 'ntfy_server', value: '' });
+      expect(res.status).toBe(200);
+      expect(await storedToken(user.id)).toBe('');
+    });
   });
 });

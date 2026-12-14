@@ -59,6 +59,7 @@ export const KNOWN_METHODS = [
   'db.query',
   'db.migrate',
   'db.tx',
+  'db.engine',
   'trips.getById',
   'trips.getPlaces',
   'trips.getReservations',
@@ -194,6 +195,7 @@ export const METHOD_PERMISSION = {
   'db.query': 'db:own',
   'db.migrate': 'db:own',
   'db.tx': 'db:own',
+  'db.engine': 'db:own',
   'trips.getById': 'db:read:trips',
   'trips.getPlaces': 'db:read:trips',
   'trips.getReservations': 'db:read:trips',
@@ -358,6 +360,12 @@ export const KNOWN_PERMISSIONS = [
   'hook:photo-provider',
   'hook:calendar-source',
   'hook:place-detail-provider',
+  'hook:search-provider',
+  // Adds the plugin's own categories to the explore pill on the trip map and answers
+  // them for the area the user is looking at (#1781). Its own permission, not a reuse
+  // of hook:search-provider: a search provider is asked about words the user typed, this
+  // one is sent the viewport, and the consent screen has to say which is which.
+  'hook:poi-category-provider',
   'hook:trip-warning-provider',
   'hook:table-contributor',
   'hook:map-marker-provider',
@@ -430,6 +438,8 @@ export const HOOK_PERMISSION = {
   photoProvider: 'hook:photo-provider',
   calendarSource: 'hook:calendar-source',
   placeDetailProvider: 'hook:place-detail-provider',
+  searchProvider: 'hook:search-provider',
+  poiCategoryProvider: 'hook:poi-category-provider',
   warningProvider: 'hook:trip-warning-provider',
   tableContributor: 'hook:table-contributor',
   mapMarkerProvider: 'hook:map-marker-provider',

@@ -3,8 +3,8 @@
 /** KDE's custom date/time wrapper — used when timezone info is present */
 export interface KiDateTime {
   '@type': 'QDateTime';
-  '@value': string;    // ISO 8601 local time (KDE serializes as @value)
-  timezone?: string;   // IANA timezone id
+  '@value': string; // ISO 8601 local time (KDE serializes as @value)
+  timezone?: string; // IANA timezone id
 }
 
 export type KiDateTimeish = string | KiDateTime | null | undefined;
@@ -147,6 +147,8 @@ export interface KiReservation {
   platform?: string;
   price?: number | string;
   priceCurrency?: string;
+  /** schema.org's ReservationConfirmed, ReservationCancelled and the like, bare or as a URL. */
+  reservationStatus?: string;
   [key: string]: unknown;
 }
 

@@ -1,6 +1,6 @@
 // FE-JRN-PUBWIRE-001 to FE-JRN-PUBWIRE-023
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent } from '../../tests/helpers/render';
+import { render, screen, fireEvent, within } from '../../tests/helpers/render';
 import { useSettingsStore } from '../store/settingsStore';
 import { groupByDate, type PublicEntry, type PublicGalleryPhoto } from './journeyPublic/journeyPublicModel';
 import JourneyPublicPage from './JourneyPublicPage';
@@ -39,7 +39,7 @@ vi.mock('../components/Journey/JournalBody', () => ({
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 function photo(id: number): PublicEntry['photos'][number] {
-  return { id, entry_id: 1, photo_id: id * 10, caption: `caption ${id}`, provider: 'local' };
+  return { id, photo_id: id * 10, caption: `caption ${id}`, posterless: false };
 }
 
 function buildEntry(over: Partial<PublicEntry> = {}): PublicEntry {
@@ -61,6 +61,16 @@ function buildHook(over: Record<string, unknown> = {}): Record<string, unknown> 
     data: { journey: { title: 'Japan 2026' } },
     loading: false,
     error: false,
+    access: 'open',
+    unlock: vi.fn(),
+    social: {
+      commentsOpen: false,
+      canSubscribe: false,
+      comments: [],
+      byEntry: new Map(),
+      addComment: vi.fn(),
+      subscribe: vi.fn(),
+    },
     isMobile: false,
     locale: 'en',
     view: 'timeline',
@@ -112,7 +122,7 @@ beforeEach(() => {
 describe('JourneyPublicPage wiring', () => {
   it('FE-JRN-PUBWIRE-001: shows a spinner while the share is being fetched', () => {
     setup({ loading: true });
-    expect(document.querySelector('.animate-spin')).toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).toBeInTheDocument();
   });
 
   it('FE-JRN-PUBWIRE-002: an unknown or revoked token shows the not-found screen', () => {
@@ -124,15 +134,40 @@ describe('JourneyPublicPage wiring', () => {
     setup();
     expect(screen.getByRole('heading', { name: 'Japan 2026' })).toBeInTheDocument();
     expect(screen.getByText('Tokyo & Kyoto')).toBeInTheDocument();
-    expect(screen.getByText(/2 Entries/)).toBeInTheDocument();
-    expect(screen.getByText(/4 Photos/)).toBeInTheDocument();
-    expect(screen.getByText(/3 Places/)).toBeInTheDocument();
+    const hero = within(screen.getByTestId('shared-hero'));
+    expect(hero.getByText('Entries').previousSibling?.textContent).toBe('2');
+    expect(hero.getByText('Photos').previousSibling?.textContent).toBe('4');
+    expect(hero.getByText('Places').previousSibling?.textContent).toBe('3');
     expect(screen.getByTestId('public-map')).toBeInTheDocument();
+  });
+
+  it.each([
+    { language: 'en', count: 1, labels: ['Entry', 'Photo', 'Place'] },
+    { language: 'en', count: 2, labels: ['Entries', 'Photos', 'Places'] },
+    { language: 'br', count: 1, labels: ['Entrada', 'Foto', 'Lugar'] },
+    { language: 'br', count: 2, labels: ['Entradas', 'Fotos', 'Lugares'] },
+  ])('renders $language journey statistics for $count', async ({ language, count, labels }) => {
+    useSettingsStore.setState({ settings: { ...settingsInitial.settings, language } });
+    setup({ locale: language, stats: { entries: count, photos: count, places: count } });
+    const hero = within(screen.getByTestId('shared-hero'));
+    for (const label of labels) {
+      expect((await hero.findByText(label)).previousSibling?.textContent).toBe(String(count));
+    }
   });
 
   it('FE-JRN-PUBWIRE-004: the cover image is layered into the hero when present', () => {
     setup({ journey: { title: 'Japan 2026', cover_image: 'covers/j.jpg' } });
-    expect(document.querySelector('[style*="/uploads/covers/j.jpg"]')).toBeInTheDocument();
+    expect(screen.getByTestId('shared-hero').querySelector('img[src="/uploads/covers/j.jpg"]')).toBeInTheDocument();
+  });
+
+  it.each([
+    { language: 'br', weekday: 'quinta-feira' },
+    { language: 'gr', weekday: 'Πέμπτη' },
+  ])('formats $language weekdays using their Intl language', ({ language, weekday }) => {
+    setup({ locale: language, timelineEntries: [buildEntry({ entry_date: '2026-12-03' })] });
+    const day = document.querySelector<HTMLElement>('[data-day="2026-12-03"]');
+    if (!day) throw new Error('Missing timeline day');
+    expect(within(day).getByText(weekday)).toBeInTheDocument();
   });
 
   it('FE-JRN-PUBWIRE-005: hovering an entry in two-column mode highlights its marker', () => {
@@ -142,11 +177,28 @@ describe('JourneyPublicPage wiring', () => {
     expect(highlightMarker).toHaveBeenCalledWith('1');
   });
 
+  it.each([
+    { locale: 'en', monthDay: 'May 1' },
+    { locale: 'de', monthDay: '1. Mai' },
+  ])('formats month and day in $locale order', ({ locale, monthDay }) => {
+    setup({ locale });
+    const day = document.querySelector<HTMLElement>('[data-day="2026-05-01"]');
+    if (!day) throw new Error('Missing timeline day');
+    expect(within(day).getByText(monthDay)).toBeInTheDocument();
+  });
+
   it('FE-JRN-PUBWIRE-006: in single-column mode hovering does nothing', () => {
     const { hook } = setup({ desktopTwoColumn: false });
     fireEvent.mouseEnter(document.querySelector('[data-entry-id="1"]')!);
     expect(hook.setActiveEntryId).not.toHaveBeenCalled();
     expect(highlightMarker).not.toHaveBeenCalled();
+  });
+
+  it('capitalizes only the first letter of a standalone weekday heading', () => {
+    setup({ locale: 'fr' });
+    const day = document.querySelector<HTMLElement>('[data-day="2026-05-01"]');
+    if (!day) throw new Error('Missing timeline day');
+    expect(within(day).getByText('vendredi')).toHaveClass('first-letter:uppercase');
   });
 
   it('FE-JRN-PUBWIRE-007: an active entry gets the day-colour outline', () => {
@@ -169,7 +221,7 @@ describe('JourneyPublicPage wiring', () => {
 
   it('FE-JRN-PUBWIRE-009: a two-photo entry opens the lightbox at the clicked index', () => {
     const { hook } = setup({ timelineEntries: [buildEntry({ photos: [photo(1), photo(2)] })] });
-    fireEvent.click(document.querySelector('img[src="/api/public/journey/tok-1/photos/20/thumbnail"]')!);
+    fireEvent.click(document.querySelector('img[src="/api/public/journey/tok-1/photos/20/preview"]')!);
     expect(hook.setLightbox).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
   });
 
@@ -180,7 +232,7 @@ describe('JourneyPublicPage wiring', () => {
     expect(screen.getByText('+1')).toBeInTheDocument();
 
     for (const [photoId, index] of [[10, 0], [20, 1], [30, 2]] as const) {
-      fireEvent.click(document.querySelector(`img[src="/api/public/journey/tok-1/photos/${photoId}/thumbnail"]`)!.parentElement!);
+      fireEvent.click(document.querySelector(`img[src="/api/public/journey/tok-1/photos/${photoId}/preview"]`)!.parentElement!);
       expect(hook.setLightbox).toHaveBeenLastCalledWith(expect.objectContaining({ index }));
     }
   });
@@ -269,8 +321,12 @@ describe('JourneyPublicPage wiring', () => {
     const { hook } = setup({ isMobile: true, desktopTwoColumn: false });
     expect(screen.getByTestId('mobile-timeline')).toBeInTheDocument();
 
+    // The cover card draws this URL in an <img>, so it has to be the poster, not
+    // the file itself: /original is the clip for a video and a full-size JPEG for
+    // a photo (#2341). It fills the card, so it is the preview, as the
+    // own-journey cover's is (#2874).
     const publicPhotoUrl = mocks.captured.mobileTimeline.publicPhotoUrl as (id: number) => string;
-    expect(publicPhotoUrl(55)).toBe('/api/public/journey/tok-1/photos/55/original');
+    expect(publicPhotoUrl(55)).toBe('/api/public/journey/tok-1/photos/55/preview');
 
     (mocks.captured.mobileTimeline.onEntryClick as (e: PublicEntry) => void)(buildEntry({ id: 9 }));
     expect(hook.setViewingEntry).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }));

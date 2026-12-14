@@ -9,16 +9,17 @@ const system_notice: TranslationStrings = {
   'system_notice.welcome_v1.highlight_plan': 'Детальні плани по днях для будь-яких поїздок',
   'system_notice.welcome_v1.highlight_share': 'Спільне планування',
   'system_notice.welcome_v1.highlight_offline': 'Працює офлайн на мобільному',
-  'system_notice.dev_test_modal.title': '[Dev] Test notice',
-  'system_notice.dev_test_modal.body': 'This is a dev-only test notice.',
+  'system_notice.dev_test_modal.title': '[Dev] Тестове повідомлення',
+  'system_notice.dev_test_modal.body': 'Це тестове повідомлення лише для розробки.',
   'system_notice.thank_you_support.title': 'Дякую, що користуєтесь TREK',
   'system_notice.thank_you_support.body':
     'Невелика подяка за те, що встановили TREK — для мене це справді багато значить.\n\nЯ розробник-одинак і створюю TREK у вільний час. Усе почалося як маленький інструмент для моїх власних поїздок, і відтоді я щиро вражений підтримкою та інтересом спільноти. TREK зроблено з великою любов’ю з мого боку — але також завдяки багатьом чудовим зовнішнім контриб’юторам, які допомогли його сформувати.\n\n**TREK має відкритий код і повністю безкоштовний — і таким залишиться назавжди. Жодних платних тарифів, жодних підписок, жодних підводних каменів. Обіцяю.**\n\nЯкщо TREK корисний для вас і ви хочете підтримати його розробку, невелика кава справді допомагає мені продовжувати — жодного тиску, але кожна чашка підтримує ці пізні ночі.\n\nДякую, що ви тут.\n\n— Maurice',
   'system_notice.thank_you_support.highlight_opensource': '100% відкритий код на GitHub',
   'system_notice.thank_you_support.highlight_free': 'Безкоштовно назавжди — жодних платних тарифів',
   'system_notice.thank_you_support.highlight_community': 'Створено разом зі спільнотою',
-  'system_notice.thank_you_support.cta_bmc': 'Buy Me a Coffee',
+  'system_notice.thank_you_support.cta_bmc': 'Пригостити кавою',
   'system_notice.thank_you_support.cta_kofi': 'Підтримати на Ko-fi',
+  'system_notice.thank_you_support.cta_patreon': 'Щомісяця на Patreon',
   'system_notice.pager.prev': 'Попереднє повідомлення',
   'system_notice.pager.next': 'Наступне повідомлення',
   'system_notice.pager.counter': '{current} / {total}',
@@ -54,41 +55,43 @@ const system_notice: TranslationStrings = {
   'system_notice.v3014_whitespace_collision.title': 'Потрібна дія: конфлікт облікового запису користувача',
   'system_notice.v3014_whitespace_collision.body':
     'Оновлення 3.0.14 виявило один або кілька конфліктів імен користувачів або електронних адрес, спричинених початковими або кінцевими пробілами в збережених облікових записах. Уражені облікові записи було автоматично перейменовано. Перевірте журнали сервера на рядки, що починаються з **[migration] WHITESPACE COLLISION**, щоб визначити, які облікові записи потребують перевірки.',
-  // 4.0.0 release modal — the release on the left, the note from the maintainer on the right
-  'system_notice.release_400.eyebrow': 'Оновлення встановлено',
-  'system_notice.release_400.tag': 'Реліз',
-  'system_notice.release_400.headline': 'Найбільший реліз в історії TREK.',
-  'system_notice.release_400.intro':
-    'TREK отримує телефон і книгу. Цей реліз написали дев’ятнадцять людей — і разом з ним закрилися близько ста п’ятдесяти надісланих багів.',
-  'system_notice.release_400.feature_mobile_title': 'TREK на телефоні',
-  'system_notice.release_400.feature_mobile_body':
-    'Усе, що вужче за 768px, тепер окремий інтерфейс — скляний док, власні шторки, власний планувальник поїздок. Відкрийте TREK на телефоні.',
-  'system_notice.release_400.feature_studio_title': 'TREK Studio',
-  'system_notice.release_400.feature_studio_badge': 'Beta',
-  'system_notice.release_400.feature_studio_body':
-    'PDF із Journey став конструктором фотокниги. Він збирає книгу, коли ви попросите, і далі не заважає.',
-  'system_notice.release_400.feature_vacay_title': 'Vacay освоїв решту',
-  'system_notice.release_400.feature_vacay_body':
-    'Півдня, відгули та гнучкі дні, шкільні канікули в сітці — і відпускний рік, який не мусить починатися в січні.',
-  'system_notice.release_400.feature_places_title': 'Місця показують себе, файли з’їжджають',
-  'system_notice.release_400.feature_places_body':
-    'Фото й опис підставляються самі ще до того, як ви збережете місце. А завантажені файли більше не мусять лежати на диску, де працює TREK.',
-  'system_notice.release_400.footnote':
-    'І це лише чотири з них. У 4.0.0 ще кілька сотень змін — від Collections і Atlas до всього сервера під ними.',
-  'system_notice.release_400.note_eyebrow': 'Слово від мейнтейнера',
-  'system_notice.release_400.note_title': 'Дякую, що користуєтесь TREK.',
-  'system_notice.release_400.note_body':
-    'TREK починався як маленький інструмент для моїх власних поїздок, написаний у вільний час. Таким і залишився: вечори, вихідні, години поруч з основною роботою.\n\nЯкийсь час я був сам. Уже ні — цей реліз випустили дев’ятнадцять людей, а тисячі з вас прийшли із зірками, issue, перекладами та пул-реквестами. Я вдячний за кожну частину цього.',
-  'system_notice.release_400.promise_label': 'Обіцянка',
-  'system_notice.release_400.promise_text':
-    'Відкрита частина TREK залишається безкоштовною назавжди. Жодних платних тарифів, жодних підписок, жодних підводних каменів. Обіцяю.',
-  'system_notice.release_400.note_body_after':
-    '4.0.0 коштував тижнів пізніх ночей — застосунок для телефона, конструктор книги, міграція сервера, і майже все це написано між північчю і другою. Це не скарга: мені подобається це робити. Просто чесна відповідь на те, як реліз такого розміру виходить із проєкту у вільний час.',
-  'system_notice.release_400.note_closing': 'Дякую, що ви тут.',
-  'system_notice.release_400.note_signature': '— Maurice',
-  'system_notice.release_400.support_text':
-    'Підтримка — це те, на чому все тримається: сервери, домени і ті пізні ночі, з яких виходять такі релізи. Якщо TREK для вас чогось вартий, кава — найпряміший спосіб допомогти.',
-  'system_notice.release_400.cta_bmc': 'Buy me a coffee',
-  'system_notice.release_400.cta_kofi': 'Підтримати на Ko-fi',
+  // The release modal. One stable set of keys: each big release swaps the copy in place.
+  'system_notice.release_notes.eyebrow': 'Оновлення встановлено',
+  'system_notice.release_notes.headline': 'Ваші місця, ваш світ, ваші історії.',
+  'system_notice.release_notes.intro':
+    'Колекції стали розділом «Мої місця», ваші подорожі обертаються на глобусі, а ваш Щоденник подорожей тепер може знайти читачів.',
+  'system_notice.release_notes.features_label': 'Головні новинки',
+  'system_notice.release_notes.features_aside': 'І це далеко не все',
+  'system_notice.release_notes.feature_places_title': 'Усі місця в одній бібліотеці',
+  'system_notice.release_notes.feature_places_body':
+    'Місця з усіх ваших подорожей і списків, з нотатками, відвідуваннями та фото. Дублікати зливаються з можливістю скасування.',
+  'system_notice.release_notes.feature_atlas_title': 'Ваш Atlas на 3D-глобусі',
+  'system_notice.release_notes.feature_atlas_body':
+    'Маршрути перельотів із ваших бронювань, регіони, значки та хронологія місць, де ви побували.',
+  'system_notice.release_notes.feature_journey_title': 'Щоденник подорожей для ваших читачів',
+  'system_notice.release_notes.feature_journey_body':
+    'Публічні посилання з паролем і терміном дії, лічильник переглядів і коментарі гостей.',
+  'system_notice.release_notes.footnote':
+    'А ще карти MapLibre, PostgreSQL 19, оновлений застосунок для телефонів і ПК та 19 виправлень безпеки.',
+  'system_notice.release_notes.notes_label': 'Нотатки до релізу',
+  'system_notice.release_notes.note_eyebrow': 'Слово від мейнтейнера',
+  'system_notice.release_notes.note_title': 'Саме заради вас я далі розвиваю TREK.',
+  'system_notice.release_notes.note_body':
+    'TREK починався як невеликий інструмент для моїх власних подорожей, який я робив після роботи. Майже все, чим ви користуєтеся сьогодні, з’явилося пізно ввечері, у вихідні чи в потягах, поруч із роботою на повний день, і я часто думав, чи відкриє його взагалі хтось.',
+  'system_notice.release_notes.promise_label': 'Обіцянка',
+  'system_notice.release_notes.promise_lead': 'TREK залишиться безкоштовним назавжди.',
+  'system_notice.release_notes.promise_text':
+    'Кожна функція, кожне оновлення, для всіх. Жодних платних тарифів, жодних підписок, жодних підводних каменів.',
+  'system_notice.release_notes.note_body_after':
+    'А потім прийшли ви, тисячами: із зірками, повідомленнями про помилки, перекладами та pull request-ами від людей, яких я ніколи не зустрічав. Мені й досі не зовсім віриться.',
+  'system_notice.release_notes.note_closing': 'Дякую, що ви тут. Maurice',
+  'system_notice.release_notes.support_label': 'Завдяки вам',
+  'system_notice.release_notes.support_lead': 'TREK існує лише завдяки пожертвам.',
+  'system_notice.release_notes.support_text':
+    'Вони оплачують сервери й дають мені час розвивати його далі. Навіть одна чашка кави допомагає зберегти TREK безкоштовним для всіх.',
+  'system_notice.release_notes.cta_bmc': 'Пригостити кавою',
+  'system_notice.release_notes.cta_kofi': 'Підтримати на Ko-fi',
+  'system_notice.release_notes.cta_patreon': 'Щомісяця на Patreon',
+  'system_notice.release_notes.apps_title': 'TREK тепер у вашому телефоні',
 };
 export default system_notice;

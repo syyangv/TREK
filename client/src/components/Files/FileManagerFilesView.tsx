@@ -1,9 +1,10 @@
-import { Fragment } from 'react'
-import { Upload, Star } from 'lucide-react'
+import { Fragment, useId } from 'react'
+import { LoaderCircle, Upload, Star } from 'lucide-react'
 import type { FileManagerState } from './useFileManager'
 import { FileRow } from './FileManagerRow'
 import { usePluginViewContributions, PluginCardFooter } from '../Plugins/PluginContributions'
 import EmptyState from '../shared/EmptyState'
+import { DEFAULT_ALLOWED_FILE_TYPES } from '@trek/shared'
 
 export function FilesView(S: FileManagerState) {
   const {
@@ -11,34 +12,28 @@ export function FilesView(S: FileManagerState) {
     files, filterType, setFilterType, filteredFiles,
   } = S
   const contribFor = usePluginViewContributions('files', S.tripId)
+  const uploadHintId = useId()
+  const formats = (allowedFileTypes || DEFAULT_ALLOWED_FILE_TYPES)
+    .split(',').map(extension => extension.trim().toUpperCase()).filter(Boolean).join(', ')
   return (
     <>
       {/* Upload zone */}
       {can('file_upload', trip) && <div
-        {...getRootProps()}
-        style={{
-          margin: '16px 28px 0', border: '2px dashed', borderRadius: 14, padding: '20px 16px',
-          textAlign: 'center', cursor: 'pointer', transition: 'all 0.15s',
-          borderColor: isDragActive ? 'var(--text-secondary)' : 'var(--border-primary)',
-          background: isDragActive ? 'var(--bg-secondary)' : 'var(--bg-card)',
-        }}
+        {...getRootProps({ role: 'button', 'aria-label': t('common.upload'), 'aria-describedby': uploadHintId, 'aria-busy': uploading })}
+        className={`mx-7 mt-4 flex cursor-pointer flex-wrap items-center gap-3 rounded-2xl border border-dashed px-4 py-4 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent max-md:mx-4 ${isDragActive ? 'border-content-muted bg-surface-tertiary' : 'border-edge bg-surface-secondary hover:border-content-muted'}`}
       >
         <input {...getInputProps()} />
-        <Upload size={24} style={{ margin: '0 auto 8px', color: isDragActive ? 'var(--text-secondary)' : 'var(--text-faint)', display: 'block' }} />
-        {uploading ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 'calc(13px * var(--fs-scale-body, 1))', color: 'var(--text-secondary)' }}>
-            <div style={{ width: 14, height: 14, border: '2px solid var(--text-secondary)', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
-            {t('files.uploading')}
-          </div>
-        ) : (
-          <>
-            <p style={{ fontSize: 'calc(13px * var(--fs-scale-body, 1))', color: 'var(--text-secondary)', fontWeight: 500, margin: 0 }}>{t('files.dropzone')}</p>
-            <p style={{ fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', color: 'var(--text-faint)', marginTop: 3 }}>{t('files.dropzoneHint')}</p>
-            <p style={{ fontSize: 'calc(10px * var(--fs-scale-caption, 1))', color: 'var(--text-faint)', marginTop: 6, opacity: 0.7 }}>
-              {(allowedFileTypes || 'jpg,jpeg,png,gif,webp,heic,pdf,doc,docx,xls,xlsx,txt,csv').toUpperCase().split(',').join(', ')} · Max 50 MB
-            </p>
-          </>
-        )}
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-input text-content-muted">
+          {uploading ? <LoaderCircle size={18} className="animate-spin" aria-hidden /> : <Upload size={18} aria-hidden />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p aria-live="polite" className="m-0 text-body font-semibold text-content">{t(uploading ? 'files.uploading' : 'files.dropzone')}</p>
+          <p id={uploadHintId} className="mb-0 mt-1 text-caption text-content-muted">{formats}</p>
+        </div>
+        <div className="ms-auto flex shrink-0 flex-wrap items-center gap-2">
+          <span className="inline-flex min-h-9 items-center rounded-full bg-surface-input px-3.5 text-control font-medium text-content-muted">{t('files.maxSize', { count: S.maxUploadMb })}</span>
+          <span className="inline-flex min-h-9 items-center rounded-full bg-accent px-4 text-control font-semibold text-accent-text">{t('common.upload')}</span>
+        </div>
       </div>}
 
       {/* Filter tabs */}
@@ -59,8 +54,8 @@ export function FilesView(S: FileManagerState) {
             fontWeight: filterType === tab.id ? 600 : 400,
           }}>{tab.icon ? <tab.icon size={13} fill={filterType === tab.id ? '#facc15' : 'none'} color={filterType === tab.id ? '#facc15' : 'currentColor'} /> : tab.label}</button>
         ))}
-        <span style={{ marginLeft: 'auto', fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', color: 'var(--text-faint)', alignSelf: 'center' }}>
-          {filteredFiles.length === 1 ? t('files.countSingular') : t('files.count', { count: filteredFiles.length })}
+        <span style={{ marginInlineStart: 'auto', fontSize: 'calc(11.5px * var(--fs-scale-caption, 1))', color: 'var(--text-faint)', alignSelf: 'center' }}>
+          {t('files.count', { count: filteredFiles.length })}
         </span>
       </div>
 

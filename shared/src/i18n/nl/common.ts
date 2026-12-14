@@ -1,12 +1,14 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Aanmaken',
   'common.save': 'Opslaan',
   'common.showMore': 'Meer tonen',
   'common.showLess': 'Minder tonen',
   'common.cancel': 'Annuleren',
   'common.clear': 'Wissen',
   'common.delete': 'Verwijderen',
+  'common.remove': 'Verwijderen',
   'common.preview': 'Voorbeeld',
   'common.edit': 'Bewerken',
   'common.add': 'Toevoegen',
@@ -35,7 +37,11 @@ const common: TranslationStrings = {
   'common.rename': 'Hernoemen',
   'common.discardChanges': 'Wijzigingen verwerpen',
   'common.discard': 'Verwerpen',
+  'common.unsavedTitle': 'Wijzigingen weggooien?',
+  'common.unsavedMessage': 'Wat je hier hebt ingevuld, is nog niet opgeslagen.',
+  'common.keepEditing': 'Verder bewerken',
   'common.name': 'Naam',
+  'common.title': 'Titel',
   'common.email': 'E-mail',
   'common.password': 'Wachtwoord',
   'common.saving': 'Opslaan...',
@@ -43,29 +49,28 @@ const common: TranslationStrings = {
   'common.expand': 'Uitvouwen',
   'common.collapse': 'Inklappen',
   'common.update': 'Bijwerken',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Wijzigen',
   'common.uploading': 'Uploaden…',
   'common.backToPlanning': 'Terug naar planning',
-  'common.reset': 'Resetten',
   'common.copy': 'Kopiëren',
   'common.copied': 'Gekopieerd',
   'common.justNow': 'zojuist',
   'common.hoursAgo': '{count}u geleden',
+  'common.hoursAgo.one': '{count}u geleden',
   'common.daysAgo': '{count}d geleden',
-  'common.datepicker.prevMonth': 'Previous month', // en-fallback
-  'common.datepicker.nextMonth': 'Next month', // en-fallback
-  'common.datepicker.prevYear': 'Previous year', // en-fallback
-  'common.datepicker.nextYear': 'Next year', // en-fallback
-  'common.datepicker.prevYears': 'Previous years', // en-fallback
-  'common.datepicker.nextYears': 'Next years', // en-fallback
-  'common.datepicker.selectMonth': 'Select month', // en-fallback
-  'common.datepicker.selectYear': 'Select year', // en-fallback
-  'common.datepicker.enterManually': 'Enter date manually', // en-fallback
-  'common.datepicker.typeDate': 'Type a date', // en-fallback
-  'common.datepicker.dialog': 'Date picker', // en-fallback
-  'common.datepicker.clearDate': 'Clear date', // en-fallback
+  'common.daysAgo.one': '{count}d geleden',
+  'common.datepicker.prevMonth': 'Vorige maand',
+  'common.datepicker.nextMonth': 'Volgende maand',
+  'common.datepicker.prevYear': 'Vorig jaar',
+  'common.datepicker.nextYear': 'Volgend jaar',
+  'common.datepicker.prevYears': 'Vorige jaren',
+  'common.datepicker.nextYears': 'Volgende jaren',
+  'common.datepicker.selectMonth': 'Maand kiezen',
+  'common.datepicker.selectYear': 'Jaar kiezen',
+  'common.datepicker.enterManually': 'Datum handmatig invoeren',
+  'common.datepicker.typeDate': 'Typ een datum',
+  'common.datepicker.dialog': 'Datumkiezer',
+  'common.datepicker.clearDate': 'Datum wissen',
   'common.errorTitle': 'Er is iets misgegaan',
   'common.errorBody': 'Dit deel van de app werkt niet meer. Je gegevens zijn veilig.',
   'common.errorPanelTitle': 'Dit onderdeel kon niet worden getoond',
@@ -76,5 +81,10 @@ const common: TranslationStrings = {
   'common.errorUpdateBody':
     'TREK is bijgewerkt terwijl dit tabblad open stond. Herlaad om de nieuwe versie te krijgen.',
   'common.errorPluginTitle': 'Deze plug-in kon niet worden getoond',
+  'common.needsConnection': 'Hiervoor is een verbinding nodig. Probeer het opnieuw zodra TREK weer online is.',
+  'common.errorDetails': 'Details', // same-as-en,
+  'common.share': 'Delen',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

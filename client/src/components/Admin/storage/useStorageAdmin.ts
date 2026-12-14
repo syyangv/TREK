@@ -3,14 +3,26 @@ import type {
   StorageBackend,
   StorageConfig,
   StorageConfigPut,
+  StorageReclaimConfirmRequest,
   StorageTestResponse,
 } from '@trek/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../../../api/client';
+import { storageReclaimApi } from '../../../api/storageReclaim';
 import { getApiErrorMessage, type ApiError } from '../../../types';
 import { settingsDocumentOf } from './storageModel';
 
 export type StorageTestResults = Record<string, StorageTestResponse | 'running'>;
+
+/** A refused reclaim call: the server's code when it sent one the panel can name, its message otherwise. */
+export type ReclaimFailure = { code: string } | { message: string };
+
+function reclaimFailureOf(err: unknown, fallback: string): ReclaimFailure {
+  const code = (err as ApiError | null)?.response?.data as { code?: unknown } | undefined;
+  return typeof code?.code === 'string' && code.code.startsWith('reclaim_')
+    ? { code: code.code }
+    : { message: getApiErrorMessage(err, fallback) };
+}
 
 /** 50ms under vitest so poll tests run on real timers (MSW + fake timers don't mix). */
 export const BACKFILL_POLL_MS = import.meta.env.MODE === 'test' ? 50 : 5000;
@@ -64,6 +76,12 @@ export interface StorageAdmin {
   startMigration: (category: string, to: string) => Promise<string | null>;
   cancelMigration: (category: string) => Promise<string | null>;
   refreshStats: () => Promise<string | null>;
+  /** Switches the nightly deletion of unreferenced files on or off; null on success. */
+  setReclaimDelete: (enabled: boolean) => Promise<ReclaimFailure | null>;
+  /** Starts a check that only reports, in the background; the state polls until it is done. Null on success. */
+  checkReclaim: () => Promise<ReclaimFailure | null>;
+  /** Lets the nightly run delete in a category where an unusually large share looks unused. Null on success. */
+  confirmReclaim: (request: StorageReclaimConfirmRequest) => Promise<ReclaimFailure | null>;
   /** Re-GETs admin state (poll-safe — see the implementation comment below). Exposed for the panel's failed-queue recovery path. */
   refreshState: () => Promise<void>;
   /**
@@ -119,13 +137,8 @@ export function useStorageAdmin(genericError: string, conflictError: string): St
   // drops the response if the seq moved on — i.e. a save applied its own
   // fresher state — while that GET was in flight.
   const stateSeq = useRef(0);
-  // Separate request generation: stateSeq only advances when a response is
-  // applied, so overlapping GETs otherwise share one generation and an older
-  // response can overwrite the newer state.
-  const refreshRequestSeq = useRef(0);
 
   const applyState = useCallback((next: StorageAdminState) => {
-    refreshRequestSeq.current += 1;
     stateSeq.current += 1;
     stateRef.current = next;
     setState(next);
@@ -177,11 +190,11 @@ export function useStorageAdmin(genericError: string, conflictError: string): St
   // Declared before `save` (which calls it on a 409) — a hook's `const`s
   // must exist before another callback's dependency array references them.
   const refreshState = useCallback(async (): Promise<void> => {
-    const requestSeq = ++refreshRequestSeq.current;
-    const seq = stateSeq.current;
+    // Each refresh takes the next sequence number: of two overlapping reads the
+    // older one is dropped, so a slow answer cannot overwrite a newer world.
+    const seq = ++stateSeq.current;
     const next = await adminApi.getStorage();
-    if (refreshRequestSeq.current !== requestSeq || stateSeq.current !== seq || savingRef.current) return;
-    stateSeq.current += 1;
+    if (stateSeq.current !== seq || savingRef.current) return;
     stateRef.current = next;
     setState(next);
     if (!dirtyRef.current) setDraftState(settingsDocumentOf(next));
@@ -282,7 +295,11 @@ export function useStorageAdmin(genericError: string, conflictError: string): St
   // While any backfill or category migration is running, poll GET state so
   // progress/counts advance without the operator refreshing the page.
   useEffect(() => {
-    if (!state?.backfills.some((b) => b.status === 'running') && !state?.migrations.some((m) => m.status === 'running'))
+    if (
+      !state?.backfills.some((b) => b.status === 'running') &&
+      !state?.migrations.some((m) => m.status === 'running') &&
+      !state?.reclaim?.running
+    )
       return;
     const iv = setInterval(() => {
       // A transient poll failure is retried on the next tick — it must never
@@ -366,6 +383,71 @@ export function useStorageAdmin(genericError: string, conflictError: string): St
     }
   }, [genericError]);
 
+  /**
+   * Writes the reclaim part of the state. It counts as a deliberate state
+   * application, so a poll GET that was in flight before it is dropped instead
+   * of putting the switch back where it was.
+   */
+  const setReclaim = useCallback((reclaim: NonNullable<StorageAdminState['reclaim']>) => {
+    const prev = stateRef.current;
+    if (!prev) return;
+    stateSeq.current += 1;
+    const next = { ...prev, reclaim };
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const setReclaimDelete = useCallback(
+    async (enabled: boolean): Promise<ReclaimFailure | null> => {
+      try {
+        setReclaim(await storageReclaimApi.setDelete(enabled));
+        return null;
+      } catch (err: unknown) {
+        return reclaimFailureOf(err, genericError);
+      }
+    },
+    [genericError, setReclaim]
+  );
+
+  const checkReclaim = useCallback(async (): Promise<ReclaimFailure | null> => {
+    try {
+      await storageReclaimApi.check();
+      // Running from here on: the poll above picks the report up once the pass is done.
+      const current = stateRef.current?.reclaim;
+      setReclaim({
+        deleteEnabled: current?.deleteEnabled ?? false,
+        running: true,
+        lastRun: current?.lastRun ?? null,
+        lastDeleteRun: current?.lastDeleteRun ?? null,
+      });
+      return null;
+    } catch (err: unknown) {
+      return reclaimFailureOf(err, genericError);
+    }
+  }, [genericError, setReclaim]);
+
+  const confirmReclaim = useCallback(
+    async (request: StorageReclaimConfirmRequest): Promise<ReclaimFailure | null> => {
+      try {
+        setReclaim(await storageReclaimApi.confirm(request));
+        return null;
+      } catch (err: unknown) {
+        const failure = reclaimFailureOf(err, genericError);
+        // The count moved on since it was shown: show the current one before the admin confirms again.
+        if ('code' in failure && failure.code === 'reclaim_confirm_stale') {
+          try {
+            await refreshState();
+          } catch (reloadErr: unknown) {
+            // Without the new figure there is nothing to confirm against: say why instead.
+            return reclaimFailureOf(reloadErr, genericError);
+          }
+        }
+        return failure;
+      }
+    },
+    [genericError, setReclaim, refreshState]
+  );
+
   return {
     state,
     storageBusy,
@@ -386,6 +468,9 @@ export function useStorageAdmin(genericError: string, conflictError: string): St
     startMigration,
     cancelMigration,
     refreshStats,
+    setReclaimDelete,
+    checkReclaim,
+    confirmReclaim,
     refreshState,
     discardDraft,
   };

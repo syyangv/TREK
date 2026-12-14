@@ -1,0 +1,114 @@
+# Version updates, weekly, into dev. Minor and patch bumps of one ecosystem
+# arrive as a single grouped PR; a major bump gets a PR of its own so its
+# breaking notes are read on their own.
+#
+# Security updates are a repository setting, not part of this file, and
+# GitHub opens them against the default branch whatever target-branch says.
+# enforce-target-branch.yml moves those onto dev.
+#
+# Every PR runs test.yml like any other, so ci-ok decides whether it can
+# merge. Dependabot runs get no Actions secrets, so server-s3 and the Sonar
+# scan skip themselves on these PRs and ci-ok counts the skip as passed.
+# A bump of @playwright/test also needs the Playwright container tag and
+# digest in test.yml's client-e2e moved by hand; workflow-jobs.test.mjs
+# fails the PR until they match.
+version: 2
+updates:
+  # The root lockfile covers the client, server and shared workspaces.
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps-dev)
+    groups:
+      # Packages that release in lockstep move together, so a PR never pins
+      # half of them on one version and half on the next.
+      # better-sqlite3 and kysely are pinned exactly by @mikro-orm/sqlite and
+      # share its connection, so they move with MikroORM.
+      mikro-orm:
+        patterns: ['@mikro-orm/*', better-sqlite3, kysely]
+        update-types: [minor, patch]
+      nestjs:
+        patterns: ['@nestjs/*']
+        update-types: [minor, patch]
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # nestjs-zod, which validates every request body, does not support
+      # NestJS 12 yet. The framework moves by hand once it does.
+      - dependency-name: '@nestjs/*'
+        update-types: [version-update:semver-major]
+      # TypeScript 7 is the native compiler and has no JavaScript API yet:
+      # typescript-eslint, the coverage instrumenter and the Postgres probe all
+      # call into it (readConfigFile, ScriptTarget). It moves by hand once the
+      # tooling supports it.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      # mapbox-gl 3.33 and later read the worker registry key before handling
+      # Set and Error, and maplibre-gl, bundled beside it, stamps that key on
+      # both built-ins: every vector tile then fails with "reading 'omit'".
+      # glWorkerRegistry.test.ts fails on a version with that order; it moves
+      # by hand once mapbox-gl checks the built-ins first again.
+      - dependency-name: mapbox-gl
+        versions: ['>=3.33.0']
+      # The packages below move by hand, each for its reason. A security
+      # advisory for one of them still shows up in the Security tab, where it
+      # is handled together with that reason.
+      #
+      # Pinned exactly by @nestjs/schedule; a newer cron of our own would be a
+      # second copy whose CronJob the scheduler does not accept.
+      - dependency-name: cron
+        update-types: [version-update:semver-major, version-update:semver-minor, version-update:semver-patch]
+      # Root pins that must name the rollup version the lockfile installs (the
+      # Alpine image needs the musl binaries).
+      - dependency-name: '@rollup/rollup-linux-*-musl'
+        update-types: [version-update:semver-major, version-update:semver-minor, version-update:semver-patch]
+
+  # plugin-sdk is standalone with a lockfile of its own and ships to npm.
+  - package-ecosystem: npm
+    directory: /plugin-sdk
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(plugin-sdk)
+      prefix-development: chore(plugin-sdk)
+    groups:
+      plugin-sdk-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Keeps the SHA pins of third-party actions current, comment included.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+
+  # The Dockerfile's base images. The Node major follows .nvmrc and the
+  # engines ranges, so it moves by hand, together with them.
+  - package-ecosystem: docker
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(docker)
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]

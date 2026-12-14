@@ -1,4 +1,3 @@
-import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '../../../helpers/render';
 import MDashboard from '../../../../src/mobile/screens/dashboard/MDashboard';
@@ -8,6 +7,7 @@ import { useInAppNotificationStore } from '../../../../src/store/inAppNotificati
 import { usePluginStore } from '../../../../src/store/pluginStore';
 import type { TripCardBadge } from '../../../../src/api/client';
 import type { DashboardTrip } from '../../../../src/pages/dashboard/dashboardModel';
+import { setSizeClass } from '../../../helpers/sizeClass';
 
 // FE-MOB-DASH-001 onwards
 
@@ -24,6 +24,10 @@ vi.mock('../../../../src/pages/dashboard/useDashboard', () => ({
 vi.mock('../../../../src/components/Plugins/TripCardBadges', () => ({
   useTripCardBadges: () => (tripId: number) => mocks.badges[tripId] ?? [],
 }));
+
+// This screen only ever renders on a phone. Shared dialogs it opens (the calendar
+// subscription) draw their phone look there and their desktop look above 768px.
+vi.mock('../../../../src/mobile/useIsPhone', () => ({ useIsPhone: () => true }));
 
 // Local-calendar date string — NOT toISOString(), which is the UTC date and
 // disagrees with the badge logic's wall-clock classification between local
@@ -51,10 +55,14 @@ function buildDash(over: Record<string, unknown> = {}): Record<string, unknown> 
     spotlight: null,
     upcoming: [],
     gridTrips: [],
+    hasTrips: false,
     isLoading: false,
     loadError: false,
     retryLoad: vi.fn(),
     tripFilter: 'planned',
+    tagOptions: [],
+    selectedTag: '',
+    setTripTagFilter: vi.fn(),
     setTripFilter: vi.fn(),
     viewMode: 'grid',
     toggleViewMode: vi.fn(),
@@ -75,6 +83,17 @@ function buildDash(over: Record<string, unknown> = {}): Record<string, unknown> 
     confirmCopy: vi.fn(),
     ...over,
   };
+}
+
+function openTripOptions() {
+  fireEvent.click(screen.getByRole('button', { name: 'mobileNav.more' }));
+  return within(screen.getByRole('dialog', { name: 'nav.myTrips' }));
+}
+
+function openTripActions(title: string) {
+  const card = screen.getAllByText(title).map(text => text.closest('[role="button"]')).find(Boolean) as HTMLElement;
+  fireEvent.click(within(card).getByRole('button', { name: 'More' }));
+  return within(screen.getByRole('dialog', { name: title }));
 }
 
 describe('MDashboard', () => {
@@ -100,9 +119,21 @@ describe('MDashboard', () => {
     expect(screen.getByText('dashboard.status.ongoing')).toBeInTheDocument();
     expect(screen.getByText('dashboard.mobile.spotlightDayOf')).toBeInTheDocument();
     // Stat pills reuse the desktop hero keys (no mobile-only duplicates).
-    expect(screen.getByText('dashboard.hero.destinationMany')).toBeInTheDocument();
-    expect(screen.getByText('dashboard.hero.travelerMany')).toBeInTheDocument();
+    expect(screen.getByText('dashboard.hero.destinations')).toBeInTheDocument();
+    expect(screen.getByText('dashboard.hero.travelers')).toBeInTheDocument();
     expect(screen.getByText('Lisbon')).toBeInTheDocument();
+  });
+
+  it('FE-MOB-DASH-040: the spotlight title keeps its own direction and its progress fills from the start edge', () => {
+    mocks.dash = buildDash({ spotlight: buildTrip() });
+    render(<MDashboard />);
+    // dir="auto": a Latin title in the Arabic UI is cut at its end, not its beginning.
+    expect(screen.getAllByText('Japan 2026')[0]).toHaveAttribute('dir', 'auto');
+    const fill = document.querySelector('span[style*="width"].rounded-full.bg-white') as HTMLElement;
+    expect(fill).not.toBeNull();
+    // start-0, not left-0: in Arabic the bar fills from the right like every other bar.
+    expect(fill).toHaveClass('start-0');
+    expect(fill.className).not.toMatch(/\bleft-0\b/);
   });
 
   it('FE-MOB-DASH-002: archived filter swaps card actions to restore + permanent delete', () => {
@@ -114,10 +145,11 @@ describe('MDashboard', () => {
     });
     render(<MDashboard />);
 
-    expect(screen.queryByRole('button', { name: 'common.edit' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.restore' }));
+    const actions = openTripActions('Iceland');
+    expect(actions.queryByRole('button', { name: 'common.edit' })).not.toBeInTheDocument();
+    expect(actions.getByRole('button', { name: 'common.delete' })).toBeInTheDocument();
+    fireEvent.click(actions.getByRole('button', { name: 'dashboard.restore' }));
     expect(handleUnarchive).toHaveBeenCalledWith(3);
-    expect(screen.getByRole('button', { name: 'common.delete' })).toBeInTheDocument();
   });
 
   it('FE-MOB-DASH-003: the view toggle persists through the shared hook action', () => {
@@ -125,7 +157,7 @@ describe('MDashboard', () => {
     mocks.dash = buildDash({ toggleViewMode, gridTrips: [buildTrip()] });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.aria.toggleView' }));
+    fireEvent.click(openTripOptions().getByRole('button', { name: 'dashboard.listView' }));
     expect(toggleViewMode).toHaveBeenCalled();
   });
 
@@ -169,11 +201,11 @@ describe('MDashboard', () => {
     expect(screen.queryByText('dashboard.emptyTitle')).not.toBeInTheDocument();
   });
 
-  it('FE-MOB-DASH-008: demo mode adds the banner', () => {
+  it('FE-MOB-DASH-008: demo mode opens the demo welcome', () => {
     mocks.dash = buildDash({ demoMode: true });
     render(<MDashboard />);
 
-    expect(screen.getByText(/demo/i)).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Welcome to TREK');
   });
 
   it('FE-MOB-DASH-009: unread notifications mark the bell and it opens the list', () => {
@@ -212,9 +244,10 @@ describe('MDashboard', () => {
   });
 
   it('FE-MOB-DASH-012: the calendar action opens the all-trips subscribe dialog', () => {
+    mocks.dash = buildDash({ hasTrips: true });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.subscribeAllTrips' }));
+    fireEvent.click(openTripOptions().getByRole('button', { name: 'dashboard.subscribeAllTrips' }));
 
     expect(screen.getByText('dashboard.subscribeAllTripsDesc')).toBeInTheDocument();
   });
@@ -259,9 +292,9 @@ describe('MDashboard', () => {
 
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByText('30')).toBeInTheDocument();
-    expect(screen.getByText('dashboard.card.buddyOne')).toBeInTheDocument();
+    expect(screen.getByText('dashboard.card.buddies')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.archive' }));
+    fireEvent.click(openTripActions('Lisbon').getByRole('button', { name: 'dashboard.archive' }));
     expect(handleArchive).toHaveBeenCalledWith(4);
   });
 
@@ -271,7 +304,7 @@ describe('MDashboard', () => {
 
     const card = screen.getByText('Japan 2026').closest('[role="button"]') as HTMLElement;
     expect(within(card).getAllByText('—')).toHaveLength(2);
-    expect(within(card).getByText('dashboard.card.idea')).toBeInTheDocument();
+    expect(within(card).queryByText('dashboard.card.idea')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -282,14 +315,15 @@ describe('MDashboard', () => {
     [{ start_date: iso(200), end_date: null }, 'dashboard.mobile.inMonths'],
     [{ start_date: iso(-20), end_date: iso(-10) }, 'dashboard.mobile.completed'],
   ] as Array<[Partial<DashboardTrip>, string]>)(
-    'FE-MOB-DASH-017: the card badge follows the trip state (%#)',
+    'FE-MOB-DASH-017: the trip card shows its actions with a clean cover (%#)',
     (over, label) => {
       mocks.dash = buildDash({ gridTrips: [buildTrip({ id: 6, ...over })] });
       render(<MDashboard />);
 
       // The filter segments reuse some of these labels, so assert on the card itself.
       const card = screen.getByText('Japan 2026').closest('[role="button"]') as HTMLElement;
-      expect(within(card).getByText(label)).toBeInTheDocument();
+      expect(within(card).queryByText(label)).not.toBeInTheDocument();
+      expect(within(card).getByRole('button', { name: 'More' })).toBeInTheDocument();
     },
   );
 
@@ -332,7 +366,7 @@ describe('MDashboard', () => {
     mocks.dash = buildDash({ navigate, setCopyTrip, gridTrips: [buildTrip({ id: 9, title: 'Oslo' })] });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.aria.duplicate' }));
+    fireEvent.click(openTripActions('Oslo').getByRole('button', { name: 'dashboard.aria.duplicate' }));
 
     expect(setCopyTrip).toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
@@ -359,12 +393,13 @@ describe('MDashboard', () => {
     expect(container.querySelector('img[src="/uploads/covers/x.jpg"]')).toBeInTheDocument();
   });
 
-  it('FE-MOB-DASH-023: a finished spotlight is labelled as recent', () => {
-    mocks.dash = buildDash({ spotlight: buildTrip({ start_date: iso(-20), end_date: iso(-10), day_count: 1 }) });
+  it('FE-MOB-DASH-023: a finished spotlight shows its trip tags without a recent badge', () => {
+    mocks.dash = buildDash({ spotlight: buildTrip({ start_date: iso(-20), end_date: iso(-10), day_count: 1, tags: ['City break'] }) });
     render(<MDashboard />);
 
-    expect(screen.getByText('dashboard.hero.badgeRecent')).toBeInTheDocument();
-    expect(screen.getByText('dashboard.mobile.spotlightDayOne')).toBeInTheDocument();
+    expect(screen.getByText('City break')).toBeInTheDocument();
+    expect(screen.queryByText('dashboard.hero.badgeRecent')).not.toBeInTheDocument();
+    expect(screen.getByText('dashboard.mobile.spotlightDays')).toBeInTheDocument();
   });
 
   it('FE-MOB-DASH-024: the spotlight opens on Enter as well as on click', () => {
@@ -384,7 +419,7 @@ describe('MDashboard', () => {
     mocks.dash = buildDash({ setEditingTrip, setShowForm, gridTrips: [trip] });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'common.edit' }));
+    fireEvent.click(openTripActions('Oslo').getByRole('button', { name: 'common.edit' }));
 
     expect(setEditingTrip).toHaveBeenCalledWith(trip);
     expect(setShowForm).toHaveBeenCalledWith(true);
@@ -398,6 +433,31 @@ describe('MDashboard', () => {
     expect(screen.getByText('Currency')).toBeInTheDocument();
     expect(screen.getByText('Timezones')).toBeInTheDocument();
     expect(screen.getByText('Upcoming reservations')).toBeInTheDocument();
+  });
+
+  it('FE-MOB-DASH-041: crossing the split size keeps the widgets mounted, so the converter keeps its amount', () => {
+    mocks.dash = buildDash();
+    render(<MDashboard />);
+    const amount = screen.getAllByRole('textbox', { name: 'From' })[0] as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: '250' } });
+
+    setSizeClass('split');
+    expect(screen.getAllByRole('textbox', { name: 'From' })[0]).toBe(amount);
+    expect(amount.value).toBe('250');
+
+    setSizeClass('compact');
+    expect(screen.getAllByRole('textbox', { name: 'From' })[0]).toBe(amount);
+    expect(amount.value).toBe('250');
+  });
+
+  it('FE-MOB-DASH-042: on a landscape tablet the widget column scrolls on its own, within the window', () => {
+    mocks.dash = buildDash();
+    render(<MDashboard />);
+    const column = screen.getAllByRole('textbox', { name: 'From' })[0].closest('[class*="split:sticky"]') as HTMLElement;
+    expect(column).not.toBeNull();
+    expect(column.className).toContain('split:overflow-y-auto');
+    expect(column.className).toContain('split:max-h-[calc(100dvh-var(--m-safe-top,12px)-70px)]');
+    expect(column.className).toContain('split:overscroll-contain');
   });
 
   it('FE-MOB-DASH-027: a malformed date renders a dash instead of crashing', () => {
@@ -415,8 +475,8 @@ describe('MDashboard', () => {
     mocks.dash = buildDash({ tripFilter: 'archive', setCopyTrip, setDeleteTrip, gridTrips: [trip] });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.aria.duplicate' }));
-    fireEvent.click(screen.getByRole('button', { name: 'common.delete' }));
+    fireEvent.click(openTripActions('Iceland').getByRole('button', { name: 'dashboard.aria.duplicate' }));
+    fireEvent.click(openTripActions('Iceland').getByRole('button', { name: 'common.delete' }));
 
     expect(setCopyTrip).toHaveBeenCalledWith(trip);
     expect(setDeleteTrip).toHaveBeenCalledWith(trip);
@@ -428,7 +488,7 @@ describe('MDashboard', () => {
     mocks.dash = buildDash({ setDeleteTrip, gridTrips: [trip] });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'common.delete' }));
+    fireEvent.click(openTripActions('Oslo').getByRole('button', { name: 'common.delete' }));
 
     expect(setDeleteTrip).toHaveBeenCalledWith(trip);
   });
@@ -527,20 +587,21 @@ describe('MDashboard', () => {
   });
 
   it('FE-MOB-DASH-037: the subscribe dialog can be closed again', async () => {
+    mocks.dash = buildDash({ hasTrips: true });
     render(<MDashboard />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'dashboard.subscribeAllTrips' }));
+    fireEvent.click(openTripOptions().getByRole('button', { name: 'dashboard.subscribeAllTrips' }));
     expect(screen.getByText('dashboard.subscribeAllTripsDesc')).toBeInTheDocument();
 
-    // The dialog's close control is icon-only; it is the first button of the card.
-    const card = screen.getByText('dashboard.subscribeAllTripsDesc').parentElement as HTMLElement;
-    fireEvent.click(card.querySelector('button') as HTMLElement);
+    const dialog = screen.getByRole('dialog', { name: 'dashboard.subscribeAllTrips' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
 
     await waitFor(() =>
       expect(screen.queryByText('dashboard.subscribeAllTripsDesc')).not.toBeInTheDocument());
   });
 
   it('FE-MOB-DASH-038: the filter row cannot widen the document on narrow phones (#discord S26)', async () => {
+    mocks.dash = buildDash({ hasTrips: true });
     render(<MDashboard />);
 
     // The chip track scrolls inside its own flexible box; without this the row
@@ -554,15 +615,15 @@ describe('MDashboard', () => {
     expect(wrapper.className).toContain('min-w-0');
   });
 
-  it('FE-MOB-DASH-039: the filter pill hugs its chips instead of filling the row', async () => {
+  it('FE-MOB-DASH-039: the filter strip stays mounted when the options open', async () => {
+    mocks.dash = buildDash({ hasTrips: true });
     render(<MDashboard />);
 
-    // flex-1 on the scroll box stretched the grey pill track all the way to the
-    // calendar icon on phones from ~400px up; the icons ride on ml-auto instead.
     const chip = await screen.findByText('dashboard.filter.planned');
     const wrapper = chip.closest('button')!.parentElement!.parentElement as HTMLElement;
     expect(wrapper.className).not.toContain('flex-1');
-    expect(screen.getByRole('button', { name: 'dashboard.subscribeAllTrips' }).className)
-      .toContain('ml-auto');
+    expect(screen.queryByRole('button', { name: 'dashboard.subscribeAllTrips' })).not.toBeInTheDocument();
+    expect(openTripOptions().getByRole('button', { name: 'dashboard.subscribeAllTrips' })).toBeInTheDocument();
+    expect(screen.getByText('dashboard.filter.planned')).toBe(chip);
   });
 });

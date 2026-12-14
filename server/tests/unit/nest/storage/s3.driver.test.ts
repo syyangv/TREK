@@ -1,8 +1,3 @@
-import { describe, it, expect, vi } from 'vitest';
-import { Readable } from 'node:stream';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {
   S3Driver,
   MULTIPART_THRESHOLD,
@@ -15,6 +10,13 @@ import {
   StorageInvalidKeyError,
   StorageNotFoundError,
 } from '../../../../src/nest/storage/storage.types';
+import awsLite from '@aws-lite/client';
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /** Mock client: every method rejects unless a test overrides it. */
 function makeMockApi(overrides: Partial<S3Api> = {}): S3Api {
@@ -59,7 +61,9 @@ function awsError(statusCode: number | undefined, code?: string): Error {
 
 describe('S3Driver construction', () => {
   it('normalizes the key prefix to "" or "segments/" form', async () => {
-    const api = makeMockApi({ HeadObject: vi.fn().mockResolvedValue({ ContentLength: 1, LastModified: new Date(1000) }) });
+    const api = makeMockApi({
+      HeadObject: vi.fn().mockResolvedValue({ ContentLength: 1, LastModified: new Date(1000) }),
+    });
     await makeDriver(api, { keyPrefix: '/trek/prod/' }).stat('a/x.bin');
     expect(api.HeadObject).toHaveBeenCalledWith(expect.objectContaining({ Key: 'trek/prod/a/x.bin' }));
   });
@@ -69,8 +73,15 @@ describe('S3Driver construction', () => {
   it('makes no client call at construction (boot must not touch the network)', () => {
     const factory = vi.fn();
     void new S3Driver({
-      id: 's3-test', endpoint: 'http://127.0.0.1:9000', region: 'us-east-1', bucket: 'trek',
-      keyPrefix: '', accessKeyId: 'ak', secretAccessKey: 'sk', retries: 1, timeoutMs: 200,
+      id: 's3-test',
+      endpoint: 'http://127.0.0.1:9000',
+      region: 'us-east-1',
+      bucket: 'trek',
+      keyPrefix: '',
+      accessKeyId: 'ak',
+      secretAccessKey: 'sk',
+      retries: 1,
+      timeoutMs: 200,
       clientFactory: factory,
     });
     expect(factory).not.toHaveBeenCalled();
@@ -79,12 +90,16 @@ describe('S3Driver construction', () => {
 
 describe('S3Driver stat/delete', () => {
   it('maps HeadObject to ObjectStat', async () => {
-    const api = makeMockApi({ HeadObject: vi.fn().mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000) }) });
+    const api = makeMockApi({
+      HeadObject: vi.fn().mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000) }),
+    });
     expect(await makeDriver(api).stat('a/x.bin')).toEqual({ key: 'a/x.bin', size: 42, mtimeMs: 5000 });
   });
   it('surfaces the bucket ETag verbatim (quotes included) so the serving path can use it as a validator', async () => {
     const api = makeMockApi({
-      HeadObject: vi.fn().mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000), ETag: '"d41d8cd98f00b204"' }),
+      HeadObject: vi
+        .fn()
+        .mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000), ETag: '"d41d8cd98f00b204"' }),
     });
     expect(await makeDriver(api).stat('a/x.bin')).toEqual({
       key: 'a/x.bin',
@@ -106,7 +121,9 @@ describe('S3Driver stat/delete', () => {
     });
     expect((await makeDriver(weak).stat('a/x.bin'))!.etag).toBe('W/"abc"');
 
-    const none = makeMockApi({ HeadObject: vi.fn().mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000) }) });
+    const none = makeMockApi({
+      HeadObject: vi.fn().mockResolvedValue({ ContentLength: 42, LastModified: new Date(5000) }),
+    });
     expect((await makeDriver(none).stat('a/x.bin'))!.etag).toBeUndefined();
 
     const blank = makeMockApi({
@@ -146,10 +163,7 @@ describe('S3Driver stat/delete', () => {
   });
   it('caches the client across calls and retries a failed factory', async () => {
     const api = makeMockApi({ HeadObject: vi.fn().mockResolvedValue({ ContentLength: 1, LastModified: new Date(0) }) });
-    const factory = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('init boom'))
-      .mockResolvedValue(api);
+    const factory = vi.fn().mockRejectedValueOnce(new Error('init boom')).mockResolvedValue(api);
     const driver = makeDriver(api, { clientFactory: factory });
     await expect(driver.stat('a/x.bin')).rejects.toBeInstanceOf(StorageBackendError);
     await driver.stat('a/x.bin'); // second call retries the factory
@@ -274,6 +288,18 @@ describe('S3Driver list', () => {
     for await (const stat of makeDriver(api, { keyPrefix: 'trek/prod' }).list('')) out.push(stat);
     expect(out.map((s) => s.key)).toEqual(['a/ok.bin']);
   });
+  it('a shallow list asks S3 to fold every deeper key away with a delimiter', async () => {
+    const api = makeMockApi({
+      ListObjectsV2: pages([{ Key: 'trek/prod/a/one.bin', Size: 2, LastModified: new Date(1000) }]),
+    });
+    const out = [];
+    for await (const stat of makeDriver(api, { keyPrefix: 'trek/prod' }).list('a/', { shallow: true })) out.push(stat);
+    expect(out.map((s) => s.key)).toEqual(['a/one.bin']);
+    expect(api.ListObjectsV2).toHaveBeenCalledWith(expect.objectContaining({ Prefix: 'trek/prod/a/', Delimiter: '/' }));
+    const deep = makeMockApi({ ListObjectsV2: pages([]) });
+    for await (const stat of makeDriver(deep).list('a/')) void stat;
+    expect(deep.ListObjectsV2).toHaveBeenCalledWith(expect.not.objectContaining({ Delimiter: '/' }));
+  });
   it('yields nothing for an empty result and validates the prefix first', async () => {
     const api = makeMockApi({ ListObjectsV2: pages([]) });
     const driver = makeDriver(api);
@@ -289,12 +315,69 @@ describe('S3Driver list', () => {
 describe('defaultClientFactory', () => {
   it('builds a real aws-lite client exposing the S3 surface (no network at init)', async () => {
     const s3 = await defaultClientFactory({
-      endpoint: 'http://127.0.0.1:1', region: 'us-east-1',
-      accessKeyId: 'ak', secretAccessKey: 'sk', retries: 0, keepAlive: false,
+      endpoint: 'http://127.0.0.1:1',
+      region: 'us-east-1',
+      accessKeyId: 'ak',
+      secretAccessKey: 'sk',
+      retries: 0,
+      keepAlive: false,
     });
     for (const method of ['PutObject', 'Upload', 'GetObject', 'HeadObject', 'DeleteObject', 'ListObjectsV2'] as const) {
       expect(typeof s3[method]).toBe('function');
     }
+  });
+});
+
+describe('defaultClientFactory bucket addressing (#3326)', () => {
+  // aws-lite's testing mode records each request the real client builds
+  // instead of sending it, so the put and the stat below go through the real
+  // plugin and client code paths with no network.
+  beforeEach(() => {
+    awsLite.testing.enable();
+    awsLite.testing.mock('client', { statusCode: 200, headers: {}, payload: '' });
+    awsLite.testing.mock('S3.PutObject', {});
+    awsLite.testing.mock('S3.HeadObject', { ContentLength: 5 });
+  });
+  afterEach(() => awsLite.testing.disable());
+
+  /** Where a recorded request goes: the host and the full path aws-lite would send. */
+  function target(request: { host?: string; pathPrefix?: string; path?: string }, endpointHost: string): string {
+    return `${request.host ?? endpointHost}${request.pathPrefix ?? ''}${request.path ?? ''}`;
+  }
+
+  it.each([
+    [
+      'a provider domain (Tencent COS)',
+      'https://cos.ap-shanghai.myqcloud.com',
+      'trek-1250000000',
+      'cos.ap-shanghai.myqcloud.com',
+    ],
+    ['an IP endpoint (MinIO)', 'http://127.0.0.1:9000', 'trek', '127.0.0.1'],
+    ['localhost', 'http://localhost:3900', 'trek', 'localhost'],
+    [
+      'a bucket name with a dot',
+      'https://s3.eu-central-1.amazonaws.com',
+      'trek.media',
+      's3.eu-central-1.amazonaws.com',
+    ],
+  ])('sends a single put to the same address as the other calls on %s', async (_label, endpoint, bucket, host) => {
+    const driver = new S3Driver({
+      id: 's3-addressing',
+      endpoint,
+      region: 'us-east-1',
+      bucket,
+      keyPrefix: 'trek',
+      accessKeyId: 'ak',
+      secretAccessKey: 'sk',
+      retries: 0,
+      timeoutMs: 1000,
+      keepAlive: false,
+    });
+    await driver.put('probe/a.txt', Readable.from('hello'), { contentType: 'text/plain' });
+    await driver.stat('probe/a.txt');
+    const [put, head] = awsLite.testing.getAllRequests().map((r) => r.request);
+    expect(target(put, host)).toBe(target(head, host));
+    expect(target(put, host)).toMatch(/\/trek\/probe\/a\.txt$/);
   });
 });
 
@@ -312,18 +395,6 @@ describe('S3Driver put — bounded peek routing', () => {
     await makeDriver(api).put('a/empty.bin', Readable.from([]));
     const input = (api.PutObject as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(Buffer.isBuffer(input.Body) && input.Body.length).toBe(0);
-    // aws4@1.13.2 signing workaround (see zeroByteChecksumWorkaround in
-    // s3.driver.ts): a zero-byte Body must set ApplyChecksum: true so
-    // @aws-lite/s3's PutObject never pre-sets a falsy-numeric Content-Length
-    // that aws4 then duplicates, breaking the signature against real S3.
-    expect(input.ApplyChecksum).toBe(true);
-  });
-  it('does not apply the zero-byte checksum workaround to a 1-byte stream (boundary is exactly size 0)', async () => {
-    const api = makeMockApi({ PutObject: vi.fn().mockResolvedValue({}) });
-    await makeDriver(api).put('a/one-byte.bin', Readable.from(Buffer.from([7])));
-    const input = (api.PutObject as ReturnType<typeof vi.fn>).mock.calls[0][0];
-    expect(input.Body.length).toBe(1);
-    expect(input.ApplyChecksum).toBeUndefined();
   });
   it('routes a stream exceeding the threshold to Upload with the peeked prefix re-attached', async () => {
     let uploaded: Buffer | null = null;
@@ -458,14 +529,18 @@ describe('S3Driver put — LocalTempFile ownership', () => {
     expect(fs.existsSync(tmp)).toBe(false);
   });
   it('routes a threshold-sized temp file to Upload', async () => {
-    const api = makeMockApi({ Upload: vi.fn().mockImplementation(async ({ Body }: { Body: Readable }) => drain(Body)) });
+    const api = makeMockApi({
+      Upload: vi.fn().mockImplementation(async ({ Body }: { Body: Readable }) => drain(Body)),
+    });
     const tmp = await makeTmp(MULTIPART_THRESHOLD);
     await makeDriver(api).put('a/t.bin', { tmpPath: tmp });
     expect(api.Upload).toHaveBeenCalled();
     expect(fs.existsSync(tmp)).toBe(false);
   });
   it('never passes ContentType to a temp-file Upload either (same upstream MalformedXML defect)', async () => {
-    const api = makeMockApi({ Upload: vi.fn().mockImplementation(async ({ Body }: { Body: Readable }) => drain(Body)) });
+    const api = makeMockApi({
+      Upload: vi.fn().mockImplementation(async ({ Body }: { Body: Readable }) => drain(Body)),
+    });
     const tmp = await makeTmp(MULTIPART_THRESHOLD);
     await makeDriver(api).put('a/t.zip', { tmpPath: tmp }, { contentType: 'application/zip' });
     expect(api.Upload).toHaveBeenCalled();
@@ -487,9 +562,9 @@ describe('S3Driver put — LocalTempFile ownership', () => {
       ),
     });
     const tmp = await makeTmp(MULTIPART_THRESHOLD);
-    await expect(
-      makeDriver(api, { timeoutMs: 60 }).put('a/stall-tmp.bin', { tmpPath: tmp }),
-    ).rejects.toBeInstanceOf(StorageBackendError);
+    await expect(makeDriver(api, { timeoutMs: 60 }).put('a/stall-tmp.bin', { tmpPath: tmp })).rejects.toBeInstanceOf(
+      StorageBackendError,
+    );
   });
   it('consumes the temp file on the failure path too (MirrorDriver precedent)', async () => {
     const api = makeMockApi({ PutObject: vi.fn().mockRejectedValue(awsError(500)) });

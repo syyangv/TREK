@@ -3,6 +3,8 @@ import { avatarSrc } from '../../utils/avatarSrc'
 import { Share2, Users, Link2, Pencil } from 'lucide-react'
 import type { CollectionMember, CollectionLink } from '@trek/shared'
 import type { TranslationFn } from '../../types'
+import CollectionExportMenu from './CollectionExportMenu'
+import type { CollectionExportFormat } from './collectionFile'
 
 const AV_COLORS = ['#6366f1', '#ec4899', '#14b8a6', '#f97316', '#8b5cf6', '#3b82f6', '#ef4444', '#22c55e']
 
@@ -16,6 +18,8 @@ interface CollectionHeroProps {
   /** List colour — drives the gradient wash (or tints the cover image). */
   color: string
   coverImage?: string | null
+  /** The two views that are not a list wear their own gradient: every place, and everything saved. */
+  variant?: 'library' | 'saved'
   description?: string | null
   links?: CollectionLink[]
   /** Accepted members (owner first) — shown as an avatar stack when shared. */
@@ -26,14 +30,18 @@ interface CollectionHeroProps {
   onEdit: () => void
   shareMemberCount: number
   onShare: () => void
+  /** Absent on the "All saved" pseudo-list, which is a view rather than a list. */
+  onExport?: (format: CollectionExportFormat) => void
+  exporting?: boolean
   t: TranslationFn
 }
 
 /**
  * The page header — a colour-washed (or cover-image) glass hero that gives the
  * active list an identity: an eyebrow with the sharing state + member avatars,
- * the big list name, an optional description + link chips, and a Share action
- * top-right. Filtering lives in the toolbar above the places, not here.
+ * the big list name, an optional description + link chips, and the Edit,
+ * Export and Share actions top-right. Filtering lives in the toolbar above the
+ * places, not here.
  * Modelled on the dashboard hero-trip.
  */
 function linkHost(url: string): string {
@@ -41,8 +49,8 @@ function linkHost(url: string): string {
 }
 
 export default function CollectionHero({
-  eyebrow, title, color, coverImage, description, links,
-  members, canShare, isOwner, canEdit, onEdit, shareMemberCount, onShare, t,
+  eyebrow, title, color, coverImage, variant, description, links,
+  members, canShare, isOwner, canEdit, onEdit, shareMemberCount, onShare, onExport, exporting, t,
 }: CollectionHeroProps): React.ReactElement {
   const accepted = members.filter(m => m.status === 'accepted' || m.is_owner)
   const showAvatars = accepted.length > 1
@@ -50,7 +58,7 @@ export default function CollectionHero({
   const extra = accepted.length - shown.length
 
   return (
-    <header className="col-hero" style={{ ['--hero-color' as string]: color }}>
+    <header className={variant ? `col-hero is-${variant}` : 'col-hero'} style={{ ['--hero-color' as string]: color }}>
       {coverImage ? (
         <>
           <img className="col-hero-img" src={coverImage} alt="" />
@@ -89,17 +97,17 @@ export default function CollectionHero({
           <h1 className="col-hero-title">{title}</h1>
           <div className="col-hero-actions">
             {canEdit && (
-              <button type="button" onClick={onEdit} aria-label={t('common.edit')} title={t('common.edit')} className="col-glass-btn">
+              <button type="button" onClick={onEdit} aria-label={t('common.edit')} className="col-glass-btn">
                 <Pencil size={15} />
                 <span className="txt">{t('common.edit')}</span>
               </button>
             )}
+            {onExport && <CollectionExportMenu onExport={onExport} exporting={exporting} t={t} />}
             {canShare && (
               <button
                 type="button"
                 onClick={onShare}
                 aria-label={isOwner ? t('collections.share.button') : t('collections.shared')}
-                title={isOwner ? t('collections.share.button') : t('collections.shared')}
                 className={`col-glass-btn${isOwner && shareMemberCount > 0 ? ' has-count' : ''}`}
               >
                 {isOwner ? <Share2 size={15} /> : <Users size={15} />}

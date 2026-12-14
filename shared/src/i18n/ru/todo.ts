@@ -11,6 +11,7 @@ const todo: TranslationStrings = {
   'todo.uncategorized': 'Без списка',
   'todo.namePlaceholder': 'Название задачи',
   'todo.descriptionPlaceholder': 'Описание (необязательно)',
+  'todo.editDescription': 'Нажмите, чтобы изменить, ссылки открываются сразу',
   'todo.unassigned': 'Не назначено',
   'todo.noCategory': 'Без списка',
   'todo.hasDescription': 'Есть описание',
@@ -29,7 +30,6 @@ const todo: TranslationStrings = {
   'todo.detail.title': 'Задача',
   'todo.detail.description': 'Описание',
   'todo.detail.category': 'Список',
-  'todo.detail.startDate': 'Дата начала',
   'todo.detail.dueDate': 'Срок выполнения',
   'todo.detail.assignedTo': 'Назначено',
   'todo.detail.delete': 'Удалить',
@@ -38,5 +38,9 @@ const todo: TranslationStrings = {
   'todo.detail.priority': 'Приоритет',
   'todo.detail.noPriority': 'Нет',
   'todo.sortByPrio': 'Приоритет',
+  'todo.progressCount': '{done} из {total} выполнено',
+  'todo.allDone': 'Всё готово!',
+  'todo.filter.myShort': 'Мои',
+  'todo.detail.startDate': 'Дата начала', // en-fallback
 };
 export default todo;

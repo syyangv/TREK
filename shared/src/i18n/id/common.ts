@@ -1,12 +1,14 @@
 import type { TranslationStrings } from '../types';
 
 const common: TranslationStrings = {
+  'common.create': 'Buat',
   'common.save': 'Simpan',
   'common.showMore': 'Tampilkan lebih banyak',
   'common.showLess': 'Tampilkan lebih sedikit',
   'common.cancel': 'Batal',
   'common.clear': 'Hapus',
   'common.delete': 'Hapus',
+  'common.remove': 'Hapus',
   'common.preview': 'Pratinjau',
   'common.edit': 'Sunting',
   'common.add': 'Tambah',
@@ -35,8 +37,12 @@ const common: TranslationStrings = {
   'common.rename': 'Ganti nama',
   'common.discardChanges': 'Buang perubahan',
   'common.discard': 'Buang',
+  'common.unsavedTitle': 'Buang perubahan?',
+  'common.unsavedMessage': 'Yang kamu masukkan di sini belum disimpan.',
+  'common.keepEditing': 'Lanjut mengedit',
   'common.name': 'Nama',
-  'common.email': 'Email',
+  'common.title': 'Judul',
+  'common.email': 'Email', // same-as-en
   'common.password': 'Kata sandi',
   'common.saving': 'Menyimpan...',
   'common.justNow': 'baru saja',
@@ -44,28 +50,25 @@ const common: TranslationStrings = {
   'common.daysAgo': '{count}h lalu',
   'common.saved': 'Tersimpan',
   'common.update': 'Perbarui',
-  'common.updateAvailable': 'A new version of TREK is available.',
-  'common.reload': 'Reload',
   'common.change': 'Ubah',
   'common.uploading': 'Mengunggah…',
   'common.backToPlanning': 'Kembali ke Perencanaan',
-  'common.reset': 'Atur ulang',
   'common.expand': 'Perluas',
   'common.collapse': 'Ciutkan',
   'common.copy': 'Salin',
   'common.copied': 'Disalin',
-  'common.datepicker.prevMonth': 'Previous month', // en-fallback
-  'common.datepicker.nextMonth': 'Next month', // en-fallback
-  'common.datepicker.prevYear': 'Previous year', // en-fallback
-  'common.datepicker.nextYear': 'Next year', // en-fallback
-  'common.datepicker.prevYears': 'Previous years', // en-fallback
-  'common.datepicker.nextYears': 'Next years', // en-fallback
-  'common.datepicker.selectMonth': 'Select month', // en-fallback
-  'common.datepicker.selectYear': 'Select year', // en-fallback
-  'common.datepicker.enterManually': 'Enter date manually', // en-fallback
-  'common.datepicker.typeDate': 'Type a date', // en-fallback
-  'common.datepicker.dialog': 'Date picker', // en-fallback
-  'common.datepicker.clearDate': 'Clear date', // en-fallback
+  'common.datepicker.prevMonth': 'Bulan sebelumnya',
+  'common.datepicker.nextMonth': 'Bulan berikutnya',
+  'common.datepicker.prevYear': 'Tahun sebelumnya',
+  'common.datepicker.nextYear': 'Tahun berikutnya',
+  'common.datepicker.prevYears': 'Tahun-tahun sebelumnya',
+  'common.datepicker.nextYears': 'Tahun-tahun berikutnya',
+  'common.datepicker.selectMonth': 'Pilih bulan',
+  'common.datepicker.selectYear': 'Pilih tahun',
+  'common.datepicker.enterManually': 'Masukkan tanggal secara manual',
+  'common.datepicker.typeDate': 'Ketik tanggal',
+  'common.datepicker.dialog': 'Pemilih tanggal',
+  'common.datepicker.clearDate': 'Hapus tanggal',
   'common.errorTitle': 'Terjadi kesalahan',
   'common.errorBody': 'Bagian aplikasi ini berhenti bekerja. Data Anda aman.',
   'common.errorPanelTitle': 'Bagian ini tidak dapat ditampilkan',
@@ -75,5 +78,10 @@ const common: TranslationStrings = {
   'common.errorUpdateTitle': 'Versi baru tersedia',
   'common.errorUpdateBody': 'TREK diperbarui saat tab ini terbuka. Muat ulang untuk mendapatkan versi baru.',
   'common.errorPluginTitle': 'Plugin ini tidak dapat ditampilkan',
+  'common.needsConnection': 'Ini memerlukan koneksi. Coba lagi begitu TREK kembali online.',
+  'common.errorDetails': 'Detail',
+  'common.share': 'Bagikan',
+  'common.reload': 'Reload', // en-fallback
+  'common.updateAvailable': 'A new version of TREK is available.', // en-fallback
 };
 export default common;

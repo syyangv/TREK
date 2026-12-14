@@ -81,10 +81,10 @@ const oauth: TranslationStrings = {
   'oauth.authorize.loginButton': '登录 TREK',
   'oauth.authorize.requestLabel': '授权请求',
   'oauth.authorize.requestDescription': '此应用正在请求访问你的 TREK 账户。',
+  'oauth.authorize.verifiedHost': '已验证的域名：{host}',
   'oauth.authorize.trustNote': '只向你信任的应用授权，你的数据仍保留在自己的服务器上。',
   'oauth.authorize.selectScope': '请至少选择一项权限范围',
-  'oauth.authorize.approveOneScope': '批准（{count} 项权限）',
-  'oauth.authorize.approveManyScopes': '批准（{count} 项权限）',
+  'oauth.authorize.approveScopes': '批准（{count} 项权限）',
   'oauth.authorize.approveAccess': '批准访问',
   'oauth.authorize.deny': '拒绝',
   'oauth.authorize.choosePermissions': '选择要授予的权限',
@@ -92,11 +92,6 @@ const oauth: TranslationStrings = {
   'oauth.authorize.alwaysIncluded': '始终包含',
   'oauth.authorize.alwaysTool.listTrips': '列出你的行程，以使 AI 找到行程 ID',
   'oauth.authorize.alwaysTool.getTripSummary': '读取行程概览，这是使用其他工具所需的信息',
-  // Photo-library metadata is explicitly opt-in for OAuth clients.
-  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
-  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
-  'oauth.scope.memories:read.description':
-    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
   'oauth.scope.group.files': '文件',
   'oauth.scope.group.settings': '设置',
   'oauth.scope.files:read.label': '查看行程文件',
@@ -113,5 +108,9 @@ const oauth: TranslationStrings = {
   'oauth.scope.plugins:use.label': '运行插件工具',
   'oauth.scope.plugins:use.description':
     '允许此客户端调用由管理员安装并批准的插件所发布的工具。每个插件都以其已获授予的权限运行，而不是以此令牌的权限范围运行',
+  'oauth.scope.group.memories': 'Photo libraries', // en-fallback
+  'oauth.scope.memories:read.label': 'Browse photo libraries', // en-fallback
+  'oauth.scope.memories:read.description':
+    'Search connected photo libraries and read capture metadata to attach photos to journeys', // en-fallback
 };
 export default oauth;

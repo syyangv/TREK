@@ -4,6 +4,7 @@ node_modules/
 # Build output
 client/dist/
 server/dist/
+server/VERSION
 shared/dist/
 server/public/*
 !server/public/.gitkeep
@@ -59,6 +60,9 @@ coverage
 coverage-*/
 *.lcov
 .nyc_output
+# Blob reports of a sharded vitest run (test.yml) and the other files vitest writes
+.vitest
+.vitest-reports
 
 # Cache
 __pycache__/
@@ -77,3 +81,6 @@ minio-licence.key
 
 .run
 .full-review
+
+# Built by server/scripts/build-atlas-mesh.mjs (npm run dev/build, Docker build)
+server/assets/atlas-mesh/

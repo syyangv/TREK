@@ -1,19 +1,10 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Headers,
-  HttpCode,
-  HttpException,
-  Param,
-  Post,
-  Put,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
 import type { User } from '../../types';
-import { VacayService } from './vacay.service';
+import { CurrentUser } from '../auth-core/current-user.decorator';
+import { JwtAuthGuard } from '../auth-core/jwt-auth.guard';
+import { DomainError } from '../common/domain-error';
+import { ResponseContract } from '../common/response-contract';
+import { toRowId } from '../common/row-id';
+import { intParam, rowId } from '../common/row-id.pipe';
 import {
   VacayAddHolidayCalendarDto,
   VacayAddYearDto,
@@ -29,8 +20,37 @@ import {
   VacayUpdateStatsDto,
   VacayYearSettingsDto,
 } from './vacay.dto';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
+import { VacayService } from './vacay.service';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  HttpCode,
+  HttpException,
+  Param,
+  Post,
+  Put,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  successResponseSchema,
+  vacayAvailableUsersResponseSchema,
+  vacayCompanyHolidayResponseSchema,
+  vacayEntriesResponseSchema,
+  vacayHolidayCalendarResponseSchema,
+  vacayPlanResponseSchema,
+  vacayPlanUpdateResponseSchema,
+  vacayShareAvailableUsersResponseSchema,
+  vacaySharedCalendarsResponseSchema,
+  vacaySharesResponseSchema,
+  vacayStatsResponseSchema,
+  vacayToggleEntryResponseSchema,
+  vacayYearSettingsResponseSchema,
+  vacayYearsResponseSchema,
+} from '@trek/shared';
 
 /**
  * /api/addons/vacay — shared vacation-day planner.
@@ -54,38 +74,53 @@ export class VacayController {
   constructor(private readonly vacay: VacayService) {}
 
   @Get('plan')
+  @ResponseContract(vacayPlanResponseSchema)
   getPlan(@CurrentUser() user: User) {
     return this.vacay.getPlanData(user.id);
   }
 
   @Put('plan')
-  async updatePlan(@CurrentUser() user: User, @Body() body: VacayUpdatePlanDto, @Headers('x-socket-id') socketId?: string) {
-    const planId = this.vacay.getActivePlanId(user.id);
+  @ResponseContract(vacayPlanUpdateResponseSchema)
+  async updatePlan(
+    @CurrentUser() user: User,
+    @Body() body: VacayUpdatePlanDto,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    const planId = await this.vacay.getActivePlanId(user.id);
     return this.vacay.updatePlan(planId, body, socketId);
   }
 
   @Post('plan/holiday-calendars')
   @HttpCode(200)
-  addHolidayCalendar(
+  @ResponseContract(vacayHolidayCalendarResponseSchema)
+  async addHolidayCalendar(
     @CurrentUser() user: User,
     @Body() body: VacayAddHolidayCalendarDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const planId = this.vacay.getActivePlanId(user.id);
-    const calendar = this.vacay.addHolidayCalendar(planId, body.region, body.label ?? null, body.color, body.sort_order, socketId, body.type);
+    const planId = await this.vacay.getActivePlanId(user.id);
+    const calendar = await this.vacay.addHolidayCalendar(
+      planId,
+      body.region,
+      body.label ?? null,
+      body.color,
+      body.sort_order,
+      socketId,
+      body.type,
+    );
     return { calendar };
   }
 
   @Put('plan/holiday-calendars/:id')
-  updateHolidayCalendar(
+  @ResponseContract(vacayHolidayCalendarResponseSchema)
+  async updateHolidayCalendar(
     @CurrentUser() user: User,
-    @Param('id') idParam: string,
+    @Param('id', rowId('Calendar not found')) id: number,
     @Body() body: VacayUpdateHolidayCalendarDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const id = Number.parseInt(idParam);
-    const planId = this.vacay.getActivePlanId(user.id);
-    const calendar = this.vacay.updateHolidayCalendar(id, planId, body, socketId);
+    const planId = await this.vacay.getActivePlanId(user.id);
+    const calendar = await this.vacay.updateHolidayCalendar(id, planId, body, socketId);
     if (!calendar) {
       throw new HttpException({ error: 'Calendar not found' }, 404);
     }
@@ -93,121 +128,145 @@ export class VacayController {
   }
 
   @Delete('plan/holiday-calendars/:id')
-  deleteHolidayCalendar(@CurrentUser() user: User, @Param('id') idParam: string, @Headers('x-socket-id') socketId?: string) {
-    const id = Number.parseInt(idParam);
-    const planId = this.vacay.getActivePlanId(user.id);
-    if (!this.vacay.deleteHolidayCalendar(id, planId, socketId)) {
+  @ResponseContract(successResponseSchema)
+  async deleteHolidayCalendar(
+    @CurrentUser() user: User,
+    @Param('id', rowId('Calendar not found')) id: number,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    if (!(await this.vacay.deleteHolidayCalendar(id, planId, socketId))) {
       throw new HttpException({ error: 'Calendar not found' }, 404);
     }
     return { success: true };
   }
 
   @Put('color')
-  setColor(
-    @CurrentUser() user: User,
-    @Body() body: VacaySetColorDto,
-    @Headers('x-socket-id') socketId?: string,
-  ) {
-    const planId = this.vacay.getActivePlanId(user.id);
-    const userId = body.target_user_id ? Number.parseInt(String(body.target_user_id)) : user.id;
-    if (!this.vacay.getPlanUsers(planId).find((u) => u.id === userId)) {
+  @ResponseContract(successResponseSchema)
+  async setColor(@CurrentUser() user: User, @Body() body: VacaySetColorDto, @Headers('x-socket-id') socketId?: string) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    // toRowId: a spelling it refuses names nobody, so it is no user of the plan.
+    const userId = body.target_user_id ? toRowId(body.target_user_id) : user.id;
+    if (userId === null || !(await this.vacay.getPlanUsers(planId)).find((u) => u.id === userId)) {
       throw new HttpException({ error: 'User not in plan' }, 403);
     }
-    this.vacay.setUserColor(userId, planId, body.color, socketId);
+    await this.vacay.setUserColor(userId, planId, body.color, socketId);
     return { success: true };
   }
 
   @Post('invite')
   @HttpCode(200)
-  invite(@CurrentUser() user: User, @Body() body: VacayInviteDto) {
-    if (!body.user_id) {
+  @ResponseContract(successResponseSchema)
+  async invite(@CurrentUser() user: User, @Body() body: VacayInviteDto, @Headers('x-socket-id') socketId?: string) {
+    const invitee = toRowId(body.user_id);
+    if (!invitee) {
       throw new HttpException({ error: 'user_id required' }, 400);
     }
-    const plan = this.vacay.getActivePlan(user.id);
-    const result = this.vacay.sendInvite(plan.id, user.id, user.username, user.email, body.user_id as number);
-    if (result.error) {
-      throw new HttpException({ error: result.error }, result.status!);
-    }
+    const plan = await this.vacay.getActivePlan(user.id);
+    await this.vacay.sendInvite(plan.id, user.id, user.username, invitee, socketId);
     return { success: true };
   }
 
   @Post('invite/accept')
   @HttpCode(200)
-  acceptInvite(@CurrentUser() user: User, @Body() body: VacayInviteActionDto, @Headers('x-socket-id') socketId?: string) {
-    const result = this.vacay.acceptInvite(user.id, body.plan_id as number, socketId);
-    if (result.error) {
-      throw new HttpException({ error: result.error }, result.status!);
-    }
+  @ResponseContract(successResponseSchema)
+  async acceptInvite(
+    @CurrentUser() user: User,
+    @Body() body: VacayInviteActionDto,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    await this.vacay.acceptInvite(user.id, body.plan_id as number, socketId);
     return { success: true };
   }
 
   @Post('invite/decline')
   @HttpCode(200)
-  declineInvite(@CurrentUser() user: User, @Body() body: VacayInviteActionDto, @Headers('x-socket-id') socketId?: string) {
-    this.vacay.declineInvite(user.id, body.plan_id as number, socketId);
+  @ResponseContract(successResponseSchema)
+  async declineInvite(
+    @CurrentUser() user: User,
+    @Body() body: VacayInviteActionDto,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    await this.vacay.declineInvite(user.id, body.plan_id as number, socketId);
     return { success: true };
   }
 
   @Post('invite/cancel')
   @HttpCode(200)
-  cancelInvite(@CurrentUser() user: User, @Body() body: VacayInviteDto) {
-    const plan = this.vacay.getActivePlan(user.id);
-    this.vacay.cancelInvite(plan.id, body.user_id as number);
+  @ResponseContract(successResponseSchema)
+  async cancelInvite(
+    @CurrentUser() user: User,
+    @Body() body: VacayInviteDto,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    const plan = await this.vacay.getActivePlan(user.id);
+    // A user id toRowId refuses names nobody, so there is no invite to cancel.
+    const invitee = toRowId(body.user_id);
+    if (invitee !== null) await this.vacay.cancelInvite(plan.id, invitee, socketId);
     return { success: true };
   }
 
   @Post('dissolve')
   @HttpCode(200)
-  dissolve(@CurrentUser() user: User, @Headers('x-socket-id') socketId?: string) {
-    this.vacay.dissolvePlan(user.id, socketId);
+  @ResponseContract(successResponseSchema)
+  async dissolve(@CurrentUser() user: User, @Headers('x-socket-id') socketId?: string) {
+    await this.vacay.dissolvePlan(user.id, socketId);
     return { success: true };
   }
 
   @Get('available-users')
-  availableUsers(@CurrentUser() user: User) {
-    const planId = this.vacay.getActivePlanId(user.id);
-    return { users: this.vacay.getAvailableUsers(user.id, planId) };
+  @ResponseContract(vacayAvailableUsersResponseSchema)
+  async availableUsers(@CurrentUser() user: User) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return { users: await this.vacay.getAvailableUsers(user.id, planId) };
   }
 
   @Get('years')
-  years(@CurrentUser() user: User) {
-    const planId = this.vacay.getActivePlanId(user.id);
-    return { years: this.vacay.listYears(planId) };
+  @ResponseContract(vacayYearsResponseSchema)
+  async years(@CurrentUser() user: User) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return { years: await this.vacay.listYears(planId) };
   }
 
   @Post('years')
   @HttpCode(200)
-  addYear(@CurrentUser() user: User, @Body() body: VacayAddYearDto, @Headers('x-socket-id') socketId?: string) {
-    if (!body.year) {
+  @ResponseContract(vacayYearsResponseSchema)
+  async addYear(@CurrentUser() user: User, @Body() body: VacayAddYearDto, @Headers('x-socket-id') socketId?: string) {
+    const year = toRowId(body.year);
+    if (!year) {
       throw new HttpException({ error: 'Year required' }, 400);
     }
-    const planId = this.vacay.getActivePlanId(user.id);
-    return { years: this.vacay.addYear(planId, body.year as number, socketId) };
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return { years: await this.vacay.addYear(planId, year, socketId) };
   }
 
   @Delete('years/:year')
-  deleteYear(@CurrentUser() user: User, @Param('year') yearParam: string, @Headers('x-socket-id') socketId?: string) {
-    const year = Number.parseInt(yearParam);
-    const planId = this.vacay.getActivePlanId(user.id);
-    return { years: this.vacay.deleteYear(planId, year, socketId) };
+  @ResponseContract(vacayYearsResponseSchema)
+  async deleteYear(
+    @CurrentUser() user: User,
+    @Param('year', intParam('Invalid year')) year: number,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return { years: await this.vacay.deleteYear(planId, year, socketId) };
   }
 
   @Get('year-settings')
-  yearSettings(@CurrentUser() user: User) {
-    return { settings: this.vacay.getYearSettings(user.id) };
+  @ResponseContract(vacayYearSettingsResponseSchema)
+  async yearSettings(@CurrentUser() user: User) {
+    return { settings: await this.vacay.getYearSettings(user.id) };
   }
 
   @Put('year-settings')
-  updateYearSettings(
-    @CurrentUser() user: User,
-    @Body() body: VacayYearSettingsDto,
-  ) {
-    return { settings: this.vacay.updateYearSettings(user.id, body) };
+  @ResponseContract(vacayYearSettingsResponseSchema)
+  async updateYearSettings(@CurrentUser() user: User, @Body() body: VacayYearSettingsDto) {
+    return { settings: await this.vacay.updateYearSettings(user.id, body) };
   }
 
   @Get('entries/:year')
-  entries(@CurrentUser() user: User, @Param('year') year: string) {
-    const planId = this.vacay.getActivePlanId(user.id);
+  @ResponseContract(vacayEntriesResponseSchema)
+  async entries(@CurrentUser() user: User, @Param('year') year: string) {
+    const planId = await this.vacay.getActivePlanId(user.id);
     // Entries load over the caller's leave-year window (#737), so a shifted year
     // returns both calendar halves the grid renders.
     return this.vacay.getEntries(planId, year, user.id);
@@ -215,159 +274,168 @@ export class VacayController {
 
   @Post('entries/sync-obsidian/:year')
   @HttpCode(200)
-  syncObsidianEntries(@CurrentUser() user: User, @Param('year') yearParam: string) {
+  @ResponseContract(successResponseSchema)
+  async syncObsidianEntries(@CurrentUser() user: User, @Param('year') yearParam: string) {
     const year = Number.parseInt(yearParam, 10);
     if (!Number.isInteger(year)) {
-      throw new HttpException({ error: 'Year required' }, 400);
+      throw new DomainError(400, 'Year required');
     }
     // The active plan is the caller's own plan or an accepted membership plan,
     // matching the permission boundary used by the other Vacay entry writes.
-    const planId = this.vacay.getActivePlanId(user.id);
-    this.vacay.reconcileObsidianCompanyHolidays(planId, year);
+    const planId = await this.vacay.getActivePlanId(user.id);
+    await this.vacay.reconcileObsidianCompanyHolidays(planId, year);
     return { success: true };
   }
 
   @Post('entries/toggle')
   @HttpCode(200)
-  toggleEntry(
+  @ResponseContract(vacayToggleEntryResponseSchema)
+  async toggleEntry(
     @CurrentUser() user: User,
     @Body() body: VacayToggleEntryDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const planId = this.vacay.getActivePlanId(user.id);
+    const planId = await this.vacay.getActivePlanId(user.id);
     let userId = user.id;
-    if (body.target_user_id && Number.parseInt(String(body.target_user_id)) !== user.id) {
-      const tid = Number.parseInt(String(body.target_user_id));
-      if (!this.vacay.getPlanUsers(planId).find((u) => u.id === tid)) {
+    const tid = toRowId(body.target_user_id);
+    if (body.target_user_id && tid !== user.id) {
+      const member = (await this.vacay.getPlanUsers(planId)).find((u) => u.id === tid);
+      if (!member) {
         throw new HttpException({ error: 'User not in plan' }, 403);
       }
-      userId = tid;
+      userId = member.id;
     }
-    const result = this.vacay.toggleEntry(userId, planId, body.date, body.fraction, body.kind, socketId);
-    if (result.error === 'weekend_blocked') {
-      throw new HttpException({ error: 'Weekend days are blocked on this plan' }, 400);
-    }
-    if (result.error === 'plan_full') {
-      throw new HttpException({ error: 'Planned days already fill the annual allowance; cancel one first', code: 'plan_full' }, 409);
+    const result = await this.vacay.toggleEntry(userId, planId, body.date, body.fraction, body.kind, socketId);
+    const failure = result.error;
+    if (failure) {
+      if (failure === 'weekend_blocked') {
+        throw new HttpException({ error: 'Weekend days are blocked on this plan' }, 400);
+      }
+      // Fork-only: the leave-plan allowance refusal, with its own code so the
+      // clients can offer a different message (cancel a day first).
+      throw new HttpException(
+        { error: 'Planned days already fill the annual allowance; cancel one first', code: 'plan_full' },
+        409,
+      );
     }
     return result;
   }
 
   @Post('entries/company-holiday')
   @HttpCode(200)
-  companyHoliday(
+  @ResponseContract(vacayCompanyHolidayResponseSchema)
+  async companyHoliday(
     @CurrentUser() user: User,
     @Body() body: VacayCompanyHolidayDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const planId = this.vacay.getActivePlanId(user.id);
-    return this.vacay.toggleCompanyHoliday(planId, body.date, body.note, socketId);
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return this.vacay.toggleCompanyHoliday(planId, body.date, body.note, socketId, body.fraction);
   }
 
   @Get('stats/:year')
-  stats(@CurrentUser() user: User, @Param('year') yearParam: string) {
-    const year = Number.parseInt(yearParam);
-    const planId = this.vacay.getActivePlanId(user.id);
-    return { stats: this.vacay.getStats(planId, year) };
+  @ResponseContract(vacayStatsResponseSchema)
+  async stats(@CurrentUser() user: User, @Param('year', intParam('Invalid year')) year: number) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    return { stats: await this.vacay.getStats(planId, year) };
   }
 
   @Put('stats/:year')
-  updateStats(
+  @ResponseContract(successResponseSchema)
+  async updateStats(
     @CurrentUser() user: User,
-    @Param('year') yearParam: string,
+    @Param('year', intParam('Invalid year')) year: number,
     @Body() body: VacayUpdateStatsDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    const year = Number.parseInt(yearParam);
-    const planId = this.vacay.getActivePlanId(user.id);
-    const userId = body.target_user_id ? Number.parseInt(String(body.target_user_id)) : user.id;
-    if (!this.vacay.getPlanUsers(planId).find((u) => u.id === userId)) {
+    const planId = await this.vacay.getActivePlanId(user.id);
+    const userId = body.target_user_id ? toRowId(body.target_user_id) : user.id;
+    if (userId === null || !(await this.vacay.getPlanUsers(planId)).find((u) => u.id === userId)) {
       throw new HttpException({ error: 'User not in plan' }, 403);
     }
-    this.vacay.updateStats(userId, planId, year, body.vacation_days as number, socketId);
+    await this.vacay.updateStats(userId, planId, year, body.vacation_days as number, socketId);
     return { success: true };
   }
 
   @Get('shares')
+  @ResponseContract(vacaySharesResponseSchema)
   shares(@CurrentUser() user: User) {
     return this.vacay.listShares(user.id);
   }
 
   @Post('shares')
   @HttpCode(200)
-  share(
-    @CurrentUser() user: User,
-    @Body() body: VacayShareDto,
-    @Headers('x-socket-id') socketId?: string,
-  ) {
-    if (!body.user_id) {
+  @ResponseContract(successResponseSchema)
+  async share(@CurrentUser() user: User, @Body() body: VacayShareDto, @Headers('x-socket-id') socketId?: string) {
+    const shareWith = toRowId(body.user_id);
+    if (!shareWith) {
       throw new HttpException({ error: 'user_id required' }, 400);
     }
-    const result = this.vacay.shareCalendar(user.id, user.email, Number.parseInt(String(body.user_id)), socketId);
-    if (result.error) {
-      throw new HttpException({ error: result.error }, result.status!);
-    }
+    await this.vacay.shareCalendar(user.id, user.username, shareWith, socketId);
     return { success: true };
   }
 
   @Get('shares/available-users')
-  shareAvailableUsers(@CurrentUser() user: User) {
-    return { users: this.vacay.getShareAvailableUsers(user.id) };
+  @ResponseContract(vacayShareAvailableUsersResponseSchema)
+  async shareAvailableUsers(@CurrentUser() user: User) {
+    return { users: await this.vacay.getShareAvailableUsers(user.id) };
   }
 
   @Get('shares/calendars/:year')
-  sharedCalendars(@CurrentUser() user: User, @Param('year') year: string) {
-    return { calendars: this.vacay.getSharedCalendars(user.id, year) };
+  @ResponseContract(vacaySharedCalendarsResponseSchema)
+  async sharedCalendars(@CurrentUser() user: User, @Param('year') year: string) {
+    return { calendars: await this.vacay.getSharedCalendars(user.id, year) };
   }
 
   @Put('shares/:id')
-  updateShare(
+  @ResponseContract(successResponseSchema)
+  async updateShare(
     @CurrentUser() user: User,
-    @Param('id') idParam: string,
+    @Param('id', rowId('Share not found')) id: number,
     @Body() body: VacayShareUpdateDto,
     @Headers('x-socket-id') socketId?: string,
   ) {
-    if (!this.vacay.setShareHidden(Number.parseInt(idParam), user.id, body.hidden, socketId)) {
+    if (!(await this.vacay.setShareHidden(id, user.id, body.hidden, socketId))) {
       throw new HttpException({ error: 'Share not found' }, 404);
     }
     return { success: true };
   }
 
   @Delete('shares/:id')
-  deleteShare(@CurrentUser() user: User, @Param('id') idParam: string, @Headers('x-socket-id') socketId?: string) {
-    if (!this.vacay.removeShare(Number.parseInt(idParam), user.id, socketId)) {
+  @ResponseContract(successResponseSchema)
+  async deleteShare(
+    @CurrentUser() user: User,
+    @Param('id', rowId('Share not found')) id: number,
+    @Headers('x-socket-id') socketId?: string,
+  ) {
+    if (!(await this.vacay.removeShare(id, user.id, socketId))) {
       throw new HttpException({ error: 'Share not found' }, 404);
     }
     return { success: true };
   }
 
+  // No contract yet: passes the holiday provider's answer through as it came, so its shape is the provider's.
   @Get('holidays/countries')
   async holidayCountries() {
     const result = await this.vacay.getCountries();
-    if (result.error) {
-      throw new HttpException({ error: result.error }, 502);
-    }
     return result.data;
   }
 
+  // No contract yet: passes the holiday provider's answer through as it came, so its shape is the provider's.
   @Get('holidays/:year/:country')
   async holidays(@Param('year') year: string, @Param('country') country: string) {
     const result = await this.vacay.getHolidays(year, country);
-    if (result.error) {
-      throw new HttpException({ error: result.error }, 502);
-    }
     return result.data;
   }
 
+  // No contract yet: passes the holiday provider's answer through as it came, so its shape is the provider's.
   @Get('school-holidays/regions/:country')
   async schoolHolidayRegions(@Param('country') country: string) {
     const result = await this.vacay.getSchoolHolidayRegions(country, country.toUpperCase() === 'DE' ? 'DE' : 'EN');
-    if (result.error) {
-      throw new HttpException({ error: result.error }, 502);
-    }
     return result.data;
   }
 
+  // No contract yet: passes the holiday provider's answer through as it came, so its shape is the provider's.
   @Get('school-holidays/:year/:country')
   async schoolHolidaysForCountry(
     @Param('year') year: string,
@@ -377,6 +445,7 @@ export class VacayController {
     return this.schoolHolidays(year, country, undefined, group);
   }
 
+  // No contract yet: passes the holiday provider's answer through as it came, so its shape is the provider's.
   @Get('school-holidays/:year/:country/:subdivision')
   async schoolHolidaysForSubdivision(
     @Param('year') year: string,
@@ -388,10 +457,13 @@ export class VacayController {
   }
 
   private async schoolHolidays(year: string, country: string, subdivision?: string, group?: string) {
-    const result = await this.vacay.getSchoolHolidays(year, country, subdivision, country.toUpperCase() === 'DE' ? 'DE' : 'EN', group);
-    if (result.error) {
-      throw new HttpException({ error: result.error }, 502);
-    }
+    const result = await this.vacay.getSchoolHolidays(
+      year,
+      country,
+      subdivision,
+      country.toUpperCase() === 'DE' ? 'DE' : 'EN',
+      group,
+    );
     return result.data;
   }
 }

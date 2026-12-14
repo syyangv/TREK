@@ -1,10 +1,13 @@
-import { Copy, Link2, Trash2, UserPlus } from 'lucide-react'
+import { Copy, Link2, Trash2, UserPlus, Ticket } from 'lucide-react'
 import type { TranslationFn } from '../../../types'
 import type { useAdmin } from '../../../pages/admin/useAdmin'
+import { inviteMeta, inviteStatus } from '../../../pages/admin/adminModel'
 import MAdminPermissionsPanel from './MAdminPermissionsPanel'
 import MSheet from '../../components/MSheet'
 import MChip from '../../components/MChip'
-import { MAdminButton, MAdminCard, MAdminField, MAdminSheetFrame } from './MAdminUi'
+import MConfirmSheet from '../settings/MConfirmSheet'
+import { MAdminButton, MAdminCard, MAdminField, MAdminSelect, MAdminSheetFrame } from './MAdminUi'
+import MSkeleton from '../../components/MSkeleton'
 
 interface MAdminUsersSectionProps {
   admin: ReturnType<typeof useAdmin>
@@ -21,12 +24,6 @@ const INVITE_EXPIRY: { value: number | ''; label: string }[] = [
   { value: '', label: '∞' },
 ]
 
-function formatAdminDate(value: string, locale: string): string {
-  // API timestamps represent calendar values at UTC midnight. Parse them as a
-  // local wall-clock value so western time zones do not show the prior day.
-  return new Date(value.replace(/Z$/, '')).toLocaleDateString(locale)
-}
-
 // Users section: user list with role badges (design §6.4), invite links and the
 // permissions matrix. Rows open the edit sheet; Create opens the create sheet.
 export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSectionProps) {
@@ -34,34 +31,36 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
     currentUser, users, isLoading,
     setShowCreateUser, handleEditUser,
     invites, inviteTrips, showCreateInvite, setShowCreateInvite, inviteForm, setInviteForm,
-    copyInviteLink, handleCreateInvite, handleDeleteInvite,
+    copyInviteLink, handleCreateInvite, handleDeleteInvite, inviteToDelete, setInviteToDelete,
   } = admin
 
   return (
     <div className="space-y-3">
       <MAdminCard>
-        <div className="mb-1 flex items-center gap-2">
-          <span className="text-[0.875rem] font-extrabold text-m-ink">{t('admin.tabs.users')}</span>
-          <span className="font-geist text-[0.625rem] font-bold text-m-faint">
-            {users.length} {t('admin.stats.users').toLowerCase()}
+        {/* Wraps rather than overflows: in a long language the button moves under
+            the title and its count, inside the card, instead of past its edge. */}
+        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-2">
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className="text-[0.875rem] font-extrabold text-m-ink">{t('admin.tabs.users')}</span>
+            <span className="whitespace-nowrap font-geist text-[0.625rem] font-bold text-m-faint">
+              {users.length} {t('admin.stats.users', { count: users.length })}
+            </span>
           </span>
-          <MAdminButton className="ml-auto" onClick={() => setShowCreateUser(true)}>
+          <MAdminButton className="ms-auto" onClick={() => setShowCreateUser(true)}>
             <UserPlus size={12} strokeWidth={2.2} />
             {t('mobileAdmin.create')}
           </MAdminButton>
         </div>
 
         {isLoading ? (
-          <div className="flex justify-center py-6">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-[color:var(--m-rowbr)] border-t-[color:var(--m-ink)]" />
-          </div>
+          <MSkeleton variant="rows" count={5} framed={false} />
         ) : (
           users.map((u) => (
             <button
               key={u.id}
               type="button"
               onClick={() => handleEditUser(u)}
-              className="flex w-full items-center gap-[11px] border-t border-[color:var(--m-rowbr)] py-[11px] text-left"
+              className="flex w-full items-center gap-[11px] border-t border-[color:var(--m-rowbr)] py-[11px] text-start"
             >
               {u.avatar_url ? (
                 <img src={u.avatar_url} alt="" className="h-[34px] w-[34px] flex-none rounded-full object-cover" />
@@ -81,9 +80,11 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
               </span>
               <span
                 className={`flex-none whitespace-nowrap rounded-full px-[9px] py-[3px] font-geist text-[0.5625rem] font-extrabold ${
+                  // Dark mode lifts the words towards the ink: the plain status red on a
+                  // dark red ground and grey on grey were both below 4.5:1 there.
                   u.role === 'admin'
-                    ? 'bg-[color:color-mix(in_srgb,var(--m-st-danger)_12%,transparent)] text-[color:var(--m-st-danger)]'
-                    : 'bg-[color:var(--m-ic)] text-m-muted'
+                    ? 'bg-[color:color-mix(in_srgb,var(--m-st-danger)_12%,transparent)] text-[color:var(--m-st-danger)] dark:bg-[color:color-mix(in_srgb,var(--m-st-danger)_18%,transparent)] dark:text-[color:color-mix(in_srgb,var(--m-st-danger)_55%,var(--m-ink))]'
+                    : 'bg-[color:var(--m-ic)] text-m-muted dark:text-m-ink'
                 }`}
               >
                 {u.role === 'admin' ? t('settings.roleAdmin') : t('settings.roleUser')}
@@ -106,9 +107,7 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
           <div className="py-4 text-center font-geist text-[0.6875rem] text-m-faint">{t('admin.invite.empty')}</div>
         ) : (
           invites.map((inv) => {
-            const isExpired = inv.expires_at && new Date(inv.expires_at) < new Date()
-            const isUsedUp = inv.max_uses > 0 && inv.used_count >= inv.max_uses
-            const isActive = !isExpired && !isUsedUp
+            const { isActive, labelKey } = inviteStatus(inv)
             return (
               <div
                 key={inv.id}
@@ -125,14 +124,11 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
                           : 'bg-[color:var(--m-ic)] text-m-faint'
                       }`}
                     >
-                      {isUsedUp ? t('admin.invite.usedUp') : isExpired ? t('admin.invite.expired') : t('admin.invite.active')}
+                      {t(labelKey)}
                     </span>
                   </div>
                   <div className="mt-[2px] truncate font-geist text-[0.59375rem] text-m-muted">
-                    {inv.used_count}/{inv.max_uses === 0 ? '∞' : inv.max_uses} {t('admin.invite.uses')}
-                    {inv.expires_at && ` · ${t('admin.invite.expiresAt')} ${formatAdminDate(inv.expires_at, locale)}`}
-                    {inv.trip_title && ` · ${t('admin.invite.boundTo', { trip: inv.trip_title })}`}
-                    {` · ${t('admin.invite.createdBy')} ${inv.created_by_name}`}
+                    {inviteMeta(inv, t, locale)}
                   </div>
                 </div>
                 {isActive && (
@@ -148,7 +144,7 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
                 <button
                   type="button"
                   title={t('common.delete')}
-                  onClick={() => handleDeleteInvite(inv.id)}
+                  onClick={() => setInviteToDelete(inv.id)}
                   className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-[color:var(--m-ic)] text-[color:var(--m-st-danger)]"
                 >
                   <Trash2 size={13} strokeWidth={2} />
@@ -161,9 +157,22 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
 
       <MAdminPermissionsPanel />
 
+      {/* Delete invite confirm */}
+      <MConfirmSheet
+        open={inviteToDelete !== null}
+        onClose={() => setInviteToDelete(null)}
+        title={t('admin.invite.deleteTitle')}
+        message={t('admin.invite.deleteConfirm')}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        danger
+        onConfirm={() => inviteToDelete !== null && handleDeleteInvite(inviteToDelete)}
+      />
+
       {/* Create invite sheet */}
       <MSheet open={showCreateInvite} onClose={() => setShowCreateInvite(false)} ariaLabel={t('admin.invite.create')}>
         <MAdminSheetFrame
+          icon={<Ticket size={19} strokeWidth={1.8} />}
           title={t('admin.invite.create')}
           onClose={() => setShowCreateInvite(false)}
           footer={
@@ -204,20 +213,15 @@ export default function MAdminUsersSection({ admin, t, locale }: MAdminUsersSect
             </MAdminField>
             {inviteTrips.length > 0 && (
               <MAdminField label={t('admin.invite.tripLabel')} hint={t('admin.invite.tripHint')}>
-                <select
-                  value={inviteForm.trip_id}
-                  onChange={(e) =>
-                    setInviteForm((f) => ({ ...f, trip_id: e.target.value === '' ? '' : Number(e.target.value) }))
-                  }
-                  className="h-[42px] w-full rounded-xl border border-[color:var(--m-rowbr)] bg-[color:var(--m-ic)] px-3 text-[0.84375rem] text-m-ink outline-none"
-                >
-                  <option value="">{t('admin.invite.tripNone')}</option>
-                  {inviteTrips.map((tr) => (
-                    <option key={tr.id} value={tr.id}>
-                      {tr.title}
-                    </option>
-                  ))}
-                </select>
+                <MAdminSelect
+                  title={t('admin.invite.tripLabel')}
+                  value={String(inviteForm.trip_id)}
+                  onChange={(value) => setInviteForm((f) => ({ ...f, trip_id: value === '' ? '' : Number(value) }))}
+                  options={[
+                    { value: '', label: t('admin.invite.tripNone') },
+                    ...inviteTrips.map((tr) => ({ value: String(tr.id), label: tr.title })),
+                  ]}
+                />
               </MAdminField>
             )}
           </div>

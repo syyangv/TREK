@@ -1,14 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { DatabaseService } from '../../database/database.service';
 import { readEnv } from '../../../app-config';
+import { GoogleCalendarRepository } from '../../../db/repositories/GoogleCalendarRepository';
+import { decrypt_api_key, encrypt_api_key } from '../../common/crypto/apiKeyCrypto';
 import { resolveTimeZone } from '../../common/timezoneService';
 import { addDays } from '../../days/days.service';
-import { decrypt_api_key, encrypt_api_key } from '../../common/crypto/apiKeyCrypto';
 import {
   GoogleCalendarClient,
   type GoogleCalendarCreds,
   type GoogleCalendarEventPayload,
 } from './google-calendar.client';
+import { Injectable, Logger } from '@nestjs/common';
 
 export interface GoogleCalendarConfig {
   clientId: string;
@@ -66,7 +66,7 @@ export class GoogleCalendarService {
   private readonly logger = new Logger(GoogleCalendarService.name);
 
   constructor(
-    private readonly db: DatabaseService,
+    private readonly repo: GoogleCalendarRepository,
     private readonly client: GoogleCalendarClient,
   ) {}
 
@@ -74,32 +74,29 @@ export class GoogleCalendarService {
    * Resolve Google Calendar credentials from environment variables, falling back
    * to database app_settings.
    */
-  getCredentials(): GoogleCalendarConfig {
+  async getCredentials(): Promise<GoogleCalendarConfig> {
     const envGcal = readEnv().integrations.googleCalendar;
 
-    // Read DB settings overrides if present
-    const getSetting = (k: string): string | null => {
+    // Read DB settings overrides if present; a missing table or row reads as unset.
+    const getSetting = async (k: string): Promise<string | null> => {
       try {
-        const row = this.db.get<{ value?: string }>('SELECT value FROM app_settings WHERE key = ?', k);
-        return row?.value || null;
+        return await this.repo.getSetting(k);
       } catch {
         return null;
       }
     };
 
-    const dbClientId = getSetting('google_calendar_client_id');
-    const dbClientSecret = decrypt_api_key(getSetting('google_calendar_client_secret'));
-    const dbRefreshToken = decrypt_api_key(getSetting('google_calendar_refresh_token'));
-    const dbCalendarId = getSetting('google_calendar_id');
-    const dbEnabled = getSetting('google_calendar_enabled');
+    const dbClientId = await getSetting('google_calendar_client_id');
+    const dbClientSecret = decrypt_api_key(await getSetting('google_calendar_client_secret'));
+    const dbRefreshToken = decrypt_api_key(await getSetting('google_calendar_refresh_token'));
+    const dbCalendarId = await getSetting('google_calendar_id');
+    const dbEnabled = await getSetting('google_calendar_enabled');
 
     const clientId = (dbClientId || envGcal.clientId).trim();
     const clientSecret = (dbClientSecret || envGcal.clientSecret).trim();
     const refreshToken = (dbRefreshToken || envGcal.refreshToken).trim();
     const calendarId = (dbCalendarId || envGcal.calendarId).trim();
-    const enabled = dbEnabled !== null
-      ? dbEnabled === 'true' || dbEnabled === '1'
-      : envGcal.syncEnabled;
+    const enabled = dbEnabled !== null ? dbEnabled === 'true' || dbEnabled === '1' : envGcal.syncEnabled;
 
     return {
       clientId,
@@ -110,13 +107,13 @@ export class GoogleCalendarService {
     };
   }
 
-  isConfigured(): boolean {
-    const creds = this.getCredentials();
+  async isConfigured(): Promise<boolean> {
+    const creds = await this.getCredentials();
     return !!(creds.enabled && creds.refreshToken && creds.clientId && creds.clientSecret);
   }
 
   async getStatus(): Promise<{ enabled: boolean; connected: boolean; calendar_id: string; email?: string | null }> {
-    const creds = this.getCredentials();
+    const creds = await this.getCredentials();
     if (!creds.enabled || !creds.refreshToken) {
       return { enabled: creds.enabled, connected: false, calendar_id: creds.calendarId };
     }
@@ -139,31 +136,23 @@ export class GoogleCalendarService {
     }
   }
 
-  saveDbCredentials(refreshToken: string, calendarId?: string, enabled?: boolean): void {
-    const upsert = (key: string, value: string) => {
-      this.db.run(
-        'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-        key,
-        value,
-      );
-    };
-
+  async saveDbCredentials(refreshToken: string, calendarId?: string, enabled?: boolean): Promise<void> {
     if (refreshToken) {
-      upsert('google_calendar_refresh_token', encrypt_api_key(refreshToken));
+      await this.repo.setSetting('google_calendar_refresh_token', encrypt_api_key(refreshToken));
     }
     if (calendarId) {
-      upsert('google_calendar_id', calendarId);
+      await this.repo.setSetting('google_calendar_id', calendarId);
     }
     if (enabled !== undefined) {
-      upsert('google_calendar_enabled', enabled ? 'true' : 'false');
+      await this.repo.setSetting('google_calendar_enabled', enabled ? 'true' : 'false');
     }
   }
 
   /**
    * Build a complete Google Calendar event representation from a reservation and its associated records.
    */
-  mapReservationToEvent(reservationId: number | string): GoogleCalendarEventPayload | null {
-    const r = this.db.get<{
+  async mapReservationToEvent(reservationId: number | string): Promise<GoogleCalendarEventPayload | null> {
+    const r = (await this.repo.findReservationForEvent(reservationId)) as unknown as {
       id: number;
       trip_id: number;
       title: string;
@@ -182,21 +171,12 @@ export class GoogleCalendarService {
       place_lng?: number | null;
       trip_title?: string | null;
       trip_timezone?: string | null;
-    }>(
-      `SELECT r.*,
-              p.name as place_name, p.address as place_address, p.lat as place_lat, p.lng as place_lng,
-              t.title as trip_title
-       FROM reservations r
-       LEFT JOIN places p ON r.place_id = p.id
-       JOIN trips t ON r.trip_id = t.id
-       WHERE r.id = ?`,
-      reservationId,
-    );
+    } | null;
 
     if (!r) return null;
 
     // Load any transportation endpoints
-    const endpoints = this.db.all<{
+    const endpoints = (await this.repo.listEndpoints(r.id)) as Array<{
       role: string;
       sequence: number;
       name: string;
@@ -206,22 +186,17 @@ export class GoogleCalendarService {
       timezone?: string | null;
       local_time?: string | null;
       local_date?: string | null;
-    }>(
-      'SELECT * FROM reservation_endpoints WHERE reservation_id = ? ORDER BY sequence ASC',
-      r.id,
-    );
+    }>;
 
     // Load accommodation if linked
-    let stay: { start_date?: string | null; end_date?: string | null; check_in?: string | null; check_out?: string | null } | null = null;
+    let stay: {
+      start_date?: string | null;
+      end_date?: string | null;
+      check_in?: string | null;
+      check_out?: string | null;
+    } | null = null;
     if (r.accommodation_id) {
-      stay = this.db.get(
-        `SELECT a.*, sd.date as start_date, ed.date as end_date
-         FROM day_accommodations a
-         LEFT JOIN days sd ON a.start_day_id = sd.id
-         LEFT JOIN days ed ON a.end_day_id = ed.id
-         WHERE a.id = ?`,
-        r.accommodation_id,
-      ) || null;
+      stay = await this.repo.findStay(r.accommodation_id);
     }
 
     let placeLat = r.place_lat;
@@ -231,11 +206,7 @@ export class GoogleCalendarService {
 
     if ((!placeLat || !placeLng) && r.trip_id) {
       // If place is not linked directly, try finding place in same trip matching reservation title
-      const matchedPlace = this.db.get<{ name?: string; lat?: number; lng?: number; address?: string }>(
-        'SELECT name, lat, lng, address FROM places WHERE trip_id = ? AND name = ? AND lat IS NOT NULL LIMIT 1',
-        r.trip_id,
-        r.title,
-      );
+      const matchedPlace = await this.repo.findPlaceByName(r.trip_id, r.title);
       if (matchedPlace) {
         if (!placeLat) placeLat = matchedPlace.lat;
         if (!placeLng) placeLng = matchedPlace.lng;
@@ -247,10 +218,7 @@ export class GoogleCalendarService {
     // Try finding primary timezone of the trip from any mapped place
     let tripPlaceTz: string | null = null;
     if (r.trip_id) {
-      const anyPlace = this.db.get<{ lat?: number; lng?: number }>(
-        'SELECT lat, lng FROM places WHERE trip_id = ? AND lat IS NOT NULL LIMIT 1',
-        r.trip_id,
-      );
+      const anyPlace = await this.repo.findAnyPlace(r.trip_id);
       if (anyPlace?.lat && anyPlace?.lng) {
         tripPlaceTz = resolveTimeZone(anyPlace.lat, anyPlace.lng);
       }
@@ -335,9 +303,10 @@ export class GoogleCalendarService {
       } else {
         // Date-only
         start = { date: r.reservation_time };
-        const endDate = r.reservation_end_time && r.reservation_end_time >= r.reservation_time
-          ? r.reservation_end_time
-          : r.reservation_time;
+        const endDate =
+          r.reservation_end_time && r.reservation_end_time >= r.reservation_time
+            ? r.reservation_end_time
+            : r.reservation_time;
         end = { date: addDays(endDate, 1) };
       }
     }
@@ -390,28 +359,25 @@ export class GoogleCalendarService {
     reservationOrId: number | string | { id: number | string; metadata?: unknown },
     tripId: number | string,
   ): Promise<{ synced: boolean; event_id?: string; reason?: string }> {
-    if (!this.isConfigured()) {
+    if (!(await this.isConfigured())) {
       return { synced: false, reason: 'not_configured' };
     }
 
-    const creds = this.getCredentials();
+    const creds = await this.getCredentials();
     const resId = typeof reservationOrId === 'object' ? reservationOrId.id : reservationOrId;
 
-    const eventPayload = this.mapReservationToEvent(resId);
+    const eventPayload = await this.mapReservationToEvent(resId);
     if (!eventPayload) {
       return { synced: false, reason: 'no_calendar_time' };
     }
 
     // Read current metadata from database
-    const row = this.db.get<{ metadata?: string | null }>(
-      'SELECT metadata FROM reservations WHERE id = ?',
-      resId,
-    );
+    const storedMeta = await this.repo.getReservationMetadata(resId);
 
     let meta: Record<string, unknown> = {};
-    if (row?.metadata) {
+    if (storedMeta) {
       try {
-        meta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {});
+        meta = JSON.parse(storedMeta);
       } catch {
         meta = {};
       }
@@ -442,11 +408,7 @@ export class GoogleCalendarService {
       // Update metadata in database
       meta.gcal_event_id = eventId;
       meta.gcal_synced_at = new Date().toISOString();
-      this.db.run(
-        'UPDATE reservations SET metadata = ? WHERE id = ?',
-        JSON.stringify(meta),
-        resId,
-      );
+      await this.repo.setReservationMetadata(resId, JSON.stringify(meta));
 
       this.logger.log(`Synced reservation ${resId} (${eventPayload.summary}) to Google Calendar event ${eventId}`);
       return { synced: true, event_id: eventId };
@@ -463,15 +425,16 @@ export class GoogleCalendarService {
     deletedReservation: { id?: number | string; metadata?: unknown },
     tripId: number | string,
   ): Promise<boolean> {
-    if (!this.isConfigured()) return false;
+    if (!(await this.isConfigured())) return false;
 
-    const creds = this.getCredentials();
+    const creds = await this.getCredentials();
     let meta: Record<string, unknown> = {};
     if (deletedReservation.metadata) {
       try {
-        meta = typeof deletedReservation.metadata === 'string'
-          ? JSON.parse(deletedReservation.metadata)
-          : (deletedReservation.metadata as Record<string, unknown>);
+        meta =
+          typeof deletedReservation.metadata === 'string'
+            ? JSON.parse(deletedReservation.metadata)
+            : (deletedReservation.metadata as Record<string, unknown>);
       } catch {
         meta = {};
       }
@@ -500,23 +463,17 @@ export class GoogleCalendarService {
     failed: number;
     errors?: string[];
   }> {
-    if (!this.isConfigured()) {
-      return { success: false, total: 0, synced: 0, failed: 0, errors: ['Google Calendar is not configured or disabled'] };
+    if (!(await this.isConfigured())) {
+      return {
+        success: false,
+        total: 0,
+        synced: 0,
+        failed: 0,
+        errors: ['Google Calendar is not configured or disabled'],
+      };
     }
 
-    const rows = this.db.all<{ id: number; trip_id: number; title: string }>(
-      `SELECT r.id, r.trip_id, r.title
-       FROM reservations r
-       JOIN trips t ON r.trip_id = t.id
-       WHERE t.is_archived = 0
-         AND (
-           r.reservation_time >= date('now', '-1 day')
-           OR r.reservation_end_time >= date('now', '-1 day')
-           OR t.end_date >= date('now', '-1 day')
-           OR t.end_date IS NULL
-         )
-       ORDER BY r.reservation_time ASC, r.id ASC`,
-    );
+    const rows = await this.repo.listUpcoming();
 
     let synced = 0;
     let failed = 0;

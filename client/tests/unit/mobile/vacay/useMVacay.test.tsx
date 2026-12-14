@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../../../helpers/msw/server';
 import { resetAllStores } from '../../../helpers/store';
 import { useMVacay } from '../../../../src/mobile/screens/vacay/useMVacay';
+import { dayVisual } from '../../../../src/mobile/screens/vacay/vacayDayModel';
 import { useVacayStore } from '../../../../src/store/vacayStore';
 import { useAuthStore } from '../../../../src/store/authStore';
 import type { VacayEntry, VacayPlan, VacayStat, VacayUser } from '../../../../src/types';
@@ -170,6 +171,31 @@ describe('useMVacay', () => {
     expect(result.current.holidaysEnabled).toBe(true);
   });
 
+  it('FE-MOB-MVAC-006b: updates the weekend shading and logging together when the lock changes', async () => {
+    const friday = '2026-06-19';
+    const toggleEntry = vi.fn(async () => {});
+    useVacayStore.setState({ toggleEntry });
+    const lockedPlan = buildPlan({ weekend_days: '5,6' });
+    mocks.vacay = buildVacay({ plan: lockedPlan });
+    const { result, rerender } = await mount();
+
+    expect(dayVisual(friday, 5, result.current.dayCtx).background).toBe('var(--m-ic)');
+    await act(() => result.current.handleDayTap(friday));
+    expect(toggleEntry).not.toHaveBeenCalled();
+
+    mocks.vacay = buildVacay({ plan: { ...lockedPlan, block_weekends: false } });
+    rerender();
+
+    expect(dayVisual(friday, 5, result.current.dayCtx).background).toBe('transparent');
+    await act(() => result.current.handleDayTap(friday));
+    expect(toggleEntry).toHaveBeenCalledExactlyOnceWith(friday, 1, 1, 'vacation');
+
+    mocks.vacay = buildVacay({ plan: lockedPlan });
+    rerender();
+
+    expect(dayVisual(friday, 5, result.current.dayCtx).background).toBe('var(--m-ic)');
+  });
+
   it('FE-MOB-MVAC-007: groups entries per date and indexes the company holidays', async () => {
     const entries: VacayEntry[] = [
       { date: '2026-06-15', user_id: 1 },
@@ -182,33 +208,6 @@ describe('useMVacay', () => {
     expect(result.current.dayCtx.entryMap['2026-06-15']).toHaveLength(2);
     expect(result.current.dayCtx.entryMap['2026-06-16']).toHaveLength(1);
     expect(result.current.dayCtx.companyHolidaySet.has('2026-12-24')).toBe(true);
-  });
-
-  it('FE-MOB-MVAC-007a: counts PTO and public holidays but excludes sick leave', async () => {
-    act(() => { useVacayStore.setState({ companyHolidays: [
-      { date: '2026-06-15', note: 'Obsidian PTO' },
-      { date: '2026-06-16', note: 'Obsidian 公共假期' },
-      { date: '2026-06-17', note: 'Obsidian 病假' },
-    ], stats: [buildStat({ user_id: 1, total_available: 30 })] }); });
-    const { result } = await mount();
-
-    // 2 planned (PTO + public holiday, sick leave out) over the 30-day allowance, which already includes public holidays.
-    expect(result.current.vacationPlan).toBe('2/30');
-    expect(result.current.dayCtx.companyHolidayColorMap?.get('2026-06-15')).toBe('#f1c40f');
-    expect(result.current.dayCtx.companyHolidayColorMap?.get('2026-06-16')).toBe('#e67e22');
-    expect(result.current.dayCtx.companyHolidayColorMap?.get('2026-06-17')).toBe('#e74c3c');
-  });
-
-  it('FE-MOB-MVAC-007b: leaveSummary splits public holidays, PTO (Obsidian + logged by hand) and sick leave', async () => {
-    act(() => { useVacayStore.setState({ companyHolidays: [
-      { date: '2026-06-15', note: 'Obsidian PTO' },
-      { date: '2026-06-16', note: 'Obsidian PTO' },
-      { date: '2026-06-17', note: 'Obsidian 公共假期' },
-      { date: '2026-06-18', note: 'Obsidian 病假' },
-    ], stats: [buildStat({ user_id: 1, used: 4 })] }); });
-    const { result } = await mount();
-
-    expect(result.current.leaveSummary).toEqual({ publicHolidays: 1, pto: 6, sickLeave: 1 });
   });
 
   it('FE-MOB-MVAC-008: overlays visible shared calendars only', async () => {
@@ -228,8 +227,8 @@ describe('useMVacay', () => {
     });
     const { result } = await mount();
 
-    expect(result.current.dayCtx.sharedMap?.['2026-07-01']).toEqual([{ color: '#f59e0b' }]);
-    expect(result.current.dayCtx.sharedMap?.['2026-07-02']).toEqual([{ color: '#f59e0b' }]);
+    expect(result.current.dayCtx.sharedMap?.['2026-07-01']).toEqual([expect.objectContaining({ color: '#f59e0b' })]);
+    expect(result.current.dayCtx.sharedMap?.['2026-07-02']).toEqual([expect.objectContaining({ color: '#f59e0b' })]);
     expect(result.current.dayCtx.sharedMap?.['2026-07-03']).toBeUndefined();
   });
 
@@ -277,6 +276,17 @@ describe('useMVacay', () => {
     expect(result.current.monthSlot).toBe(11);
   });
 
+  it('FE-MOB-MVAC-012b: Today selects the current calendar year and month', async () => {
+    const setSelectedYear = vi.fn((_year: number) => undefined);
+    mocks.vacay = buildVacay({ years: [2025, 2026], selectedYear: 2025, setSelectedYear });
+    const { result } = await mount();
+
+    act(() => { result.current.setMonthSlot((new Date().getMonth() + 1) % 12); });
+    act(() => { result.current.goToToday(); });
+    expect(setSelectedYear).toHaveBeenCalledWith(new Date().getFullYear());
+    expect(result.current.monthSlot).toBe(new Date().getMonth());
+  });
+
   it('FE-MOB-MVAC-013: only a fused plan allows selecting another member', async () => {
     const { result } = await mount();
 
@@ -299,47 +309,11 @@ describe('useMVacay', () => {
     expect(result.current.mode).toBe('vacation');
   });
 
-  it('FE-MOB-MVAC-014a: a day refused because planned days fill the allowance says why, other failures still surface', async () => {
-    const full = { response: { status: 409, data: { code: 'plan_full', error: 'x' } } };
-    const toggleEntry = vi.fn(async (..._args: unknown[]) => { throw full; });
-    act(() => { useVacayStore.setState({ toggleEntry }); });
-    const { result } = await mount();
-    act(() => { result.current.setMonthSlot(0); });
-    act(() => { result.current.toggleView(); });
-
-    await act(async () => { await result.current.handleDayTap('2026-06-15'); });
-    // This file stubs t() to echo the key; the English text is covered by the desktop calendar test.
-    expect(toasts).toEqual([{ type: 'error', message: 'vacay.planFull' }]);
-
-    toasts.length = 0;
-    const boom = new Error('network down');
-    act(() => { useVacayStore.setState({ toggleEntry: vi.fn(async () => { throw boom; }) }); });
-    await expect(act(async () => { await result.current.handleDayTap('2026-06-16'); })).rejects.toBe(boom);
-    expect(toasts).toEqual([]);
-  });
-
-  it('FE-MOB-MVAC-015: the year overview never logs a day, it opens that month instead (#1811)', async () => {
-    const toggleEntry = vi.fn(async (_date: string, _userId?: number, _fraction?: 0.5 | 1, _kind?: 'vacation' | 'comp') => {});
-    act(() => { useVacayStore.setState({ toggleEntry }); });
-    const { result } = await mount();
-    act(() => { result.current.setMonthSlot(0); });
-
-    expect(result.current.view).toBe('grid');
-    await act(async () => { await result.current.handleDayTap('2026-06-15'); });
-
-    expect(toggleEntry).not.toHaveBeenCalled();
-    expect(result.current.view).toBe('edit');
-    expect(result.current.monthSlot).toBe(5);
-    expect(result.current.activeMonth).toEqual({ year: 2026, month: 5 });
-  });
-
   it('FE-MOB-MVAC-016: logs the selected person with the half-day and comp modifiers', async () => {
     const toggleEntry = vi.fn(async (_date: string, _userId?: number, _fraction?: 0.5 | 1, _kind?: 'vacation' | 'comp') => {});
     act(() => { useVacayStore.setState({ toggleEntry }); });
     const { result } = await mount();
 
-    act(() => { result.current.toggleView(); });
-    expect(result.current.view).toBe('edit');
 
     await act(async () => { await result.current.handleDayTap('2026-06-15'); });
     expect(toggleEntry).toHaveBeenLastCalledWith('2026-06-15', 1, 1, 'vacation');
@@ -353,7 +327,6 @@ describe('useMVacay', () => {
     const toggleEntry = vi.fn(async (_date: string, _userId?: number, _fraction?: 0.5 | 1, _kind?: 'vacation' | 'comp') => {});
     act(() => { useVacayStore.setState({ toggleEntry, companyHolidays: [{ date: '2026-12-24' }] }); });
     const { result } = await mount();
-    act(() => { result.current.toggleView(); });
 
     // 2026-06-13 is a Saturday.
     await act(async () => { await result.current.handleDayTap('2026-06-13'); });
@@ -370,7 +343,6 @@ describe('useMVacay', () => {
     mocks.vacay = buildVacay({ plan: buildPlan({ company_holidays_enabled: false }) });
     const { result, rerender } = await mount();
 
-    act(() => { result.current.toggleView(); });
     act(() => { result.current.setMode('company'); });
     await act(async () => { await result.current.handleDayTap('2026-12-24'); });
     expect(toggleCompanyHoliday).not.toHaveBeenCalled();
@@ -378,7 +350,7 @@ describe('useMVacay', () => {
     mocks.vacay = buildVacay({ plan: buildPlan({ company_holidays_enabled: true }) });
     act(() => { rerender(); });
     await act(async () => { await result.current.handleDayTap('2026-12-24'); });
-    expect(toggleCompanyHoliday).toHaveBeenCalledWith('2026-12-24');
+    expect(toggleCompanyHoliday.mock.calls[0][0]).toBe('2026-12-24');
   });
 
   it('FE-MOB-MVAC-019: the entitlement stepper caps at 365 and never drops below used', async () => {
@@ -482,7 +454,6 @@ describe('useMVacay', () => {
     const entry: VacayEntry = { date: '2026-06-13', user_id: 1, fraction: 0.5, kind: 'comp' };
     act(() => { useVacayStore.setState({ toggleEntry, entries: [entry] }); });
     const { result } = await mount();
-    act(() => { result.current.toggleView(); });
 
     await act(async () => { await result.current.handleDayTap('2026-06-13'); });
     // Cleared with the entry's own fraction/kind, ignoring the toolbar modifiers —
@@ -494,41 +465,15 @@ describe('useMVacay', () => {
     expect(toggleEntry).toHaveBeenCalledTimes(1);
   });
 
-  it('FE-MOB-MVAC-027: zooming out of the overview resolves the slot in the shifted window (#737)', async () => {
+  it('FE-MOB-MVAC-027: the month selector keeps the right calendar year in a shifted leave period', async () => {
     act(() => {
       useVacayStore.setState({
         yearSettings: { year_type: 'fiscal', year_start_month: 7, year_start_day: 1, hire_date: null },
       });
     });
     const { result } = await mount();
-    act(() => { result.current.setMonthSlot(0); });
 
-    // Slot 6 of a July window is January of the following calendar year.
-    await act(async () => { await result.current.handleDayTap('2027-01-10'); });
-    expect(result.current.monthSlot).toBe(6);
+    act(() => { result.current.setMonthSlot(6); });
     expect(result.current.activeMonth).toEqual({ year: 2027, month: 0 });
-  });
-
-  it('FE-MOB-MVAC-028: a day outside the rendered window leaves the overview alone', async () => {
-    act(() => {
-      useVacayStore.setState({
-        yearSettings: { year_type: 'fiscal', year_start_month: 7, year_start_day: 1, hire_date: null },
-      });
-    });
-    const { result } = await mount();
-    act(() => { result.current.setMonthSlot(3); });
-
-    // Jan 2026 has no card in the Jul 2026 - Jun 2027 window.
-    await act(async () => { await result.current.handleDayTap('2026-01-10'); });
-    expect(result.current.view).toBe('grid');
-    expect(result.current.monthSlot).toBe(3);
-  });
-
-  it('FE-MOB-MVAC-029: the month chip opens its slot in the editor', async () => {
-    const { result } = await mount();
-
-    act(() => { result.current.openMonthSlot(9); });
-    expect(result.current.view).toBe('edit');
-    expect(result.current.monthSlot).toBe(9);
   });
 });

@@ -1,9 +1,18 @@
-import { Injectable } from '@nestjs/common';
-import { logDebug, logError, logInfo } from '../../audit/audit-log.logger';
-import { decrypt_api_key } from '../../common/crypto/apiKeyCrypto';
-import { DatabaseService } from '../../database/database.service';
+import { AppSettings } from '../../../db/entities/AppSettings.entity';
+import { Settings } from '../../../db/entities/Settings.entity';
+import { AppSettingsRepository } from '../../../db/repositories/AppSettings.repository';
+import { SettingsRepository } from '../../../db/repositories/Settings.repository';
 import { safeFetchFollow, SsrfBlockedError } from '../../../utils/ssrfGuard';
+import { logDebug, logError, logInfo } from '../../audit/audit-log.logger';
+import { readAppSetting } from '../../common/app-settings.registry';
+import { decrypt_api_key } from '../../common/crypto/apiKeyCrypto';
+import { ntfyServerBase } from '../../common/ntfy-server';
 import type { NotifEventType } from '../notification-events';
+import { InjectRepository } from '@mikro-orm/nestjs';
+import { Injectable } from '@nestjs/common';
+
+/** NS2's three per-user ntfy keys, read together off `SettingsRepository.getForUser`. */
+const NTFY_USER_KEYS = new Set(['ntfy_topic', 'ntfy_server', 'ntfy_token']);
 
 export interface NtfyConfig {
   server: string | null;
@@ -15,17 +24,28 @@ export interface NtfyConfig {
 const NTFY_EVENT_META: Partial<Record<NotifEventType, { priority: 1 | 2 | 3 | 4 | 5; tags: string[] }>> = {
   trip_invite: { priority: 4, tags: ['loudspeaker'] },
   booking_change: { priority: 3, tags: ['calendar'] },
+  flight_departed: { priority: 3, tags: ['airplane'] },
+  flight_delayed: { priority: 4, tags: ['airplane', 'hourglass'] },
+  flight_landed: { priority: 3, tags: ['airplane'] },
   trip_reminder: { priority: 4, tags: ['bell', 'alarm_clock'] },
   vacay_invite: { priority: 4, tags: ['palm_tree'] },
   todo_due: { priority: 4, tags: ['ballot_box_with_check'] },
   vacay_share: { priority: 3, tags: ['palm_tree'] },
   collection_invite: { priority: 3, tags: ['bookmark'] },
+  journey_invite: { priority: 3, tags: ['notebook'] },
+  journey_comment: { priority: 3, tags: ['speech_balloon'] },
+  journey_entry_published: { priority: 2, tags: ['notebook'] },
   photos_shared: { priority: 3, tags: ['camera'] },
   collab_message: { priority: 3, tags: ['speech_balloon'] },
   packing_tagged: { priority: 3, tags: ['luggage'] },
   version_available: { priority: 4, tags: ['package'] },
   replica_failure: { priority: 5, tags: ['warning', 'floppy_disk'] },
+  paddle_region_requested: { priority: 3, tags: ['canoe'] },
   synology_session_cleared: { priority: 3, tags: ['warning'] },
+  wanderer_source_hint: { priority: 2, tags: ['hiking_boot'] },
+  mail_booking_added: { priority: 3, tags: ['envelope'] },
+  mail_booking_pending: { priority: 2, tags: ['envelope'] },
+  mail_ingest_paused: { priority: 3, tags: ['pause_button'] },
 };
 const NTFY_DEFAULT_META = { priority: 3 as const, tags: [] as string[] };
 
@@ -36,59 +56,45 @@ const NTFY_DEFAULT_META = { priority: 3 as const, tags: [] as string[] };
  * Returns null if the user has no topic.
  */
 export function resolveNtfyUrl(adminCfg: NtfyConfig, userCfg: NtfyConfig | null): string | null {
-  const topic = userCfg?.topic;
-  if (!topic) return null;
-  // The lookbehind pins the strip to the start of the trailing run. Without it a
-  // configured server of nothing but slashes retries from every one of them.
-  const base = (userCfg?.server || adminCfg.server || 'https://ntfy.sh').replace(/(?<!\/)\/+$/, '');
-  return `${base}/${encodeURIComponent(topic)}`;
+  return ntfyTopicUrl(userCfg?.server || adminCfg.server, userCfg?.topic);
+}
+
+function ntfyTopicUrl(server: string | null, topic: string | null | undefined): string | null {
+  // A dot segment changes the configured base path instead of naming a topic.
+  if (!topic || topic === '.' || topic === '..') return null;
+  const base = ntfyServerBase(server);
+  return base ? `${base}/${encodeURIComponent(topic)}` : null;
 }
 
 /**
- * Whether an ntfy target is the operator's own server.
+ * The stored token to send with a per-user ntfy request, or null.
  *
- * The admin token is the operator's credential for the operator's server, so it
- * may only travel there. Anyone can save their own `ntfy_server`, and without
- * this the decrypted admin token went out as `Authorization: Bearer` to whatever
- * host they named — on the test route and on every ordinary send
- * (GHSA-7pqc-fj3c-9346). The scheme is part of the comparison: an http:// twin
- * of an https:// server would put the token on the wire in the clear.
- * Both sides empty means ntfy.sh against ntfy.sh, which is still a match.
- */
-export function isOperatorNtfyServer(server: string | null | undefined, adminServer: string | null): boolean {
-  const normalize = (value: string | null | undefined): string => {
-    const raw = (value || 'https://ntfy.sh').replace(/(?<!\/)\/+$/, '');
-    try {
-      const parsed = new URL(raw);
-      return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`.toLowerCase();
-    } catch {
-      return raw.toLowerCase();
-    }
-  };
-  return normalize(server) === normalize(adminServer);
-}
-
-/**
- * The token to send with a per-user ntfy request. The user's own token always
- * wins; the operator's is only reachable when the request is actually going to
- * the operator's server. Shared by the test route and the live send path so the
- * two cannot drift — closing only one of them closes nothing.
+ * A stored token is a credential for one server and may only travel there.
+ * The user's own token belongs to the server saved with it (the admin's when
+ * the user left theirs empty), the operator's token to the operator's server.
+ * Without this binding the decrypted token went out as `Authorization: Bearer`
+ * to whatever host a request or a saved setting named, on the test route and
+ * on every ordinary send. The scheme is part of the comparison, so an http://
+ * twin of an https:// server never gets a token in the clear. Both sides empty
+ * means ntfy.sh against ntfy.sh, which is still a match. Shared by the test
+ * route and the live send path so the two cannot drift.
  */
 export function resolveNtfyToken(
   adminCfg: NtfyConfig,
   userCfg: NtfyConfig | null,
   serverOverride?: string | null,
 ): string | null {
-  if (userCfg?.token) return userCfg.token;
-  const target = serverOverride ?? userCfg?.server ?? adminCfg.server;
-  return isOperatorNtfyServer(target, adminCfg.server) ? adminCfg.token : null;
+  const savedUserServer = userCfg?.server || adminCfg.server;
+  const target = ntfyServerBase(serverOverride || savedUserServer);
+  if (!target) return null;
+  if (userCfg?.token && target === ntfyServerBase(savedUserServer)) return userCfg.token;
+  if (adminCfg.token && target === ntfyServerBase(adminCfg.server)) return adminCfg.token;
+  return null;
 }
 
 /** Resolve the ntfy POST URL for admin-scoped sends. Returns null if no admin topic. */
 export function resolveAdminNtfyUrl(adminCfg: NtfyConfig): string | null {
-  if (!adminCfg.topic) return null;
-  const base = (adminCfg.server || 'https://ntfy.sh').replace(/(?<!\/)\/+$/, '');
-  return `${base}/${encodeURIComponent(adminCfg.topic)}`;
+  return ntfyTopicUrl(adminCfg.server, adminCfg.topic);
 }
 
 function encodeHeaderValue(value: string): string {
@@ -107,19 +113,24 @@ function encodeHeaderValue(value: string): string {
 /** ntfy push: the per-user and admin topic config, and the header-based POST. */
 @Injectable()
 export class NtfyService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    @InjectRepository(Settings) private readonly settings: SettingsRepository,
+    @InjectRepository(AppSettings) private readonly appSettings: AppSettingsRepository,
+  ) {}
 
-  private getAppSetting(key: string): string | null {
-    return this.db.get<{ value: string }>('SELECT value FROM app_settings WHERE key = ?', key)?.value || null;
-  }
-
-  getUserNtfyConfig(userId: number): NtfyConfig | null {
-    const rows = this.db.all<{ key: string; value: string }>(
-      "SELECT key, value FROM settings WHERE user_id = ? AND key IN ('ntfy_topic', 'ntfy_server', 'ntfy_token')",
-      userId,
-    );
+  /**
+   * NS2. R4's fold ruling: `getForUser` (the existing, shared
+   * `SettingsRepository`'s method) followed by a JS filter to the three
+   * `ntfy_*` keys — no new batch method on the repository. `rows.length ===
+   * 0` gates on the FILTERED (ntfy_*) row count, matching the legacy `IN
+   * (...)`-scoped statement's own `rows.length === 0` check exactly (a row
+   * present with a NULL value still counts as present — only its absence
+   * from the settings table returns null here).
+   */
+  async getUserNtfyConfig(userId: number): Promise<NtfyConfig | null> {
+    const rows = (await this.settings.getForUser(userId)).filter((r) => NTFY_USER_KEYS.has(r.key));
     if (rows.length === 0) return null;
-    const map: Record<string, string> = {};
+    const map: Record<string, string | null> = {};
     for (const r of rows) map[r.key] = r.value;
     return {
       topic: map['ntfy_topic'] || null,
@@ -128,10 +139,11 @@ export class NtfyService {
     };
   }
 
-  getAdminNtfyConfig(): NtfyConfig {
-    const topic = this.getAppSetting('admin_ntfy_topic') || null;
-    const server = this.getAppSetting('admin_ntfy_server') || null;
-    const rawToken = this.getAppSetting('admin_ntfy_token') || null;
+  /** NS1 — three of the plan's six identical `app_settings` reads, R4's shared `AppSettingsRepository.getValue(key)`. */
+  async getAdminNtfyConfig(): Promise<NtfyConfig> {
+    const topic = (await readAppSetting(this.appSettings, 'admin_ntfy_topic')) || null;
+    const server = (await readAppSetting(this.appSettings, 'admin_ntfy_server')) || null;
+    const rawToken = (await readAppSetting(this.appSettings, 'admin_ntfy_token')) || null;
     return {
       topic,
       server,
@@ -197,9 +209,9 @@ export class NtfyService {
     server?: string | null;
     token?: string | null;
   }): Promise<{ success: boolean; error?: string }> {
-    const adminCfg = this.getAdminNtfyConfig();
+    const adminCfg = await this.getAdminNtfyConfig();
     const url = resolveNtfyUrl(adminCfg, { topic: cfg.topic, server: cfg.server ?? null, token: cfg.token ?? null });
-    if (!url) return { success: false, error: 'Could not resolve ntfy URL — missing topic' };
+    if (!url) return { success: false, error: 'Could not resolve ntfy URL' };
     try {
       const sent = await this.sendNtfy(url, cfg.token ?? null, {
         event: 'test',
