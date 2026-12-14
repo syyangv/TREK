@@ -1,4 +1,4 @@
-import { BedDouble, Car, ChevronDown, ChevronUp, Clock, Footprints, Pencil, Route, Ticket, X, Zap } from 'lucide-react'
+import { BedDouble, Car, ChevronDown, ChevronUp, Clock, Footprints, Pencil, Route, StickyNote, Ticket, X, Zap } from 'lucide-react'
 import type { ReactNode, MouseEvent, CSSProperties } from 'react'
 import PlaceAvatar from '../../../../components/shared/PlaceAvatar'
 import { getCategoryIcon } from '../../../../components/shared/categoryIcons'
@@ -10,7 +10,7 @@ import { noteSurface } from '../../../../components/Planner/noteSurface'
 import { markdownLinkComponents } from '../../../../components/shared/markdownLink'
 import { getDisplayTimeForDay, getSpanPhase } from '../../../../utils/dayMerge'
 import { formatTime, splitReservationDateTime } from '../../../../utils/formatters'
-import { transportSubtitle, type TransitMeta, type TransportEntry } from './planTimelineModel'
+import { getAssignmentTimeRange, transportSubtitle, type TransitMeta, type TransportEntry } from './planTimelineModel'
 import { splitNoteTime } from '../lib/dayNotes'
 import type { DragRowProps } from './useMPlanDragReorder'
 import type { TransitLegDisplay } from '../../../../components/Planner/transitDisplay'
@@ -117,44 +117,12 @@ function AvatarRing({ children, className = '', style }: { children: ReactNode; 
 
 const TIME_CHIP = 'flex-none whitespace-nowrap rounded-[6px] bg-[color:var(--m-ic)] px-[6px] py-px font-geist text-[0.65625rem] font-semibold'
 
-/**
- * Resolve the time shown for an assigned place without mistaking the effective
- * place projection for an assignment override. The API projects shared place
- * defaults into `place_time`/`end_time`, while the raw assignment fields tell us
- * whether that assignment has its own planned slot.
- *
- * A linked reservation is the fallback when there is no explicit assignment
- * slot. Its span is intentionally resolved for the current day so a start-day
- * reservation does not leak its end time (and middle days stay untimed).
- */
-export function getAssignmentTimeRange(assignment: Assignment, linkedRes: Reservation | null | undefined): {
-  start: string | null | undefined
-  end: string | null | undefined
-} {
-  const place = assignment.place
-  if (assignment.assignment_time || assignment.assignment_end_time) {
-    return { start: place?.place_time, end: place?.end_time }
-  }
-
-  if (linkedRes) {
-    const phase = getSpanPhase(linkedRes, assignment.day_id)
-    return {
-      start: splitReservationDateTime(getDisplayTimeForDay(linkedRes, assignment.day_id)).time,
-      end: phase === 'single' ? splitReservationDateTime(linkedRes.reservation_end_time).time : null,
-    }
-  }
-
-  // No reservation means the effective projection is the shared place's own
-  // default, which remains useful to show on an otherwise unplanned stop.
-  return { start: place?.place_time, end: place?.end_time }
-}
-
 // ── b3) Place row ────────────────────────────────────────────────────────────
 
-export function PlaceRow({ assignment, fullPlace, linkedRes, chrome, reorder, drag, onOpen, onEdit, onRemove, onTimeSlot }: {
+export function PlaceRow({ assignment, fullPlace, linkedReservations, chrome, reorder, drag, onOpen, onEdit, onRemove, onTimeSlot }: {
   assignment: Assignment
   fullPlace: Place | undefined
-  linkedRes: Reservation | null
+  linkedReservations: Reservation[]
   chrome: RowChrome
   reorder: ReactNode
   drag?: RowDrag
@@ -166,15 +134,23 @@ export function PlaceRow({ assignment, fullPlace, linkedRes, chrome, reorder, dr
   const { t } = chrome
   const place = assignment.place
   const CatIcon = getCategoryIcon(place?.category?.icon)
-  const { start, end } = getAssignmentTimeRange(assignment, linkedRes)
+  const { start, end } = getAssignmentTimeRange(assignment, linkedReservations)
   const startTime = fmtTime(start, chrome)
   const endTime = fmtTime(end, chrome)
   const time = startTime ? `${startTime}${endTime ? ` – ${endTime}` : ''}` : endTime
-  const sub = linkedRes
-    ? [
-        linkedRes.status === 'confirmed' ? t('dayplan.confirmed') : t('dayplan.pendingRes'),
-        linkedRes.confirmation_number ? `#${linkedRes.confirmation_number}` : '',
-      ].filter(Boolean).join(' · ')
+  // One line per booking on the stop (#2201). A single one keeps the bare
+  // status line it always had; once there are several, the title tells them
+  // apart, since "Confirmed" twice over says nothing.
+  const bookingLines = linkedReservations.map(r => ({
+    id: r.id,
+    text: [
+      linkedReservations.length > 1 ? r.title : '',
+      r.status === 'confirmed' ? t('dayplan.confirmed') : t('dayplan.pendingRes'),
+      r.confirmation_number ? `#${r.confirmation_number}` : '',
+    ].filter(Boolean).join(' · '),
+  }))
+  const sub = bookingLines.length > 0
+    ? bookingLines[0].text
     : place?.address || place?.description || ''
 
   return (
@@ -211,7 +187,7 @@ export function PlaceRow({ assignment, fullPlace, linkedRes, chrome, reorder, dr
         <div className="flex items-center gap-1.5">
           <CatIcon size={12} strokeWidth={2.2} className="flex-none text-m-muted" />
           <span className="min-w-0 truncate text-[0.875rem] font-semibold">{place?.name}</span>
-          {linkedRes && (
+          {bookingLines.length > 0 && (
             <span className="flex flex-none items-center gap-1 rounded-full bg-[color:var(--m-ic)] px-[7px] py-[2px] text-[0.5625rem] font-bold tracking-[.04em]">
               <Ticket size={10} strokeWidth={2.2} />
               {t('mobileTrip.resBadge')}
@@ -222,6 +198,20 @@ export function PlaceRow({ assignment, fullPlace, linkedRes, chrome, reorder, dr
           <div className="mt-[2px] flex min-w-0 items-center gap-1.5">
             {time && <span className={TIME_CHIP}>{time}</span>}
             {sub && <span className="min-w-0 truncate font-geist text-[0.71875rem] text-m-muted">{sub}</span>}
+          </div>
+        )}
+        {bookingLines.slice(1).map(line => (
+          <div key={line.id} className="mt-[2px] flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate font-geist text-[0.71875rem] text-m-muted">{line.text}</span>
+          </div>
+        ))}
+        {assignment.notes && (
+          // Day-specific note on this stop (#2163) — mirror of the desktop
+          // timeline's caption line, so the phone shows the note exists
+          // without opening the place sheet.
+          <div className="mt-[2px] flex min-w-0 items-center gap-1">
+            <StickyNote size={10} strokeWidth={2.2} className="flex-none text-m-faint" />
+            <span className="min-w-0 truncate font-geist text-[0.65625rem] text-m-faint">{assignment.notes}</span>
           </div>
         )}
       </div>
@@ -566,7 +556,8 @@ export function NoteRow({ note, chrome, reorder, drag, onEdit }: {
       {...dragProps(drag)}
       role={chrome.editing ? 'button' : undefined}
       tabIndex={chrome.editing ? 0 : undefined}
-      onClick={chrome.editing ? onEdit : undefined}
+      // A link in the rendered body keeps its own tap; the rest of the row edits.
+      onClick={chrome.editing ? (e => { if (!(e.target as HTMLElement).closest('a')) onEdit() }) : undefined}
       onKeyDown={chrome.editing ? (e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onEdit() } }) : undefined}
       className={`my-[2px] flex items-center gap-2.5 ${chrome.editing ? 'cursor-pointer' : ''} ${dragClass(drag)}`}
     >

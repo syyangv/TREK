@@ -738,6 +738,8 @@ export interface TestJourneyEntry {
   entry_date: string;
   title: string | null;
   story: string | null;
+  /** 0/1, as the column holds it. */
+  stats_excluded: number;
 }
 
 export function createJourneyEntry(
@@ -752,6 +754,7 @@ export function createJourneyEntry(
     location_name: string;
     mood: string;
     weather: string;
+    stats_excluded: number;
     visibility: string;
   }> = {},
 ): TestJourneyEntry {
@@ -759,8 +762,8 @@ export function createJourneyEntry(
   const result = db
     .prepare(
       `
-    INSERT INTO journey_entries (journey_id, author_id, type, entry_date, title, story, location_name, mood, weather, visibility, sort_order, created_at, updated_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    INSERT INTO journey_entries (journey_id, author_id, type, entry_date, title, story, location_name, mood, weather, stats_excluded, visibility, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
   `,
     )
     .run(
@@ -773,6 +776,7 @@ export function createJourneyEntry(
       overrides.location_name ?? null,
       overrides.mood ?? null,
       overrides.weather ?? null,
+      overrides.stats_excluded ?? 0,
       overrides.visibility ?? 'private',
       now,
       now,

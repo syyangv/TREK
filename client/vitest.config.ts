@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
+import { rtlTextAlias } from './rtlTextAlias.js';
 
 export default defineConfig({
   plugins: [react()],
@@ -12,6 +13,7 @@ export default defineConfig({
     },
   },
   test: {
+    alias: [rtlTextAlias],
     root: '.',
     globals: true,
     environment: './tests/environment/jsdom-native-abort.ts',

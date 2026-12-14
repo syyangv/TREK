@@ -43,7 +43,7 @@ describe('reservations ingest_state migration', () => {
       // the column. Without the pragma_table_info guard the ALTER throws and
       // runMigrations exits the process.
       const version = (db.prepare('SELECT version FROM schema_version').get() as { version: number }).version;
-      db.prepare('UPDATE schema_version SET version = ?').run(version - 1);
+      db.prepare('UPDATE schema_version SET version = ?').run(201); // Slot 202 is the fork's reservations.ingest_state migration.
       runMigrations(db);
 
       const cols = db.prepare("SELECT name FROM pragma_table_info('reservations') WHERE name = 'ingest_state'").all();

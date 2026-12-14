@@ -557,6 +557,7 @@ export function MapViewGL({
     position: userPosition,
     mode: trackingMode,
     error: trackingError,
+    errorCode: trackingErrorCode,
     cycleMode: cycleTrackingMode,
     setMode: setTrackingMode,
   } = useGeolocation();
@@ -1706,6 +1707,7 @@ export function MapViewGL({
         <LocationButton
           mode={trackingMode}
           error={trackingError}
+          errorCode={trackingErrorCode}
           onClick={cycleTrackingMode}
           bottomOffset={buttonBottom as unknown as number}
         />

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, FileText, Hotel, Link2, ParkingSquare, Plus, Ticket, Users, Utensils } from 'lucide-react'
+import { Check, ExternalLink, FileText, Hotel, Link2, ParkingSquare, Plus, Ticket, Users, Utensils } from 'lucide-react'
 import MSheet from '../../../components/MSheet'
 import { useAddonStore } from '../../../../store/addonStore'
 import { useTranslation } from '../../../../i18n'
@@ -13,6 +13,8 @@ import CustomTimePicker from '../../../../components/shared/CustomTimePicker'
 import { CustomDatePicker } from '../../../../components/shared/CustomDateTimePicker'
 import { Eyebrow, FIELD_AREA_CLS, FIELD_CLS, FormSheetFooter, FormSheetHeader } from './PlSheetChrome'
 import PlFileAttach from './PlFileAttach'
+import { buildAssignmentOptions } from '../../../../components/Planner/assignmentOptions'
+import { openFile } from '../../../../utils/fileDownload'
 import GuestBadge from '../../../../components/shared/GuestBadge'
 import { SPLIT_COLORS } from '../../../../components/Budget/BudgetPanel.constants'
 import { useTripStore } from '../../../../store/tripStore'
@@ -59,6 +61,7 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
     showReservationModal, setShowReservationModal,
     editingReservation, setEditingReservation, reservationPrefill,
     bookingForAssignmentId, setBookingForAssignmentId,
+    files,
     importReviewActive, advanceImportReview,
     handleSaveReservation, canUploadFiles, tripActions,
   } = planner
@@ -69,6 +72,11 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
 
   const [form, setForm] = useState(EMPTY)
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
+  const assignmentOptions = useMemo(
+    () => buildAssignmentOptions(days, assignments, t, locale),
+    [days, assignments, t, locale],
+  )
+
   // Travelers assigned to this booking (#1517) — seeded from the editing
   // reservation on open, persisted separately after the save resolves.
   const [travelerIds, setTravelerIds] = useState<Set<number>>(new Set())
@@ -81,31 +89,11 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
   // Ref (not state) so handleSubmit reads the intent set by the same click.
   const expenseIntentRef = useRef(false)
   // Open-time snapshot so the sheet content survives the exit animation.
-  const [snap, setSnap] = useState<{ res: typeof editingReservation; assignmentId: number | null }>(
-    { res: null, assignmentId: null },
-  )
-
-  const assignmentOptions = useMemo(() => [
-    { value: '', label: t('reservations.noAssignment') },
-    ...days.flatMap(day => {
-      const dayLabel = day.title || t('dayplan.dayN', { n: day.day_number })
-      return (assignments?.[String(day.id)] || [])
-        .slice()
-        .sort((a, b) => a.order_index - b.order_index)
-        .filter(a => a.place)
-        .map(a => ({
-          value: a.id,
-          label: `${dayLabel} · ${a.place?.name || ''}`,
-        }))
-    }),
-  ], [assignments, days, t])
+  const [snap, setSnap] = useState<{ res: typeof editingReservation }>({ res: null })
 
   useEffect(() => {
     if (!showReservationModal) return
-    setSnap({
-      res: editingReservation,
-      assignmentId: bookingForAssignmentId ?? editingReservation?.assignment_id ?? null,
-    })
+    setSnap({ res: editingReservation })
     expenseIntentRef.current = false
     setAlsoAddToDay(true)
     setPendingFiles([])
@@ -178,6 +166,16 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
   }, [showReservationModal])
 
   const res = snap.res
+  // Files already on this booking. The sheet used to list only the ones picked
+  // in this session, so an upload from the desktop was invisible here (#2217).
+  const attachedFiles = res?.id
+    ? (files || []).filter(f =>
+        !f.deleted_at && (
+          String(f.reservation_id) === String(res.id) ||
+          (f.linked_reservation_ids || []).includes(res.id)
+        ),
+      )
+    : []
   const isHotel = form.type === 'hotel'
   // Fork addition (docs/FORK_CUSTOMIZATIONS.md). The trip day this booking falls
   // on, when the picked place is not already a stop there — drives the "also add
@@ -187,7 +185,7 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
     isEditing: !!res,
     type: form.type,
     placeId: form.place_id,
-    assignmentId: form.assignment_id || snap.assignmentId,
+    assignmentId: form.assignment_id,
     dayId: res?.day_id,
     reservationTime: form.reservation_time,
     days,
@@ -271,6 +269,7 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
       } else if (form.reservation_end_time && form.reservation_time) {
         combinedEndTime = `${startDate}T${form.reservation_end_time}`
       }
+      const createAssignment = !!(pendingStopDay && alsoAddToDay)
       const saveData: Record<string, unknown> & { title: string } = {
         title: form.title, type: form.type, status: form.status,
         reservation_time: isHotel ? null : (form.reservation_time || null),
@@ -278,14 +277,24 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
         location: isHotel ? form.hotel_address : form.location,
         confirmation_number: form.confirmation_number,
         notes: form.notes, url: form.url,
-        assignment_id: (isHotel && !form.accommodation_id) ? null : (form.assignment_id || snap.assignmentId || null),
+        // Explicit null means unlink. Omit the field when asking an edit to
+        // create a stop instead, so it does not veto the requested scheduling.
+        ...(res?.id && createAssignment ? {} : { assignment_id: (isHotel && !form.accommodation_id) ? null : (form.assignment_id || null) }),
         accommodation_id: isHotel ? (form.accommodation_id || null) : null,
         place_id: isHotel ? null : (form.place_id || null),
-        // Fork addition. Ask the server to also create the day stop for the linked
-        // place, so it stops reading as unplanned (docs/FORK_CUSTOMIZATIONS.md).
-        create_assignment: !!(pendingStopDay && alsoAddToDay),
-        metadata: Object.keys(metadata).length > 0 ? metadata : null,
-        endpoints: [], needs_review: false,
+        // Ask the server to schedule a stop for the linked place when opted in.
+        create_assignment: createAssignment,
+        // An empty object, not null: null clears the column outright, and that
+        // took the mirrored booking price with it on every edit of a type that
+        // fills no metadata of its own — restaurant, event, tour, parking, other,
+        // a hotel without check-in times (#2233). An object still clears what the
+        // form dropped, and lets the server carry the price across.
+        metadata,
+        // Omitted on an edit for the same reason as the desktop dialog: the
+        // server swaps the whole endpoint set when the key is present, and this
+        // sheet never edits endpoints (#2216).
+        ...(snap.res?.id ? {} : { endpoints: [] }),
+        needs_review: false,
       }
       if (isHotel && (form.hotel_start_day || form.hotel_end_day)) {
         saveData.create_accommodation = {
@@ -378,7 +387,7 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
 
         {!isHotel && (
           <>
-            {assignmentOptions.length > 1 && (
+            {assignmentOptions.some(option => !option.disabled) && (
               <div className="mt-3">
                 <Eyebrow className="mb-[5px] uppercase">
                   <Link2 size={10} className="mr-[3px] inline align-[-1px]" />
@@ -387,7 +396,7 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
                 <CustomSelect
                   value={form.assignment_id}
                   onChange={value => setForm(prev => selectReservationAssignment(prev, value, assignments, days, places))}
-                  options={assignmentOptions}
+                  options={[{ value: '', label: t('reservations.noAssignment') }, ...assignmentOptions]}
                   placeholder={t('reservations.pickAssignment')}
                   searchable
                   size="sm"
@@ -638,6 +647,24 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
         )}
 
         {/* FILES */}
+        {attachedFiles.length > 0 && (
+          <>
+            <Eyebrow className="mb-[6px] mt-3 uppercase">{t('files.title')}</Eyebrow>
+            <div className="flex flex-col gap-1">
+              {attachedFiles.map(f => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => openFile(f.url, f.original_name)}
+                  className="flex w-full items-center gap-2 rounded-[10px] bg-[color:var(--m-ic)] px-[10px] py-[7px] text-left"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[0.75rem] font-medium">{f.original_name}</span>
+                  <ExternalLink size={11} strokeWidth={2} className="flex-none text-m-faint" />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {canUploadFiles && (
           <PlFileAttach
             planner={planner}

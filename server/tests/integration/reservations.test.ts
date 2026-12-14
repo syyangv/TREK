@@ -525,6 +525,35 @@ describe('Update reservation', () => {
     expect(response.body.reservation).toMatchObject({ day_id: day.id, place_id: place.id });
   });
 
+  it('RESV-004h — opting in after moving a booking date relinks it without removing the old stop', async () => {
+    const { user } = createUser(testDb);
+    const trip = createTrip(testDb, user.id);
+    const oldDay = createDay(testDb, trip.id, { date: '2025-08-02' });
+    const newDay = createDay(testDb, trip.id, { date: '2025-08-03' });
+    const place = createPlace(testDb, trip.id, { name: 'Alice Marble' });
+    const created = await request(app)
+      .post(`/api/trips/${trip.id}/reservations`)
+      .set('Cookie', authCookie(user.id))
+      .send({
+        title: 'Tennis', type: 'event', place_id: place.id,
+        reservation_time: '2025-08-02T16:30', create_assignment: true,
+      });
+    expect(created.status).toBe(201);
+    const originalAssignmentId = created.body.reservation.assignment_id;
+    expect(originalAssignmentId).toEqual(expect.any(Number));
+
+    const updated = await request(app)
+      .put(`/api/trips/${trip.id}/reservations/${created.body.reservation.id}`)
+      .set('Cookie', authCookie(user.id))
+      .send({ place_id: place.id, reservation_time: '2025-08-03T16:30', create_assignment: true });
+
+    expect(updated.status).toBe(200);
+    const newStop = testDb.prepare('SELECT id FROM day_assignments WHERE day_id = ? AND place_id = ?').get(newDay.id, place.id) as { id: number } | undefined;
+    expect(newStop).toBeDefined();
+    expect(updated.body.reservation).toMatchObject({ assignment_id: newStop?.id, day_id: newDay.id, place_id: place.id });
+    expect(testDb.prepare('SELECT day_id, place_id FROM day_assignments WHERE id = ?').get(originalAssignmentId)).toEqual({ day_id: oldDay.id, place_id: place.id });
+  });
+
   it('RESV-004f — MCP assignment_id null unlinks without reusing the same-day stop', async () => {
     const { user } = createUser(testDb);
     const trip = createTrip(testDb, user.id);

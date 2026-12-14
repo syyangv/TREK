@@ -35,7 +35,7 @@ describe('MPlanTimelineRows — place time slots', () => {
       <PlaceRow
         assignment={assignment}
         fullPlace={place}
-        linkedRes={reservation}
+        linkedReservations={[reservation]}
         chrome={{ editing: false, t, language: 'en', timeFormat: '24h' }}
         reorder={null}
         onOpen={vi.fn()}
@@ -63,7 +63,7 @@ describe('MPlanTimelineRows — place time slots', () => {
       <PlaceRow
         assignment={assignment}
         fullPlace={place}
-        linkedRes={reservation}
+        linkedReservations={[reservation]}
         chrome={{ editing: false, t, language: 'en', timeFormat: '24h' }}
         reorder={null}
         onOpen={vi.fn()}
@@ -94,7 +94,7 @@ describe('MPlanTimelineRows — place time slots', () => {
       <PlaceRow
         assignment={assignment}
         fullPlace={place}
-        linkedRes={reservation}
+        linkedReservations={[reservation]}
         chrome={{ editing: false, t, language: 'en', timeFormat: '24h' }}
         reorder={null}
         onOpen={vi.fn()}
@@ -107,6 +107,33 @@ describe('MPlanTimelineRows — place time slots', () => {
     expect(screen.queryByText('15:00 – 16:00')).not.toBeInTheDocument()
   })
 
+  it('shows every linked booking and uses a timed one ahead of a date-only booking', () => {
+    const place = buildPlace({ name: 'Museum', place_time: '09:00', end_time: '10:30' })
+    const assignment = buildAssignment({ day_id: 1, place, assignment_time: null, assignment_end_time: null })
+    const pass = buildReservation({ id: 1, title: 'Day pass', assignment_id: assignment.id, reservation_time: '2025-06-01' })
+    const tour = buildReservation({
+      id: 2, title: 'Guided tour', assignment_id: assignment.id,
+      reservation_time: '2025-06-01T15:00', reservation_end_time: '2025-06-01T16:00',
+    })
+
+    render(
+      <PlaceRow
+        assignment={assignment}
+        fullPlace={place}
+        linkedReservations={[pass, tour]}
+        chrome={{ editing: false, t, language: 'en', timeFormat: '24h' }}
+        reorder={null}
+        onOpen={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText(/Day pass ·/)).toBeInTheDocument()
+    expect(screen.getByText(/Guided tour ·/)).toBeInTheDocument()
+    expect(screen.getByText('15:00 – 16:00')).toBeInTheDocument()
+  })
+
   it('shows the complete start/end range in the travel up-next summary', () => {
     const assignment = buildAssignment({
       day_id: 1,
@@ -116,7 +143,7 @@ describe('MPlanTimelineRows — place time slots', () => {
     render(
       <UpNextCard
         tl={{
-          upNext: { assignment, minutesUntil: null, linkedRes: null },
+          upNext: { assignment, minutesUntil: null, linkedReservations: [] },
           language: 'en',
           timeFormat: '24h',
         } as MPlanTimelineController}

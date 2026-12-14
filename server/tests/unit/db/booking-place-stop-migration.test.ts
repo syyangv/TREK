@@ -78,12 +78,9 @@ function makeLegacyDb(): Database.Database {
     '2026-08-30T15:00',
   );
 
-  const { version } = db.prepare('SELECT version FROM schema_version').get() as { version: number };
-  // The merged tail keeps the three fork slots before upstream's two new
-  // slots. Rewind to the slot immediately before the fork backfill so this
-  // test still exercises the actual upgrade migration rather than the final
-  // upstream token-kind guard.
-  db.prepare('UPDATE schema_version SET version = ?').run(version - 4);
+  // Rewind to just before published slot 201 (the original booking backfill).
+  // Pin the absolute version so later append-only migrations cannot skip it.
+  db.prepare('UPDATE schema_version SET version = ?').run(200);
 
   return db;
 }
@@ -165,8 +162,8 @@ describe('booking place stop migration', () => {
          VALUES (?, ?, ?, ?, ?, ?, 'confirmed', 'event')`,
       ).run(16, 1, 9, 25, 1, 'Mismatched stop');
 
-      const { version } = db.prepare('SELECT version FROM schema_version').get() as { version: number };
-      db.prepare('UPDATE schema_version SET version = ?').run(version - 1);
+      // Slot 204 is the published follow-up booking repair.
+      db.prepare('UPDATE schema_version SET version = ?').run(203);
       runMigrations(db);
 
       expect(db.prepare('SELECT assignment_id FROM reservations WHERE id = 15').get()).toEqual({ assignment_id: 2 });

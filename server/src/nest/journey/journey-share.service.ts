@@ -1,4 +1,7 @@
+import type { JourneyEntry } from '../../types';
 import { DatabaseService } from '../database/database.service';
+import { decodeEntryRow } from './journey-entry-row';
+import { GALLERY_CHRONOLOGICAL_ORDER } from './journey-gallery-order';
 import { SettingsService } from '../settings/settings.service';
 import { JourneyDomainService } from './journey-domain.service';
 import { Injectable } from '@nestjs/common';
@@ -193,13 +196,13 @@ export class JourneyShareService {
       .prepare(
         `
       SELECT je.* FROM journey_entries je
- WHERE je.journey_id = ?
-   AND je.type != 'skeleton'
-   AND je.visibility IN ('shared', 'public')
+      WHERE je.journey_id = ?
+        AND je.type != 'skeleton'
+        AND je.visibility IN ('shared', 'public')
       ORDER BY je.entry_date, je.sort_order
     `,
       )
-      .all(row.journey_id) as any[];
+      .all(row.journey_id) as JourneyEntry[];
 
     const photos = this.db
       .prepare(
@@ -225,20 +228,18 @@ export class JourneyShareService {
       .prepare(
         `
       SELECT gp.id, gp.journey_id, gp.photo_id, gp.caption, gp.shared, gp.sort_order, gp.created_at,
-             tkp.provider, tkp.asset_id, tkp.owner_id, tkp.file_path, tkp.thumbnail_path, tkp.width, tkp.height,
-             tkp.media_type, tkp.duration_ms, tkp.taken_at, tkp.lat, tkp.lng
+             tp.provider, tp.asset_id, tp.owner_id, tp.file_path, tp.thumbnail_path, tp.width, tp.height,
+             tp.media_type, tp.duration_ms, tp.taken_at, tp.lat, tp.lng
       FROM journey_photos gp
-      JOIN trek_photos tkp ON tkp.id = gp.photo_id
+      JOIN trek_photos tp ON tp.id = gp.photo_id
       WHERE gp.journey_id = ?
-      ORDER BY gp.sort_order
+      ${GALLERY_CHRONOLOGICAL_ORDER}
     `,
       )
       .all(row.journey_id) as any[];
 
     const enrichedEntries = entries.map((e) => ({
-      ...e,
-      tags: e.tags ? JSON.parse(e.tags) : [],
-      pros_cons: e.pros_cons ? JSON.parse(e.pros_cons) : null,
+      ...decodeEntryRow(e),
       photos: photosByEntry[e.id] || [],
     }));
 

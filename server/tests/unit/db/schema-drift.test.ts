@@ -29,6 +29,36 @@ describe('schema drift check', () => {
     }
   });
 
+  it('upgrades a fork at version 204 without replaying or skipping its existing migrations', () => {
+    const db = migratedDb();
+    try {
+      // Model the fork before the v4.2.1 tail, with its migration count intact.
+      db.exec(`
+        ALTER TABLE journeys DROP COLUMN show_trip_tracks;
+        ALTER TABLE plugin_settings_fields DROP COLUMN default_value;
+        ALTER TABLE plugin_actions DROP COLUMN scope;
+        ALTER TABLE journey_entries DROP COLUMN stats_excluded;
+        UPDATE addons SET type = 'trip' WHERE id = 'naver_list_import';
+        UPDATE schema_version SET version = 204;
+      `);
+      expect(findSchemaDrift(db).missingColumns).toEqual({
+        journeys: ['show_trip_tracks'],
+        journey_entries: ['stats_excluded'],
+        plugin_actions: ['scope'],
+        plugin_settings_fields: ['default_value'],
+      });
+
+      runMigrations(db);
+
+      expect(findSchemaDrift(db)).toEqual({ missingTables: [], missingColumns: {} });
+      expect(db.prepare("SELECT type FROM addons WHERE id = 'naver_list_import'").get()).toEqual({
+        type: 'integration',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it('SCHEMA-DRIFT-002: reports a table that is missing despite a current schema_version', () => {
     const db = migratedDb();
     try {

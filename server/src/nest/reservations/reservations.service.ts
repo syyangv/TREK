@@ -4,6 +4,7 @@ import type { TrekWsPayload, TrekWsTripEventName } from '@trek/shared';
 import { RealtimeService } from '../realtime/realtime.service';
 import { PermissionsService } from '../permissions/permissions.service';
 import { ReservationsReadRepository, toTraveler } from './reservations-read.repository';
+import { keepMirroredPrice } from './reservation-metadata';
 import type { Reservation, User } from '../../types';
 import { BudgetService } from '../budget/budget.service';
 import { typeToCostCategory } from '@trek/shared';
@@ -876,6 +877,13 @@ export class ReservationsService {
       }
     }
 
+    // metadata.price / priceCurrency are written by the expense side and by the
+    // booking importer, never by the booking form: the client rebuilds metadata
+    // from its fields on every save and carries only transit / airtrail_ids
+    // over, so a plain edit used to wipe the price off the card until the
+    // expense was re-saved. A payload that does not name the keys keeps them.
+    const nextMetadata = keepMirroredPrice(metadata, current.metadata);
+
     const resolvedType = (type ?? current.type) || 'other';
     const nextReservationTime = resolvedType === 'hotel'
       ? null
@@ -916,6 +924,9 @@ export class ReservationsService {
     let assignmentCreated: CreatedReservationAssignment = null;
     const currentAssignment = this.getReservationAssignment(tripId, current.assignment_id);
     const requestedAssignment = this.getReservationAssignment(tripId, resolvedAssignmentId);
+    const resolveStopDayId = () => nextReservationTime
+      ? this.resolveDayIdFromTime(tripId, nextReservationTime, false)
+      : (nextDayId != null && this.assignments.dayExists(nextDayId, tripId) ? nextDayId : null);
 
     if (resolvedType === 'hotel') {
       resolvedAssignmentId = null;
@@ -929,7 +940,12 @@ export class ReservationsService {
           resolvedAssignmentId = null;
         }
       } else if (assignment_id === undefined && currentAssignment) {
-        if (place_id === undefined || Number(resolvedPlaceId) === currentAssignment.place_id) {
+        // The editor cleared the old picker selection and the user opted in to
+        // scheduling the new date. Keep the old stop itself, not the booking's
+        // link to it. A regular omitted field still preserves the old link.
+        const optedInDayId = create_assignment === true ? resolveStopDayId() : null;
+        const schedulingDifferentDay = optedInDayId != null && optedInDayId !== currentAssignment.day_id;
+        if (!schedulingDifferentDay && (place_id === undefined || Number(resolvedPlaceId) === currentAssignment.place_id)) {
           resolvedAssignmentId = currentAssignment.id;
           resolvedPlaceId = currentAssignment.place_id;
           nextDayId = currentAssignment.day_id;
@@ -942,12 +958,9 @@ export class ReservationsService {
       // during an edit. `false` is an explicit user opt-out from the dialog;
       // omitted flags retain the server's backwards-compatible reuse behavior.
       if (!assignmentUnlinkRequested && resolvedAssignmentId == null && resolvedPlaceId != null && create_assignment !== false) {
-        const assignmentDayId = nextReservationTime
-          ? this.resolveDayIdFromTime(tripId, nextReservationTime, false)
-          : (nextDayId != null && this.assignments.dayExists(nextDayId, tripId) ? nextDayId : null);
         const ensured = this.ensureReservationAssignment(
           tripId,
-          assignmentDayId,
+          resolveStopDayId(),
           resolvedPlaceId,
           create_assignment === true,
         );
@@ -1003,7 +1016,7 @@ export class ReservationsService {
       status || null,
       type || null,
       resolvedAccId,
-      metadata !== undefined ? (metadata ? JSON.stringify(metadata) : null) : current.metadata,
+      nextMetadata !== undefined ? (nextMetadata ? JSON.stringify(nextMetadata) : null) : current.metadata,
       needs_review === undefined ? null : (needs_review ? 1 : 0),
       id
     );
@@ -1013,7 +1026,7 @@ export class ReservationsService {
     }
 
     // Sync check-in/out to accommodation if linked
-    const resolvedMeta = metadata !== undefined ? metadata : (current.metadata ? JSON.parse(current.metadata as string) : null);
+    const resolvedMeta = nextMetadata !== undefined ? nextMetadata : (current.metadata ? JSON.parse(current.metadata as string) : null);
     if (resolvedAccId && resolvedMeta) {
       const meta = (typeof resolvedMeta === 'string' ? JSON.parse(resolvedMeta) : resolvedMeta) as AccommodationTimesMeta;
       if (meta.check_in_time || meta.check_in_end_time || meta.check_out_time) {

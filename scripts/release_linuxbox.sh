@@ -10,6 +10,7 @@
 #
 # Options:
 #   --ref REF           branch, tag or sha to release (default: main, resolved against origin)
+#   --app-version VER   APP_VERSION build arg (default: checked-out package.json version)
 #   --build-only        stop after the smoke test; the live container is not touched
 #   --rebuild           build even if the image tag already exists (Docker's layer cache still applies)
 #   --no-cache          rebuild every layer from scratch; implies --rebuild (a real test of the memory cap)
@@ -27,10 +28,11 @@ usage() {
   else echo "see the header of scripts/release_linuxbox.sh"; fi
 }
 
-ref="main"; build_only=0; rebuild=0; no_cache=0; allow_migrations=0
+ref="main"; app_version=""; build_only=0; rebuild=0; no_cache=0; allow_migrations=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref) ref="${2:?--ref needs a value}"; shift 2 ;;
+    --app-version) app_version="${2:?--app-version needs a value}"; shift 2 ;;
     --build-only) build_only=1; shift ;;
     --rebuild) rebuild=1; shift ;;
     --no-cache) no_cache=1; rebuild=1; shift ;;
@@ -88,8 +90,9 @@ wait_healthy() { # port seconds container
 }
 
 run_trek() { # name image
+  # dumb-init runs as root and needs CAP_KILL to forward SIGTERM to non-root Node.
   docker run -d --name "$1" --network "$network" --restart unless-stopped \
-    --read-only --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+    --read-only --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add KILL \
     --security-opt no-new-privileges:true --tmpfs /tmp:noexec,nosuid,size=128m \
     -p "127.0.0.1:$host_port:3000" --env-file "$env_file" \
     -v "$app_dir/data:/app/data" -v "$app_dir/uploads:/app/uploads" -v "$vault_dir:/obsidian-vault:ro" ${vault_rw_mount[@]+"${vault_rw_mount[@]}"} \
@@ -150,7 +153,12 @@ short=${sha:0:8}
 git -C "$build_dir" checkout -q --detach "$sha"
 git -C "$build_dir" clean -fdxq
 tag="trek-fork:local-$short-lbx"
-log "releasing $short ($(git -C "$build_dir" log -1 --format=%s "$sha")) as $tag"
+if [[ -z "$app_version" ]]; then
+  app_version=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])' < "$build_dir/package.json") \
+    || die 'cannot read the release version from package.json'
+fi
+[[ "$app_version" =~ ^[A-Za-z0-9_.+-]{1,64}$ ]] || die 'invalid APP_VERSION'
+log "releasing $short ($(git -C "$build_dir" log -1 --format=%s "$sha")) as $tag (APP_VERSION=$app_version)"
 
 # Schema changes need a conscious yes: migrations run on the live database and cannot be reversed.
 prev_id=""; prev_tag=""; schema_changed=0
@@ -159,7 +167,8 @@ if docker inspect "$container" >/dev/null 2>&1; then
   prev_tag=$(docker inspect -f '{{.Config.Image}}' "$container")
   prev_sha=$(grep -oE 'local-[0-9a-f]{7,40}' <<<"$prev_tag" | head -1 | cut -d- -f2 || true)
   if [[ -z "$prev_sha" ]] || ! git -C "$build_dir" cat-file -e "$prev_sha^{commit}" 2>/dev/null \
-     || ! git -C "$build_dir" diff --quiet "$prev_sha" "$sha" -- server/src/db/migrations.ts server/src/db/schema.ts; then
+     || ! git -C "$build_dir" diff --quiet "$prev_sha" "$sha" -- \
+       server/src/db/migrations.ts server/src/db/schema.ts server/src/db/migrations/ server/src/db/entities/; then
     schema_changed=1
   fi
 fi
@@ -168,14 +177,19 @@ if ((schema_changed && ! allow_migrations)); then
 fi
 
 # ---- build -------------------------------------------------------------------------------------------
-if docker image inspect "$tag" >/dev/null 2>&1 && ((! rebuild)); then
+# The tag tracks the source commit, not version overrides. Do not serve a stale
+# APP_VERSION from a cached image, including images predating this label.
+version_label="io.trek.release.app-version"
+if ((! rebuild)) && built_version=$(docker image inspect -f '{{index .Config.Labels "io.trek.release.app-version"}}' "$tag" 2>/dev/null) \
+  && [[ "$built_version" == "$app_version" ]]; then
   log "image $tag already exists, reusing it (--rebuild to force)"
 else
   log "building $tag with the legacy builder, memory cap 3g, guard at ${guard_mb} MB"
   build_log="$HOME/trek-build-$short.log"
   build_extra=()
   ((no_cache)) && build_extra+=(--no-cache)
-  (cd "$build_dir" && DOCKER_BUILDKIT=0 docker build --memory=3g -t "$tag" ${build_extra[@]+"${build_extra[@]}"} .) >"$build_log" 2>&1 &
+  (cd "$build_dir" && DOCKER_BUILDKIT=0 docker build --memory=3g -t "$tag" --build-arg "APP_VERSION=$app_version" \
+    --label "$version_label=$app_version" ${build_extra[@]+"${build_extra[@]}"} .) >"$build_log" 2>&1 &
   build_pid=$!
   guard "$tag" & guard_pid=$!
   wait "$build_pid" || { tail -20 "$build_log" >&2; die "build failed (full log: $build_log)"; }

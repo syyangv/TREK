@@ -156,6 +156,9 @@ export class CalendarService {
       .prepare(
         `SELECT r.*, pl.lat AS place_lat, pl.lng AS place_lng,
                 sd.date AS stay_start_date, ed.date AS stay_end_date,
+                a.check_in AS stay_check_in, a.check_out AS stay_check_out,
+                (SELECT MIN(r2.id) FROM reservations r2
+                  WHERE r2.accommodation_id = a.id) AS stay_first_reservation_id,
                 rd.date AS day_date, red.date AS end_day_date
          FROM reservations r
          LEFT JOIN places pl ON r.place_id = pl.id
@@ -326,6 +329,16 @@ export class CalendarService {
       return t && isTime(t) ? t : null;
     };
 
+    // Per stay, the booking whose all-day block its two markers replace. Decided
+    // once here rather than twice, because the markers have to hand on exactly
+    // what the block they replaced would have said (#2136).
+    const stayCarriedByMarkers = new Map<number, any>();
+    for (const r of reservations) {
+      if (isTime(r.stay_check_in) && isTime(r.stay_check_out) && r.stay_first_reservation_id === r.id) {
+        stayCarriedByMarkers.set(Number(r.accommodation_id), r);
+      }
+    }
+
     // Build the DTSTART/DTEND lines for a reservation, or null when it has no
     // calendar-placeable time. Transports keep a per-side wall clock + IANA zone
     // on their endpoints, so consult a timed departure endpoint FIRST: transports
@@ -343,13 +356,27 @@ export class CalendarService {
       // nights it contains. DTEND is exclusive, so it is check-out plus one day.
       // Dropping that +1 hides the departure day; it is not a stray off-by-one
       // (#1869).
-      if (isDate(r.stay_start_date)) {
+      // Unless the stay records BOTH ends of its clock, in which case the two
+      // timed markers below already say everything the block would, and saying
+      // it twice buries a week of calendar under a bar nobody can act on
+      // (#2136). Knowing only one end still needs the block: it is the only
+      // thing carrying the other end's date.
+      //
+      // Only for the booking the markers actually stand in for, though. They are
+      // emitted once per stay and titled from its lowest-id reservation, so a
+      // second room on the same stay is represented by nothing else and keeps
+      // its block.
+      const markersCover = stayCarriedByMarkers.get(Number(r.accommodation_id)) === r;
+      if (isDate(r.stay_start_date) && !markersCover) {
         const lastDay = isDate(r.stay_end_date) && r.stay_end_date >= r.stay_start_date
           ? r.stay_end_date
           : r.stay_start_date;
         return `DTSTART;VALUE=DATE:${fmtDate(r.stay_start_date)}\r\n` +
           `DTEND;VALUE=DATE:${fmtDate(addDays(lastDay, 1))}\r\n`;
       }
+      // A fully timed stay is carried by its markers alone, so the booking row
+      // itself has nothing left to place.
+      if (isDate(r.stay_start_date)) return null;
 
       const eps = endpointsMap.get(r.id);
       const ordered = eps && eps.length > 0 ? [...eps].sort((a, b) => a.sequence - b.sequence) : null;
@@ -435,7 +462,10 @@ export class CalendarService {
       car: { start: 'Pickup', end: 'Drop-off' },
       parking: { start: 'Drop-off', end: 'Pickup' },
     };
-    /** How long a hand-over reads as. Zero-length events collapse in most clients. */
+    /**
+     * How long a hand-over — and a check-in/check-out marker without an
+     * until-clock — reads as. Zero-length events collapse in most clients.
+     */
     const HANDOVER_MINUTES = 60;
 
     const plusMinutes = (date: string, time: string, minutes: number): { date: string; time: string } => {
@@ -585,6 +615,14 @@ export class CalendarService {
       const zone = resolveTimeZone(stay.place_lat, stay.place_lng);
       // No end day (the day row was removed) → check out on the arrival day.
       const checkOutDate = isDate(stay.end_date) ? stay.end_date : stay.start_date;
+      // Where these markers ARE the booking, they inherit what its block used to
+      // carry: confirmation number, notes, and (for a stay whose place holds no
+      // address) the booking's own location. Otherwise the block still says all
+      // of that, and repeating it would change a feed that already went out: the
+      // same rule the hand-overs follow (#2068, #2136).
+      const booking = stayCarriedByMarkers.get(stay.id);
+      const desc = booking ? describeReservation(booking) : '';
+      const address = stay.place_address || (booking ? booking.location : null);
 
       const marker = (
         kind: 'checkin' | 'checkout',
@@ -596,9 +634,28 @@ export class CalendarService {
         const ref = `${date}T00:00`;
         let ev = `BEGIN:VEVENT\r\nUID:${uid(stay.id, kind)}\r\nDTSTAMP:${now}\r\n`;
         ev += dtLine('DTSTART', time, zone, ref);
-        if (isTime(endTime)) ev += dtLine('DTEND', endTime!, zone, ref);
+        if (isTime(endTime)) {
+          // An until-clock that is not later than the check-in is a late-arrival
+          // window running past midnight ("22:00 to 02:00"): nothing on the way
+          // in orders the two, and emitting it as recorded puts the DTEND before
+          // the DTSTART, which clients drop outright. Since the stay lost its
+          // all-day block there is nothing left to fall back on, so the window
+          // ends on the following day (#2136).
+          const endDate = endTime!.slice(0, 5) <= time.slice(0, 5) ? addDays(date, 1) : date;
+          ev += dtLine('DTEND', endTime!, zone, `${endDate}T00:00`);
+        } else {
+          // No recorded end → the same default hour the hand-overs read as.
+          // Without a DTEND the marker is a zero-length point, and since a fully
+          // timed stay is represented by nothing else, several clients rendered
+          // the whole booking as clutter or hid it outright (#2136). plusMinutes
+          // carries the date across midnight, so a late check-out ends on the
+          // following day instead of before it started.
+          const stop = plusMinutes(date, time, HANDOVER_MINUTES);
+          ev += dtLine('DTEND', stop.time, zone, `${stop.date}T00:00`);
+        }
         ev += `SUMMARY:${esc(summary)}\r\n`;
-        if (stay.place_address) ev += `LOCATION:${esc(stay.place_address)}\r\n`;
+        if (desc) ev += `DESCRIPTION:${esc(desc)}\r\n`;
+        if (address) ev += `LOCATION:${esc(address)}\r\n`;
         ev += `END:VEVENT\r\n`;
         events.push(ev);
       };
@@ -671,7 +728,9 @@ export class CalendarService {
     const timezones = new Map<string, string>();
     for (const [zone, yyyymmdd] of usedZones) timezones.set(zone, buildVTimezone(zone, yyyymmdd));
 
-    const safeFilename = (trip.title || 'trek-trip').replace(/["\r\n]/g, '').replace(/[^\w\s.-]/g, '_');
+    // \w + space/tab, not \s: JS \s admits U+3000 and friends — codepoints
+    // Node's header validation refuses, so they 500'd the export (#2165).
+    const safeFilename = (trip.title || 'trek-trip').replace(/["\r\n]/g, '').replace(/[^\w \t.-]/g, '_');
     return {
       calName: esc(trip.title || 'TREK Trip'),
       filename: `${safeFilename}.ics`,

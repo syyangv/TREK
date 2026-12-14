@@ -5,7 +5,13 @@ import { useSettingsStore } from '../store/settingsStore';
 import type { TripStoreState } from '../store/tripStore';
 import { useTripStore } from '../store/tripStore';
 import type { Accommodation, RouteResult, RouteSegment, RouteVia } from '../types';
-import { getMergedItems, getTransportForDay, getTransportRouteEndpoints, isCarrierTransport } from '../utils/dayMerge';
+import {
+  getMergedItems,
+  getTransportForDay,
+  getTransportRouteEndpoints,
+  hasCarrierEndpointOnDay,
+  isCarrierTransport,
+} from '../utils/dayMerge';
 import { getDayBookendHotels, shouldDrawEveningLeg, shouldDrawMorningLeg, type CarrierEdge } from '../utils/dayOrder';
 import { withinDriveRange } from '../utils/geo';
 
@@ -244,11 +250,14 @@ export function useRouteCalculation(
       const lastStop = [...entries].reverse().find(contributes);
       const edgeInfo = (e: Entry | undefined, side: 'first' | 'last') => {
         if (!e) return undefined;
-        if (e.kind === 'place') return { isPlace: true, time: e.time };
+        if (e.kind === 'place') return { isPlace: true, time: e.time, lat: e.lat, lng: e.lng };
         const role: CarrierEdge =
           side === 'first' ? (e.from ? 'departure' : 'arrival') : e.to ? 'arrival' : 'departure';
         return { isPlace: false, time: null, carrierEdge: e.carrier ? role : null };
       };
+      // A carrier with a located endpoint makes the no-time bookend default
+      // respect the check-in destination and check-out origin (#2157).
+      const dayHasCarrier = dayTransports.some((r) => hasCarrierEndpointOnDay(r, dayId));
       const firstWay = flatPts[0];
       const lastWay = flatPts[flatPts.length - 1];
       const morningHotel = hotelPt(bookends?.morning);
@@ -258,12 +267,12 @@ export function useRouteCalculation(
       const drawMorning =
         !!bookends &&
         !!day &&
-        shouldDrawMorningLeg(bookends, day, edgeInfo(firstStop, 'first')) &&
+        shouldDrawMorningLeg(bookends, day, edgeInfo(firstStop, 'first'), dayHasCarrier) &&
         (!morningHotel || !firstWay || firstWay.isPlace || withinDriveRange(morningHotel, firstWay));
       const drawEvening =
         !!bookends &&
         !!day &&
-        shouldDrawEveningLeg(bookends, day, edgeInfo(lastStop, 'last')) &&
+        shouldDrawEveningLeg(bookends, day, edgeInfo(lastStop, 'last'), dayHasCarrier) &&
         (!eveningHotel || !lastWay || lastWay.isPlace || withinDriveRange(eveningHotel, lastWay));
       const runsWithHotel: RunPoint[][] = withHotelBookends(
         runs,

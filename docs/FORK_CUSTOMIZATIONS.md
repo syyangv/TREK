@@ -26,6 +26,33 @@ Compose validation, and Helm lint passed for the PR. Production deployment and
 private-instance acceptance remain deliberately unchecked until the PR is
 merged and released.
 
+## v4.2.1 Phase 1 sync preservation record
+
+Integrates upstream tag `v4.2.1` (`515398f8e`) on top of the existing
+v4.1.x fork. This is still the SQLite application; v5 and its storage
+migration are not part of this sync.
+
+- Keep the published fork migration slots unchanged and append the five new
+  v4.2.1 steps. Retain the boot-time schema-drift gate and verify upgrades from
+  the fork's prior schema with isolated SQLite fixtures.
+- Keep assignment links canonical and distinct from a booking's optional
+  request to add a day stop: explicit null unlinks, an explicit assignment
+  overrides the flag, and opt-in without an assignment leaves the field
+  absent so the server can resolve the exact booking day.
+- Keep `registerType: 'prompt'` and let `UpdateBanner` own activation. The
+  version marker can be validated and stored without reloading, unregistering
+  workers, or clearing caches. Raster/vector prefetch can widen low-zoom
+  coverage without changing the fork's cache names or writing completion
+  state when the worker/cache is unavailable.
+- Keep Places text in English at the client API boundary; do not add an
+  outbound dependency on upstream-hosted TREK Places or telemetry services.
+- Linuxbox's manual release detects schema changes in either the legacy
+  `migrations.ts`/`schema.ts` or the future `migrations/`/`entities/` paths.
+  `APP_VERSION` defaults to the selected source's package version
+  (`--app-version` overrides it), and the hardened run grants `KILL` so
+  `dumb-init` can signal Node on shutdown. Production acceptance still
+  requires a separately authorized release.
+
 ## Deployment and release isolation
 
 - Workflows must remain scoped to `syyangv/TREK`, not `liketrek/TREK` or another

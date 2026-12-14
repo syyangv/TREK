@@ -1,4 +1,4 @@
-// FE-PLANNER-RESMODAL-001 to FE-PLANNER-RESMODAL-093
+// FE-PLANNER-RESMODAL-001 to FE-PLANNER-RESMODAL-098
 import { render, screen, waitFor, fireEvent, within } from '../../../tests/helpers/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -1440,7 +1440,7 @@ describe('ReservationModal', () => {
 
   // #2107 — a booking that lasts a whole day has no clock to compare, and filling the
   // missing one with midnight made the comparison read as inverted.
-  it('FE-PLANNER-RESMODAL-089: the same start and end date with no times is accepted', async () => {
+  it('FE-PLANNER-RESMODAL-094: the same start and end date with no times is accepted', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<ReservationModal {...defaultProps} onSave={onSave} days={reviewDays()} />);
 
@@ -1454,7 +1454,7 @@ describe('ReservationModal', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
   });
 
-  it('FE-PLANNER-RESMODAL-090: an all-day booking is saved as bare dates on both ends', async () => {
+  it('FE-PLANNER-RESMODAL-095: an all-day booking is saved as bare dates on both ends', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(<ReservationModal {...defaultProps} onSave={onSave} days={reviewDays()} />);
 
@@ -1471,7 +1471,7 @@ describe('ReservationModal', () => {
     ));
   });
 
-  it('FE-PLANNER-RESMODAL-091: an end date before the start is still refused without times', async () => {
+  it('FE-PLANNER-RESMODAL-096: an end date before the start is still refused without times', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const addToast = vi.fn();
     window.__addToast = addToast;
@@ -1488,7 +1488,7 @@ describe('ReservationModal', () => {
     delete window.__addToast;
   });
 
-  it('FE-PLANNER-RESMODAL-092: a stored booking whose end is a bare date on the start day stays editable', async () => {
+  it('FE-PLANNER-RESMODAL-097: a stored booking whose end is a bare date on the start day stays editable', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     // The shape the booking import and the mobile sheet both write. Nothing is typed
     // here: the row alone used to leave the save button dead.
@@ -1503,7 +1503,7 @@ describe('ReservationModal', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
   });
 
-  it('FE-PLANNER-RESMODAL-093: switching to hotel clears a date error the hidden panel cannot explain', async () => {
+  it('FE-PLANNER-RESMODAL-098: switching to hotel clears a date error the hidden panel cannot explain', async () => {
     render(<ReservationModal {...defaultProps} days={reviewDays()} />);
 
     await userEvent.type(screen.getByPlaceholderText(/e\.g\. Lufthansa/i), 'Switched');
@@ -1611,9 +1611,11 @@ describe('ReservationModal', () => {
     });
 
     it('FE-PLANNER-RESMODAL-093: editing a place-linked booking can repair a missing day stop', async () => {
+      const onSave = vi.fn().mockResolvedValue(undefined);
       render(
         <ReservationModal
           {...defaultProps}
+          onSave={onSave}
           days={[day7]}
           places={[tennis]}
           reservation={buildReservation({ id: 10, place_id: 24, day_id: 7, reservation_time: '2026-08-28T16:30' })}
@@ -1621,6 +1623,12 @@ describe('ReservationModal', () => {
       );
 
       expect(screen.getByLabelText(/Also add this place to Day 7/i)).toBeChecked();
+      await userEvent.click(screen.getByRole('button', { name: /^Update$/i }));
+      await waitFor(() => expect(onSave).toHaveBeenCalled());
+      const saved = onSave.mock.calls[0][0];
+      expect(saved).toMatchObject({ place_id: 24, create_assignment: true, metadata: {} });
+      expect(saved).not.toHaveProperty('assignment_id');
+      expect(saved).not.toHaveProperty('endpoints');
     });
   });
 });
