@@ -143,20 +143,27 @@ export class GoogleCalendarRepository {
       .execute('UPDATE reservations SET metadata = ? WHERE id = ?', [metadata, reservationId]);
   }
 
-  /** Every reservation of an unarchived trip that is current or upcoming, for the bulk backfill. */
+  /**
+   * Every reservation of an unarchived trip that is current or upcoming, for the
+   * bulk backfill. The one-day grace window is a bound UTC date computed here:
+   * `date('now', …)` is SQLite-only, and the column is text on both engines, so
+   * a `YYYY-MM-DD` parameter compares correctly without a dialect function.
+   */
   async listUpcoming(): Promise<Array<{ id: number; trip_id: number; title: string }>> {
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     return (await this.em.getConnection().execute(
       `SELECT r.id, r.trip_id, r.title
          FROM reservations r
          JOIN trips t ON r.trip_id = t.id
         WHERE t.is_archived = 0
           AND (
-            r.reservation_time >= date('now', '-1 day')
-            OR r.reservation_end_time >= date('now', '-1 day')
-            OR t.end_date >= date('now', '-1 day')
+            r.reservation_time >= ?
+            OR r.reservation_end_time >= ?
+            OR t.end_date >= ?
             OR t.end_date IS NULL
           )
         ORDER BY r.reservation_time ASC, r.id ASC`,
+      [since, since, since],
     )) as Array<{ id: number; trip_id: number; title: string }>;
   }
 }

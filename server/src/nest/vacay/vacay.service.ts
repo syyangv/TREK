@@ -1172,12 +1172,20 @@ export class VacayService {
     }
     // Removing a stray entry on a blocked day stays possible; keeping one there does not.
     if (weekendBlocked) return { error: 'weekend_blocked' };
-    if (isWholeDay && !wasWholeDay && (await this.leavePlanFull(plan, userId, date))) return { error: 'plan_full' };
-    const opened = await this.uow.transactional(async () => {
+    // The allowance is read inside the same transaction that writes the entry: a
+    // check read outside it could pass twice for two concurrent clicks, and both
+    // would claim the last day. `uow.transactional` also takes the engine's write
+    // lock on Postgres, so the read is never raced by another write.
+    const claim = await this.uow.transactional(async () => {
+      if (isWholeDay && !wasWholeDay && (await this.leavePlanFull(plan, userId, date))) {
+        return { error: 'plan_full' as const };
+      }
       if (existing) await this.entries.updateFractionKind(existing.id, frac, knd);
       else await this.entries.insertEntry(planId, userId, date, '', frac, knd);
-      return this.ensureYearOf(planId, userId, date);
+      return { opened: await this.ensureYearOf(planId, userId, date) };
     });
+    if ('error' in claim) return { error: claim.error };
+    const opened = claim.opened;
     if (opened) await this.notifyPlanUsers(planId, socketId, 'vacay:settings');
     await this.notifyPlanUsers(planId, socketId);
     this.mirrorToLeavePlan(plan, userId, date, wasWholeDay, isWholeDay);

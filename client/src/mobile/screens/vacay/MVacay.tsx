@@ -156,7 +156,13 @@ export default function MVacay() {
           >
             <ChevronLeft size={17} strokeWidth={2.2} />
           </button>
-          <span className="text-body font-extrabold tabular-nums">{v.selectedYear}</span>
+          <span
+            className="flex items-center gap-1 text-body font-extrabold tabular-nums"
+            title={`${v.vacationPlan} ${t('vacay.companyHolidays')}`}
+          >
+            <span>{v.selectedYear}</span>
+            <span className="text-caption font-bold text-m-muted">· {v.vacationPlan}</span>
+          </span>
           <button
             type="button"
             onClick={v.nextYear}

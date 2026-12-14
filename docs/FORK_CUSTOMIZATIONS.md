@@ -75,25 +75,30 @@ The fork's patch set was replayed on top; the three legacy modules stay deleted.
 - **Vacay / Obsidian** reads its vault path from `app-config`
   (`OBSIDIAN_VAULT_PATH`, `OBSIDIAN_DAILY_NOTES_FOLDER`,
   `OBSIDIAN_DAILY_NOTES_FORMAT`, `OBSIDIAN_VAULT_WRITE_ENABLED`) instead of the
-  retired `src/config` constants. The daily-note `假期` authority,
-  `请假计划.md` plan import, PTO/公共假期/病假 colours, the beside-year count
-  excluding 病假, `plan_full` (409 / MCP message), and the database-only
-  `getEntries` read are unchanged; reconciliation still runs only through
+  retired `src/config` constants. The writer is opt-in: it stays inert unless
+  `OBSIDIAN_VAULT_WRITE_ENABLED` is truthy and a vault path is set, and a vault
+  failure is logged without failing or undoing the saved TREK change. The
+  daily-note `假期` authority, `请假计划.md` plan import, PTO/公共假期/病假
+  colours, the beside-year count excluding 病假 (desktop and mobile),
+  `plan_full` (409 / MCP message) and the database-only `getEntries` read are
+  unchanged; the allowance is now checked inside the same write transaction as
+  the entry, so concurrent clicks cannot both claim the last day.
+  Reconciliation still runs only through
   `POST /api/addons/vacay/entries/sync-obsidian/:year`.
 
 ### UX and policy choices resolved in this sync
 
 | Area | Choice |
 | --- | --- |
-| PWA updates | Keep `registerType: 'prompt'`, the Workbox `UpdateBanner` and upstream's `NewVersionNotice` side by side, both above `OfflineBanner`. App-config version handling stores the marker but never reloads, unregisters a worker or clears a cache (upstream's `reconcileAppVersion` is deliberately not called). |
+| PWA updates | Keep `registerType: 'prompt'`, the Workbox `UpdateBanner` and upstream's `NewVersionNotice` side by side. Both render inside one bottom-anchored notice stack in `App.tsx`, above the `OfflineBanner` pill, so they stack instead of overlapping when both are visible. App-config version handling stores the marker but never reloads, unregisters a worker or clears a cache (upstream's `reconcileAppVersion` is deliberately not called). |
 | Places content | `mapsApi` forces `lang=en` at the client boundary (`MAPS_CONTENT_LANGUAGE`), so location names/details do not follow the UI language, while plugin search still receives the English locale. |
-| Packing default view | Every entry point starts in `personal` (upstream defaults to `common`); solo gating: only a *resolved* solo roster hides the view pills, per-item sharing, contributor badges and category sharing/assignee controls. An unresolved roster keeps the shared UI. |
+| Packing default view | The standalone panel and the desktop planner's Lists tab start in `personal` (upstream defaults to `common`), and the desktop passes the planner's `rosterState`/`tripMembers` down instead of letting the panel refetch. The phone tab starts on the shared list when companions are possible (Phase 1 behaviour) and on the single personal view once the roster resolves to solo. Solo gating: only a *resolved* solo roster hides the view pills, per-item sharing, contributor badges and category sharing/assignee controls, and shows the whole list (both tiers) as one. An unresolved roster keeps the shared UI. |
 | Packing templates | The fork's scope tiers + 409 `TEMPLATE_EXISTS` + confirmed overwrite survive on upstream's name dialog: the header saves what the view shows, a category's menu saves that one list, and "replace" reuses the template's id inside one transaction. |
 | Mobile plan times | Rows and the up-next card show the complete start/end range. An explicit planned slot wins; without one, a reservation-linked stop borrows that booking's range (`getAssignmentTimeRange`, now also used by `findUpNext`). The row clock opens the shared `TimeSlotModal`; saves go through the assignment-time endpoint and refresh the day. |
 | Solo trip | `rosterState` (`loading` / `solo` / `collaborative`) is derived in the planner and published on the trip; an unresolved roster is loading, collaboration tab/traveler filters only appear for a resolved collaborative roster, and a saved `collab` tab is evicted to `plan` once solo resolves. |
 | i18n | Fifteen fork-only strings (update banner, time slot, memories scopes, template replacement, English-only Places hint, day-stop checkbox, todo start date, vacay PTO/sick/plan-full) ship with English fallbacks in every locale, held at `shared/scripts/i18n-untranslated-baseline.json`. `packing.viewPersonal` / `packing.cloneToMine` keep the fork's 个人清单 / 复制到个人清单 wording; parity stays strict. |
 | Design tokens / RTL | Fork surfaces enter upstream's new `theme:lint` and `lint:rtl` ratchets clean instead of raising them: the Vacay page is upstream's token-based composition (`ConfirmDialog`, `FusionRequestDialog`, `HelpAnchor`, legend marks) with only the fork's beside-the-year plan count and the per-note Obsidian legend entries re-added, and calendar fills, booking time slots and the PWA update banner use token utilities, logical sides and the layering steps. The three fixed Obsidian category colours (PTO / 公共假期 / 病假) are the only `theme-lint-disable` markers, since the note name is their identity; the entry is recorded in `theme-disable-baseline.json`. |
-| Workflows | The fork release pipeline is retained wholesale (syyangv/TREK guards, `thvysy44/trek-fork`, candidate digest, immutable release + promotion). Upstream's `test.yml` / `lint-prettier.yml` stay deleted in favour of `ci.yml`; upstream's native-app and registration-dialect workflows are kept, guarded to upstream's repository. |
+| Workflows | The fork release pipeline is retained wholesale (syyangv/TREK guards, `thvysy44/trek-fork`, candidate digest, immutable release + promotion). Upstream's `test.yml` / `lint-prettier.yml` stay deleted in favour of `ci.yml`. Upstream's native workflows are kept as-is: `native.yml` builds only on manual dispatch or a native-shell pull request, and `native-release.yml` publishes only in upstream's `liketrek/TREK` repository (its jobs also require the `NATIVE_RELEASE_ANDROID` variable). `registration-dialect.yml` is a reusable `workflow_call` method used by the fork's image workflows, not a scheduled job of its own. |
 
 ## v4.2.1 Phase 1 sync preservation record
 

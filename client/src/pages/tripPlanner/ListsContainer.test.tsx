@@ -40,8 +40,25 @@ function seed({ role = 'user', packingPermission }: { role?: 'user' | 'admin'; p
   seedStore(usePermissionsStore, { permissions: packingPermission ? { packing_edit: packingPermission } : {} })
 }
 
-function renderLists(packing = [buildPackingItem(), buildPackingItem()], todos = [buildTodoItem()]) {
-  return render(<ListsContainer tripId={TRIP_ID} packingItems={packing} todoItems={todos} />)
+const COMPANIONS = [
+  { id: 1, username: 'owner' },
+  { id: 2, username: 'mate' },
+]
+
+function renderLists(
+  packing = [buildPackingItem(), buildPackingItem()],
+  todos = [buildTodoItem()],
+  rosterState: 'loading' | 'solo' | 'collaborative' = 'collaborative'
+) {
+  return render(
+    <ListsContainer
+      tripId={TRIP_ID}
+      packingItems={packing}
+      todoItems={todos}
+      tripMembers={rosterState === 'solo' ? COMPANIONS.slice(0, 1) : COMPANIONS}
+      rosterState={rosterState}
+    />
+  )
 }
 
 beforeEach(() => {
@@ -60,7 +77,8 @@ describe('ListsContainer', () => {
     expect(screen.getByRole('button', { name: /Packing List\s*2/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /To-Do\s*1/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add list' })).toBeInTheDocument()
-    expect(await loaded('packingPanel')).toMatchObject({ tripId: TRIP_ID, inlineHeader: false, view: 'common' })
+    // Fork policy: an entry point opens on the current user's list.
+    expect(await loaded('packingPanel')).toMatchObject({ tripId: TRIP_ID, inlineHeader: false, view: 'personal' })
     expect(captured.todoPanel).toBeUndefined()
   })
 
@@ -119,11 +137,11 @@ describe('ListsContainer', () => {
     seed()
     renderLists([buildPackingItem({ checked: 1 }), buildPackingItem({ is_private: 1, checked: 1 }), buildPackingItem({ is_private: 1 })])
     const panel = await loaded<{ onViewChange: (v: string) => void }>('packingPanel')
-    expect(captured.listsMenu).toMatchObject({ tripId: TRIP_ID, view: 'common', packedCount: 1 })
+    expect(captured.listsMenu).toMatchObject({ tripId: TRIP_ID, view: 'personal', packedCount: 1 })
 
-    act(() => { panel.onViewChange('personal') })
-    expect(captured.listsMenu).toMatchObject({ view: 'personal', packedCount: 1 })
-    expect(captured.packingPanel).toMatchObject({ view: 'personal' })
+    act(() => { panel.onViewChange('common') })
+    expect(captured.listsMenu).toMatchObject({ view: 'common', packedCount: 1 })
+    expect(captured.packingPanel).toMatchObject({ view: 'common' })
   })
 
   it('FE-PAGE-PLANNER-LISTS-007: order, hiding packed items, the clean-up and the bags reach the panel from the menu', async () => {

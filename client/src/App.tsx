@@ -503,8 +503,16 @@ export default function App() {
         </ErrorBoundary>
       )}
       <ErrorBoundary boundaryId="widget:offline-banner" fallback={null}><OfflineBanner /></ErrorBoundary>
-      <ErrorBoundary boundaryId="widget:update" fallback={null}><UpdateBanner /></ErrorBoundary>
-      <ErrorBoundary boundaryId="widget:new-version" fallback={null}><NewVersionNotice /></ErrorBoundary>
+      {/* The two release notices share one bottom-anchored stack, 56px over the
+          nav and above the OfflineBanner pill (16px): whichever are visible, they
+          stack instead of covering each other. */}
+      <div
+        className="fixed inset-x-4 flex flex-col gap-2"
+        style={{ bottom: 'calc(var(--bottom-nav-h) + 56px)', zIndex: 'var(--z-notice)' }}
+      >
+        <ErrorBoundary boundaryId="widget:new-version" fallback={null}><NewVersionNotice /></ErrorBoundary>
+        <ErrorBoundary boundaryId="widget:update" fallback={null}><UpdateBanner /></ErrorBoundary>
+      </div>
       {/* One boundary for all route chunks, above <Routes> so it stays mounted
           across navigations. react-router runs location updates inside a transition,
           so a mounted boundary keeps the current page on screen instead of flashing

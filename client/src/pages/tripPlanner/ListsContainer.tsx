@@ -1,30 +1,51 @@
 import React, { useState } from 'react'
 import { PackageCheck, ListTodo, ListPlus, Plus } from 'lucide-react'
 import PackingListsMenu from '../../components/Packing/PackingListsMenu'
-import { usePackingSortPreference } from '../../components/Packing/usePackingListPanel'
+import { usePackingSortPreference, type TripMember } from '../../components/Packing/usePackingListPanel'
 import { packingProgress, packingViewItems } from '../../components/Packing/packingListModel'
 import { useTranslation } from '../../i18n'
 import { useAuthStore } from '../../store/authStore'
 import { useTripStore } from '../../store/tripStore'
 import { useCanDo } from '../../store/permissionsStore'
 import { useListsSubTab } from '../../hooks/useListsSubTab'
+import { packingHasCompanions } from '../../components/Packing/packingListModel'
+import type { TripRosterState } from '../../utils/tripRosterState'
 import type { PackingItem, TodoItem } from '../../types'
 import { PackingListPanel, TodoListPanel } from './plannerLazy'
 import { LazyPanel } from './LazyPanel'
 
-export function ListsContainer({ tripId, packingItems, todoItems }: Readonly<{ tripId: number; packingItems: PackingItem[]; todoItems: TodoItem[] }>) {
+export function ListsContainer({
+  tripId,
+  packingItems,
+  todoItems,
+  tripMembers,
+  rosterState,
+}: Readonly<{
+  tripId: number
+  packingItems: PackingItem[]
+  todoItems: TodoItem[]
+  /** The page-level roster, so the panel never has to fetch its own or guess solo. */
+  tripMembers: TripMember[]
+  rosterState: TripRosterState
+}>) {
   const [subTab, setSubTabPersist] = useListsSubTab(tripId)
   const [importPackingSignal, setImportPackingSignal] = useState(0)
   const [addCategorySignal, setAddCategorySignal] = useState(0)
   const [saveTemplateSignal, setSaveTemplateSignal] = useState(0)
   const [addTodoSignal, setAddTodoSignal] = useState(0)
-  const [packingView, setPackingView] = useState<'common' | 'personal'>('common')
+  // Fork policy: an entry point opens on the current user's list, not the shared
+  // pool, and the chosen view is deliberately not persisted.
+  const [packingView, setPackingView] = useState<'common' | 'personal'>('personal')
   // The Lists menu sets these; the panel below reads them.
   const [packingSort, setPackingSort] = usePackingSortPreference()
   const [hideDone, setHideDone] = useState(false)
   const [clearCheckedSignal, setClearCheckedSignal] = useState(0)
   const [openBagsSignal, setOpenBagsSignal] = useState(0)
-  const packedInView = packingProgress(packingViewItems(packingItems, packingView)).checked
+  // Without companions the split is meaningless: one list and no sharing UI.
+  // A loading roster keeps the shared UI it had.
+  const hasCompanions = packingHasCompanions(rosterState)
+  const activeView: 'common' | 'personal' = hasCompanions ? packingView : 'personal'
+  const packedInView = packingProgress(packingViewItems(packingItems, activeView)).checked
   const { t } = useTranslation()
   const isAdmin = useAuthStore(s => s.user?.role === 'admin')
   const trip = useTripStore(s => s.trip)
@@ -93,7 +114,7 @@ export function ListsContainer({ tripId, packingItems, todoItems }: Readonly<{ t
                   </button>
                 )}
                 <PackingListsMenu
-                  tripId={tripId} view={packingView} canEdit={canEditPacking} isAdmin={isAdmin}
+                  tripId={tripId} view={activeView} canEdit={canEditPacking} isAdmin={isAdmin}
                   hasItems={packingItems.length > 0} packedCount={packedInView}
                   sort={packingSort} onSortChange={setPackingSort} hideDone={hideDone} onHideDoneChange={setHideDone}
                   onImport={() => setImportPackingSignal(s => s + 1)} onSaveTemplate={() => setSaveTemplateSignal(s => s + 1)}
@@ -125,7 +146,8 @@ export function ListsContainer({ tripId, packingItems, todoItems }: Readonly<{ t
         {subTab === 'packing' && (
           <LazyPanel id="packing">
             <PackingListPanel tripId={tripId} items={packingItems} openImportSignal={importPackingSignal} addCategorySignal={addCategorySignal} saveTemplateSignal={saveTemplateSignal} inlineHeader={false} view={packingView} onViewChange={setPackingView}
-              sort={packingSort} hideDone={hideDone} clearCheckedSignal={clearCheckedSignal} openBagsSignal={openBagsSignal} />
+              sort={packingSort} hideDone={hideDone} clearCheckedSignal={clearCheckedSignal} openBagsSignal={openBagsSignal}
+              tripMembers={tripMembers} rosterState={rosterState} />
           </LazyPanel>
         )}
         {subTab === 'todo' && (

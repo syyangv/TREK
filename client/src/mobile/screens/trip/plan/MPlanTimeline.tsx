@@ -471,7 +471,7 @@ function PlanDayPage({
                           drag={dragFor(row)}
                           onOpen={() => openPlace(row.assignment)}
                           onActions={() => setRowMenu({ key: row.key, open: true })}
-                          onTimeSlot={chrome.editing ? () => tl.openTimeSlot(row.assignment) : undefined}
+                          onTimeSlot={canEdit ? () => tl.openTimeSlot(row.assignment) : undefined}
                           overrun={planner.toursEnabled ? tl.tourOverrun(row.item) : null}
                         />
                         {dayScheduleFor('assignment', row.assignment.id)}

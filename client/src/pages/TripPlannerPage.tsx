@@ -72,7 +72,7 @@ function TripPlannerPageDesktop(): React.ReactElement | null {
     overviewActive, tripOverview, overviewShown,
     dawarichEnabled, dawarichTrailShown, toggleDawarichTrail, dawarichTrail, dawarichHiddenDates,
     followTrack, roadtripViaCounts,
-    allowedFileTypes, tripMembers, setTripMembers, refreshMembers, loadAccommodations,
+    allowedFileTypes, tripMembers, rosterState, setTripMembers, refreshMembers, loadAccommodations,
     TRANSPORT_TYPES, TRIP_TABS, activeTab, setActiveTab, handleTabChange, planMapKept, tourMapKept, tourStageClass,
     leftWidth, rightWidth,
     leftHidden, rightHidden, toggleLeft, toggleRight,
@@ -739,7 +739,7 @@ function TripPlannerPageDesktop(): React.ReactElement | null {
 
         {activeTab === 'listen' && (
           <div className="trek-desktop-panel" style={{ height: '100%', overflowY: 'auto', overscrollBehavior: 'contain', width: '100%', paddingBottom: 'var(--bottom-nav-h)' }}>
-            <ListsContainer tripId={tripId} packingItems={packingItems} todoItems={todoItems} />
+            <ListsContainer tripId={tripId} packingItems={packingItems} todoItems={todoItems} tripMembers={tripMembers} rosterState={rosterState} />
           </div>
         )}
 

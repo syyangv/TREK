@@ -52,7 +52,7 @@
   "components/Layout/InAppNotificationBell.tsx": 3,
   "components/Layout/MobileTopBar.tsx": 51,
   "components/Layout/Navbar.tsx": 17,
-  "components/Layout/NewVersionNotice.tsx": 3,
+  "components/Layout/NewVersionNotice.tsx": 2,
   "components/Layout/OfflineBanner.tsx": 2,
   "components/Layout/PageSidebar.tsx": 3,
   "components/Map/LocationButton.tsx": 1,

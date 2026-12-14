@@ -94,13 +94,13 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
   // Fork invariant: an unresolved roster is loading, not a solo trip.
   const hasCompanions = packingHasCompanions(planner.rosterState);
 
-  // The page decides the split: only a resolved collaborative roster has two
-  // lists. Without one the phone keeps upstream's single (common) list.
-  const splitViews = planner.rosterState === 'collaborative';
-  // Fork policy: every packing-list entry point starts in the current user's list.
-  const [view, setView] = useState<PackingView>(splitViews ? 'personal' : 'common');
+  // A roster with companions keeps the two-list switch (starting on the shared
+  // list, like Phase 1); a loaded solo trip shows one list with no sharing UI,
+  // and a loading roster keeps the shared UI it had.
+  const [view, setView] = useState<PackingView>('common');
+  const activeView: PackingView = hasCompanions ? view : 'personal';
   const [creatingCategory, setCreatingCategory] = useState(false);
-  const packingExport = usePackingExport(tripId, view);
+  const packingExport = usePackingExport(tripId, activeView);
   const [hideDone, setHideDone] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [actionView, setActionView] = useState<ActionView>('menu');
@@ -121,7 +121,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
     usePackingBags({ tripId, bagTrackingEnabled, t, toast });
   const { templates, applyTemplate, saveTemplateName, setSaveTemplateName, saveAsTemplate } = usePackingTemplates({
     tripId,
-    view,
+    view: activeView,
     t,
     toast,
     onApplied: closeActions,
@@ -134,7 +134,12 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
   });
 
   const defaultCategory = t('packing.defaultCategory');
-  const viewItems = useMemo(() => packingViewItems(items, view), [items, view]);
+  // A solo roster shows the whole list (both tiers are one list); a loading or
+  // collaborative one splits by the active view.
+  const viewItems = useMemo(
+    () => (hasCompanions ? packingViewItems(items, activeView) : items),
+    [items, activeView, hasCompanions]
+  );
   const categoryOrder = useMemo(() => packingCategoryOrder(viewItems, defaultCategory), [viewItems, defaultCategory]);
   const allGroups = useMemo(() => groupPackingItems(viewItems, 'all', defaultCategory), [viewItems, defaultCategory]);
   const groups = allGroups
@@ -162,7 +167,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
     tripId,
     items,
     visibleItems: viewItems,
-    view,
+    view: activeView,
     currentUserId,
     categories: categoryOrder,
     defaultCategory,
@@ -176,7 +181,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
   const categorySharing = usePackingCategorySharing({
     tripId,
     items,
-    view,
+    view: activeView,
     defaultCategory,
     currentUserId,
     setPackingItemSharing: tripActions.setPackingItemSharing,
@@ -222,24 +227,26 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
       {(!trueEmpty || canEdit || bagTrackingEnabled) && (
         <div className="rounded-2xl border border-m-rowbr bg-m-sheetop p-2.5">
           <div className="flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 gap-0.5 rounded-full bg-m-ic p-1 wide:max-w-[360px]">
-              {(['common', 'personal'] as const).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={view === id}
-                  disabled={creatingCategory}
-                  onClick={() => {
-                    if (view === id) return;
-                    setView(id);
-                    closeAddCategory();
-                  }}
-                  className={`min-h-9 min-w-0 flex-1 rounded-full px-2 py-1 text-center text-caption font-semibold ${view === id ? 'bg-m-act text-m-actfg' : 'text-m-ink'}`}
-                >
-                  {id === 'common' ? t('packing.viewCommon') : t('packing.viewPersonal')}
-                </button>
-              ))}
-            </div>
+            {hasCompanions && (
+              <div className="flex min-w-0 flex-1 gap-0.5 rounded-full bg-m-ic p-1 wide:max-w-[360px]">
+                {(['common', 'personal'] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={view === id}
+                    disabled={creatingCategory}
+                    onClick={() => {
+                      if (view === id) return;
+                      setView(id);
+                      closeAddCategory();
+                    }}
+                    className={`min-h-9 min-w-0 flex-1 rounded-full px-2 py-1 text-center text-caption font-semibold ${view === id ? 'bg-m-act text-m-actfg' : 'text-m-ink'}`}
+                  >
+                    {id === 'common' ? t('packing.viewCommon') : t('packing.viewPersonal')}
+                  </button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setActionsOpen(true)}
@@ -312,7 +319,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
         <div className="flex min-h-[44dvh] flex-col items-center justify-center px-4 py-8 text-center">
           <MDancingTrek scene="packing" className="mb-2" />
           <p className="text-body font-medium text-m-muted">
-            {t(view === 'personal' ? 'packing.personalEmptyHint' : 'packing.emptyTitle')}
+            {t(activeView === 'personal' ? 'packing.personalEmptyHint' : 'packing.emptyTitle')}
           </p>
           {canEdit && (
             <button
@@ -353,6 +360,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
               planner={planner}
               currentUserId={currentUserId}
               assignees={categoryAssignees[group.category] || []}
+              hasCompanions={hasCompanions}
               onOpenMenu={() => setMenuCategory(group.category)}
               onRename={(newName) => renameCategory(group.category, newName)}
               renameSignal={renamingCategory === group.category}
@@ -374,6 +382,7 @@ export default function MPackingListTab({ planner }: { planner: TripPlanner }) {
             canEdit={canEdit}
             assignees={categoryAssignees[menuGroup.category] || []}
             tripMembers={tripMembers}
+            hasCompanions={hasCompanions}
             onClose={() => setMenuCategory(null)}
             onRename={() => {
               setMenuCategory(null);
@@ -656,6 +665,7 @@ function CategoryMenu({
   canEdit,
   assignees,
   tripMembers,
+  hasCompanions,
   onClose,
   onRename,
   onSetAssignees,
@@ -669,6 +679,7 @@ function CategoryMenu({
   canEdit: boolean;
   assignees: CategoryAssignee[];
   tripMembers: TripMember[];
+  hasCompanions: boolean;
   onClose: () => void;
   onRename: () => void;
   onSetAssignees: (userIds: number[]) => void;
@@ -698,9 +709,11 @@ function CategoryMenu({
               <ActionRow icon={RotateCcw} label={t('packing.menuUncheckAll')} onClick={onUncheckAll} />
             </>
           )}
-          {canEdit && <ActionRow icon={Share2} label={t('packing.menuShareCat')} onClick={onShare} />}
+          {canEdit && hasCompanions && (
+            <ActionRow icon={Share2} label={t('packing.menuShareCat')} onClick={onShare} />
+          )}
         </ActionGroup>
-        {canEdit && (
+        {canEdit && hasCompanions && (
           <>
             <div className="mb-[6px] ps-1 text-caption font-semibold text-m-muted">{t('packing.assignMembers')}</div>
             <ActionGroup>
@@ -742,6 +755,7 @@ function PackingCategoryCard({
   planner,
   currentUserId,
   assignees,
+  hasCompanions,
   onOpenMenu,
   onRename,
   renameSignal,
@@ -759,6 +773,7 @@ function PackingCategoryCard({
   planner: TripPlanner;
   currentUserId: number | null;
   assignees: CategoryAssignee[];
+  hasCompanions: boolean;
   onOpenMenu: () => void;
   onRename: (newName: string) => void;
   /** Rename was picked in the list's menu: the name turns into a field in place. */
@@ -823,7 +838,7 @@ function PackingCategoryCard({
             <span dir="auto" className="min-w-0 truncate text-body font-bold text-m-ink">
               {group.category}
             </span>
-            {assignees.length > 0 && (
+            {hasCompanions && assignees.length > 0 && (
               <span className="flex flex-none" aria-label={assignees.map((a) => a.username).join(', ')}>
                 {assignees.slice(0, 3).map((a) => (
                   <span
@@ -868,6 +883,7 @@ function PackingCategoryCard({
               planner={planner}
               currentUserId={currentUserId}
               canEdit={canEdit}
+              hasCompanions={hasCompanions}
               onEdit={() => onEditItem(item.id)}
               onDelete={() => onDeleteItem(item)}
             />
@@ -944,6 +960,7 @@ function PackingItemRow({
   planner,
   currentUserId,
   canEdit,
+  hasCompanions,
   onEdit,
   onDelete,
 }: Readonly<{
@@ -951,6 +968,7 @@ function PackingItemRow({
   planner: TripPlanner;
   currentUserId: number | null;
   canEdit: boolean;
+  hasCompanions: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }>) {
@@ -1036,7 +1054,7 @@ function PackingItemRow({
             <span className="flex-none text-caption font-medium tabular-nums text-m-faint">×{quantity}</span>
           )}
 
-          {badgeSharedToMe && (
+          {hasCompanions && badgeSharedToMe && (
             <span
               className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-m-ic text-m-muted"
               aria-label={t('packing.takenCareOf', { name: item.owner_username || '' })}
@@ -1044,7 +1062,7 @@ function PackingItemRow({
               <HandHelping size={11} strokeWidth={2.2} />
             </span>
           )}
-          {!badgeSharedToMe && badgeSharedByMe && (
+          {hasCompanions && !badgeSharedToMe && badgeSharedByMe && (
             <span
               className="flex flex-none items-center gap-[2px] rounded-full bg-m-ic px-[6px] py-[3px] text-caption font-bold text-m-muted"
               aria-label={t('packing.sharedWithCount', { count: recipients.length })}

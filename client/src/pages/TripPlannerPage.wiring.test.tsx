@@ -1477,9 +1477,10 @@ describe('TripPlannerPage — lists tab', () => {
     renderPage({ activeTab: 'listen', packingItems: [] })
     await screen.findByTestId('packing-list-panel')
 
-    expect(props('applyTemplate').visibility).toBe('common')
-    act(() => { props('packingPanel').onViewChange('personal') })
+    // Fork policy: the Lists tab opens on the user's own list.
     expect(props('applyTemplate').visibility).toBe('personal')
+    act(() => { props('packingPanel').onViewChange('common') })
+    expect(props('applyTemplate').visibility).toBe('common')
   })
 
   it('FE-PAGE-TPW-044b: export and import sit in the Lists menu, export following the open view (#875, #1420)', async () => {
@@ -1488,9 +1489,9 @@ describe('TripPlannerPage — lists tab', () => {
 
     expect(screen.getByTestId('export-menu')).toBeInTheDocument()
     expect(props('exportMenu').tripId).toBe(42)
-    expect(props('exportMenu').view).toBe('common')
-    act(() => { props('packingPanel').onViewChange('personal') })
     expect(props('exportMenu').view).toBe('personal')
+    act(() => { props('packingPanel').onViewChange('common') })
+    expect(props('exportMenu').view).toBe('common')
 
     expect(props('exportMenu').variant).toBe('menu')
     openListsMenu()

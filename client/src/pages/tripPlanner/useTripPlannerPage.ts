@@ -146,6 +146,8 @@ export function useTripPlannerPageOf(planner: ReturnType<typeof useTripPlanner>)
 
   return {
     planner,
+    // The same roster the planner publishes, for panels that must not guess solo.
+    rosterState: planner.rosterState,
     poi,
     // The place inspector's writes, the same ones the phone's place sheet makes.
     placeActions: placeActions({ tripId, tripActions, toast, t }),

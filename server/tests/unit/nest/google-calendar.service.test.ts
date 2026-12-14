@@ -9,7 +9,7 @@ import { GoogleCalendarService } from '../../../src/nest/integrations/google-cal
 import { resetTestDb } from '../../helpers/test-db';
 import { createTestModule } from '../../helpers/test-module';
 
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
 
 describe('GoogleCalendarService', () => {
   let client: GoogleCalendarClient;

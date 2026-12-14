@@ -34,12 +34,9 @@ export default function UpdateBanner(): React.ReactElement | null {
       role="status"
       aria-live="polite"
       style={{
-        position: 'fixed',
-        insetInline: 14,
-        // Leave the bottom slot available for OfflineBanner. Its failed-sync
-        // state is more urgent and must remain visible while an update waits.
-        bottom: 'calc(var(--bottom-nav-h) + 64px)',
-        zIndex: 'var(--z-notice)',
+        // The banner is laid out by App's bottom-anchored notice stack, which
+        // keeps it clear of OfflineBanner and of NewVersionNotice.
+        width: '100%',
         display: 'flex',
         alignItems: 'center',
         gap: 12,

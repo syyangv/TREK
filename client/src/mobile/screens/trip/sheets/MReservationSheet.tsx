@@ -165,7 +165,6 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
     expense.reset();
     setPendingFiles([]);
     setTravelerIds(travelerIdsOf(editingReservation));
-    setAlsoAddToDay(true);
     stayPin.reset();
 
     const res = editingReservation;
@@ -215,6 +214,13 @@ export default function MReservationSheet({ planner, onOpenExpense }: MReservati
   // Fork addition (see docs/FORK_CUSTOMIZATIONS.md): offer to schedule the linked
   // place on the booking's own day. Same rule as the desktop dialog, one helper.
   const [alsoAddToDay, setAlsoAddToDay] = useState(true);
+  // Opening the sheet, or handing it another booking/stop without closing it (the
+  // import review), starts the opt-in fresh: a box unchecked for one booking must
+  // never carry into the next one's save.
+  useEffect(() => {
+    if (!showReservationModal) return;
+    setAlsoAddToDay(true);
+  }, [showReservationModal, session, bookingForAssignmentId]);
   // Fork addition: the day this booking would schedule its linked place on — the
   // same rule the desktop dialog uses, from one shared helper.
   const pendingStopDay = useMemo(

@@ -1,3 +1,4 @@
+import { forEngine } from '../dialect/ddl';
 import { Migration } from '@mikro-orm/migrations';
 
 interface LegacyBookingRow {
@@ -60,6 +61,13 @@ export class Migration20200101046710_a_booking_links_the_day_stop_it_creates ext
           )`,
     );
 
+    // SQLite's null-safe `IS NOT` is Postgres's `IS DISTINCT FROM`: the same
+    // comparison spelled per engine, because `IS NOT` between two columns reads
+    // as a type error there. A NULL on either side is a difference in both.
+    const differs = forEngine(this.getEntityManager().getPlatform(), {
+      sqlite: 'r.place_id IS NOT da.place_id OR r.day_id IS NOT da.day_id',
+      postgres: 'r.place_id IS DISTINCT FROM da.place_id OR r.day_id IS DISTINCT FROM da.day_id',
+    });
     const mismatches = page<MismatchRow>(
       await this.execute(
         `SELECT r.id, da.place_id, da.day_id
@@ -67,7 +75,7 @@ export class Migration20200101046710_a_booking_links_the_day_stop_it_creates ext
            JOIN day_assignments da ON da.id = r.assignment_id
            JOIN days d ON d.id = da.day_id AND d.trip_id = r.trip_id
           WHERE COALESCE(r.type, 'other') <> 'hotel'
-            AND (r.place_id IS NOT da.place_id OR r.day_id IS NOT da.day_id)`,
+            AND (${differs})`,
       ),
     );
     for (const row of mismatches) {

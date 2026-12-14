@@ -42,9 +42,8 @@ export default function NewVersionNotice(): React.ReactElement | null {
     <div
       role="status"
       aria-live="polite"
-      // Above the OfflineBanner pill, which sits 16px over the bottom nav.
-      style={{ bottom: 'calc(var(--bottom-nav-h) + 56px)' }}
-      className="fixed inset-x-4 z-[9999] flex items-center gap-3 rounded-xl border border-edge bg-surface-elevated px-4 py-3 text-content shadow-lg sm:inset-x-auto sm:start-4 sm:max-w-sm"
+      // App's notice stack anchors this above OfflineBanner, beside UpdateBanner.
+      className="flex w-full items-center gap-3 rounded-xl border border-edge bg-surface-elevated px-4 py-3 text-content shadow-lg sm:max-w-sm"
     >
       <RefreshCw size={16} className={`shrink-0 text-accent-on ${switching ? 'animate-spin' : ''}`} aria-hidden="true" />
       <span className="min-w-0 flex-1 text-sm">{t('common.errorUpdateTitle')}</span>

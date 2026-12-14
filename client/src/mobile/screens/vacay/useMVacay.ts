@@ -7,6 +7,7 @@ import {
   isPlanFullError,
   MANUAL_COMPANY_HOLIDAY_COLOR,
   OBSIDIAN_HOLIDAY_STYLES,
+  vacationPlanLabel,
 } from '../../../components/Vacay/obsidianHolidays';
 import {
   useDefaultVacayPerson,
@@ -191,6 +192,12 @@ export function useMVacay() {
   const selectedUser = users.find((u) => u.id === selectedUserId);
   const selectedColor = selectedUser?.color || FALLBACK_PERSON_COLOR;
   const selectedStat = stats.find((s) => s.user_id === selectedUserId);
+  // Fork parity with the desktop year header: the plan's days planned so far,
+  // and the annual allowance once the year row is known ("2", "2/25").
+  const vacationPlan = vacationPlanLabel(
+    companyHolidays,
+    stats.find((s) => s.user_id === currentUser?.id)?.total_available
+  );
 
   // Shared-chip tap: the optimistic hide toggle rolls back on server errors —
   // tell the user instead of letting the chip snap back silently.
@@ -320,6 +327,7 @@ export function useMVacay() {
     selectedUser,
     selectedColor,
     selectedStat,
+    vacationPlan,
     selectedUserId,
     selectPerson,
     handleDayTap: logDaySafe,
