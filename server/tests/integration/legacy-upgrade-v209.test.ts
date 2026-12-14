@@ -14,10 +14,10 @@
  * `describeLegacyUpgrade` suite: that suite asserts rows its own fixtures seed
  * (assignment times, a booked night), which a fork install does not carry.
  */
-import { db as legacyDb } from '../../src/db/database';
 import { buildApp } from '../../src/bootstrap';
-
+import { db as legacyDb } from '../../src/db/database';
 import type { INestApplication } from '@nestjs/common';
+
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/database', async () => {
@@ -56,16 +56,17 @@ describe('a fork v4.2.1 install (schema_version 209) upgrades onto v5.3.0', () =
   });
 
   it('LEGACYUP-FORK-209-002: keeps the to-do start date the fork wrote', () => {
-    expect(
-      legacyDb.prepare('SELECT id, name, start_date, due_date FROM todo_items WHERE id = 1').get(),
-    ).toEqual({ id: 1, name: 'Pack for Paris', start_date: '2026-04-30', due_date: '2026-05-01' });
+    expect(legacyDb.prepare('SELECT id, name, start_date, due_date FROM todo_items WHERE id = 1').get()).toEqual({
+      id: 1,
+      name: 'Pack for Paris',
+      start_date: '2026-04-30',
+      due_date: '2026-05-01',
+    });
   });
 
   it('LEGACYUP-FORK-209-003: keeps the journey entry and its place type', () => {
     expect(
-      legacyDb
-        .prepare('SELECT id, title, location_type, location_name FROM journey_entries WHERE id = 1')
-        .get(),
+      legacyDb.prepare('SELECT id, title, location_type, location_name FROM journey_entries WHERE id = 1').get(),
     ).toEqual({
       id: 1,
       title: 'Eiffel Tower',
@@ -93,20 +94,32 @@ describe('a fork v4.2.1 install (schema_version 209) upgrades onto v5.3.0', () =
     expect(bookings[0].assignment_id).toBe(stopsOnDay2.find((stop) => stop.place_id === 2)!.id);
 
     // Day 1 still holds only its original stop.
-    const stopsOnDay1 = legacyDb
-      .prepare('SELECT place_id FROM day_assignments WHERE day_id = 1')
-      .all() as Array<{ place_id: number }>;
+    const stopsOnDay1 = legacyDb.prepare('SELECT place_id FROM day_assignments WHERE day_id = 1').all() as Array<{
+      place_id: number;
+    }>;
     expect(stopsOnDay1.map((stop) => stop.place_id)).toEqual([1]);
   });
 
   it('LEGACYUP-FORK-209-005: the user’s trips, days, places and bookings are all still there', () => {
-    const count = (table: string) =>
-      (legacyDb.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+    const count = (table: string) => (legacyDb.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
     expect(count('trips')).toBe(1);
     expect(count('days')).toBe(2);
     expect(count('places')).toBe(2);
     expect(count('reservations')).toBe(2);
     expect(count('todo_items')).toBe(1);
     expect(count('journey_entries')).toBe(1);
+  });
+
+  it('LEGACYUP-FORK-209-006: the upstream steps the fork never ran (206–209) are applied, not baselined away', () => {
+    const placeColumns = (
+      legacyDb.prepare("SELECT name FROM pragma_table_info('places')").all() as Array<{ name: string }>
+    ).map((column) => column.name);
+    expect(placeColumns).toContain('stop_type');
+    for (const table of ['place_shadow_picks', 'roadtrip_vias', 'roadtrip_day_tracks']) {
+      const exists = legacyDb
+        .prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) as { c: number };
+      expect(exists.c, table).toBe(1);
+    }
   });
 });

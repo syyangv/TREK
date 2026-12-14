@@ -1,3 +1,4 @@
+import { columnNamesSql } from './dialect/catalog';
 import { isMissingTableError } from './dialect/driver-errors';
 import { carriesPositionalRunnerHistory } from './dialect/platform';
 import { knownMigrationNames, unknownMigrations } from './known-migrations';
@@ -184,6 +185,25 @@ async function withoutToursSteps(connection: Connection, version: number): Promi
 }
 
 /**
+ * The fork's positional list inserted its own slots at these 1-based indexes,
+ * so its `schema_version` counts upstream steps plus those slots. The columns
+ * the first fork slot added (`todo_items.start_date`) tell a fork install
+ * apart from an upstream one at the same recorded number; later steps the fork
+ * never ran (206–209 after its last release) are then pending and run here.
+ */
+const FORK_SLOTS = [199, 200, 201, 204] as const;
+
+async function withoutForkSlots(connection: Connection, version: number): Promise<number> {
+  if (version < FORK_SLOTS[0]) return version;
+  const columns = (await connection.execute(columnNamesSql(connection.getPlatform()), ['todo_items'])) as {
+    name: string;
+  }[];
+  if (!columns.some((column) => column.name === 'start_date')) return version;
+  const slots = FORK_SLOTS.filter((slot) => slot <= version).length;
+  return version - slots;
+}
+
+/**
  * The migrations a positional-runner database already has — steps 1..N, never
  * the baseline (see the file header) — or `[]` for every database that is not
  * one. Writes nothing; {@link migrateToHead} records them.
@@ -195,7 +215,7 @@ export async function planLegacyBaseline(
 ): Promise<string[]> {
   const recorded = await legacyVersion(connection, migrator);
   if (recorded === null) return [];
-  const version = await withoutToursSteps(connection, recorded);
+  const version = await withoutForkSlots(connection, await withoutToursSteps(connection, recorded));
 
   const map = buildLegacyStepMap(await migrator.getPending(), readSource);
   if (version > map.finalStep) {
@@ -206,7 +226,7 @@ export async function planLegacyBaseline(
 
   const executed: string[] = [];
   for (const [step, name] of map.steps) if (step <= version) executed.push(name);
-  console.log(`[DB] Legacy install at schema_version ${version} — baselining ${executed.length} migration(s)`);
+  console.log(`[DB] Legacy install at schema_version ${recorded} — baselining ${executed.length} migration(s)`);
   return executed;
 }
 
