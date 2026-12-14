@@ -29,6 +29,10 @@ export function swcOptionsFrom(options) {
     jsc: {
       parser: { syntax: 'typescript', decorators: Boolean(options.experimentalDecorators) },
       target: ts.ScriptTarget[target].toLowerCase(),
+      // tsc keeps comments by default (removeComments is unset), and
+      // legacy-baseline reads the `Legacy migration step N` docstring from the
+      // compiled migrations at boot.
+      preserveAllComments: true,
       transform: {
         legacyDecorator: Boolean(options.experimentalDecorators),
         decoratorMetadata: Boolean(options.emitDecoratorMetadata),

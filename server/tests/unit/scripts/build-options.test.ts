@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// BUILD-001 to BUILD-005: `npm run build` compiles with SWC, from the options
+// BUILD-001 to BUILD-006: `npm run build` compiles with SWC, from the options
 // tsc would read in tsconfig.build.json.
 
 const serverRoot = join(__dirname, '..', '..', '..');
@@ -22,6 +22,7 @@ describe('build options', () => {
       jsc: {
         parser: { syntax: 'typescript', decorators: true },
         target: 'es2022',
+        preserveAllComments: true,
         transform: { legacyDecorator: true, decoratorMetadata: true, useDefineForClassFields: true },
       },
       module: { type: 'commonjs' },
@@ -58,5 +59,11 @@ describe('build options', () => {
 
   it('BUILD-005: a tsconfig that cannot be read stops the build', () => {
     expect(() => readTsconfig(join(serverRoot, 'does-not-exist.json'))).toThrow();
+  });
+
+  it('BUILD-006: keeps doc comments the legacy migration baseline reads at boot', () => {
+    const source = '/** Legacy migration step 74. */\nexport class M {}\n';
+    const { code } = transformSync(source, swcOptionsFrom(buildConfig().options));
+    expect(code).toContain('Legacy migration step 74');
   });
 });
